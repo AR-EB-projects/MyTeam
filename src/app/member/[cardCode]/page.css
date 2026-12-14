@@ -1784,6 +1784,31 @@
   color: rgba(255,255,255,0.25);
 }
 
+/* ── Lost push subscription notice ── */
+.push-lost-notice {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 179, 71, 0.35);
+  background: rgba(255, 179, 71, 0.1);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.push-lost-title {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #ffd59e;
+}
+
+.push-lost-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.75);
+}
+
 /* ── Accordion ── */
 .accordion {
   margin-top: 24px;

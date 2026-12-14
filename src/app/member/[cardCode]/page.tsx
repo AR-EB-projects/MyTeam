@@ -13,7 +13,10 @@ import {
 import { buildMemberTrainingAttendanceRequest } from "@/lib/memberTrainingAttendance";
 import { parsePlayerWeight, playerFieldEnabled } from "@/lib/playerFields";
 import { registerServiceWorker } from "@/lib/push/browser";
+import { reportMemberPushLost } from "@/lib/push/clientDiagnostics";
 import {
+  claimMemberPushLossReport,
+  type MemberPushLostReason,
   readMemberPushEndpoint,
   reconcileMemberPushSubscription,
   rememberMemberPushEndpoint,
@@ -100,10 +103,15 @@ export default function MemberCardPage({
   const [pushState, setPushState] = useState<{
     cardCode: string;
     status: "enabled" | "disabled" | "error";
+    lostReason?: MemberPushLostReason | null;
   } | null>(null);
   const [pushCheckAttempt, setPushCheckAttempt] = useState(0);
   const pushStatus = pushState?.cardCode === normalizedCardCode ? pushState.status : null;
   const isPushEnabled = pushStatus === "enabled";
+  const pushLostReason =
+    pushStatus === "disabled" && pushState?.cardCode === normalizedCardCode
+      ? pushState.lostReason ?? null
+      : null;
   const pushMemberId = member?.cardCode === normalizedCardCode ? member.id : undefined;
   const memberPushUrl = `/api/members/${encodeURIComponent(normalizedCardCode)}/push-subscriptions`;
   const [pushStatusMessage, setPushStatusMessage] = useState("");
@@ -1146,12 +1154,17 @@ export default function MemberCardPage({
 
       try {
         let endpoint: string | null = null;
+        let lostReason: MemberPushLostReason | null = null;
         const previousEndpoint = readMemberPushEndpoint(memberId);
-        if (supportsPush && Notification.permission === "granted") {
-          const registration = await registerServiceWorker();
-          signal.throwIfAborted();
-          endpoint = await reconcileMemberPushSubscription({
-            read: () => registration.pushManager.getSubscription(),
+        if (supportsPush) {
+          let registration: ServiceWorkerRegistration | null = null;
+          const getRegistration = async () => {
+            registration ??= await registerServiceWorker();
+            signal.throwIfAborted();
+            return registration;
+          };
+          ({ endpoint, lostReason } = await reconcileMemberPushSubscription({
+            read: async () => (await getRegistration()).pushManager.getSubscription(),
             isActive: async (currentEndpoint) => {
               const search = new URLSearchParams({ endpoint: currentEndpoint });
               const response = await fetch(`${memberPushUrl}?${search}`, {
@@ -1165,23 +1178,30 @@ export default function MemberCardPage({
               }
               return payload.isActive;
             },
-            subscribe: () => subscribeMemberBrowser(registration, signal),
+            subscribe: async () => subscribeMemberBrowser(await getRegistration(), signal),
             save: async (subscription) => {
               signal.throwIfAborted();
               if (readMemberPushEndpoint(memberId) !== previousEndpoint) {
                 throw new Error("Push subscription preference changed");
               }
-              await saveMemberBrowserSubscription(memberPushUrl, subscription);
+              await saveMemberBrowserSubscription(memberPushUrl, subscription, previousEndpoint);
               rememberMemberPushEndpoint(memberId, subscription.endpoint);
             },
-          }, true, navigator.locks ? previousEndpoint : null);
+          }, Notification.permission, previousEndpoint, Boolean(navigator.locks)));
         }
 
         if (signal.aborted) return;
         if (endpoint && readMemberPushEndpoint(memberId) === previousEndpoint) {
           rememberMemberPushEndpoint(memberId, endpoint);
         }
-        setPushState({ cardCode: normalizedCardCode, status: endpoint ? "enabled" : "disabled" });
+        if (lostReason && previousEndpoint && claimMemberPushLossReport(memberId, lostReason, previousEndpoint)) {
+          void reportMemberPushLost({ reason: lostReason, restored: Boolean(endpoint) });
+        }
+        setPushState({
+          cardCode: normalizedCardCode,
+          status: endpoint ? "enabled" : "disabled",
+          lostReason: endpoint ? null : lostReason,
+        });
       } catch {
         if (!signal.aborted) {
           setPushState({ cardCode: normalizedCardCode, status: "error" });
@@ -1227,8 +1247,11 @@ export default function MemberCardPage({
 
       await withMemberPushLock(async () => {
         const registration = await registerServiceWorker();
-        const subscription = await subscribeMemberBrowser(registration);
-        await saveMemberBrowserSubscription(memberPushUrl, subscription);
+        const subscription = await subscribeMemberBrowser(registration, undefined, {
+          replaceExisting: pushLostReason === "endpoint-rejected",
+        });
+        const previousEndpoint = pushMemberId ? readMemberPushEndpoint(pushMemberId) : null;
+        await saveMemberBrowserSubscription(memberPushUrl, subscription, previousEndpoint);
         if (pushMemberId) rememberMemberPushEndpoint(pushMemberId, subscription.endpoint);
       });
 
@@ -1242,7 +1265,11 @@ export default function MemberCardPage({
           ? pushError.message
           : "Unexpected push setup error.",
       );
-      setPushState({ cardCode: normalizedCardCode, status: "disabled" });
+      setPushState({
+        cardCode: normalizedCardCode,
+        status: "disabled",
+        lostReason: pushLostReason,
+      });
     } finally {
       setIsEnablingPush(false);
     }
@@ -2711,10 +2738,21 @@ export default function MemberCardPage({
           </p>
         )}
 
-        {canUseNotifications && pushStatus === "disabled" && (
+        {canUseNotifications && pushStatus === "disabled" && !pushLostReason && (
           <p className="push-hint">
             Получавайте push известия дори когато браузърът е затворен.
           </p>
+        )}
+
+        {canUseNotifications && pushLostReason && (
+          <div className="push-lost-notice" role="status">
+            <p className="push-lost-title">Известията на това устройство са спрени</p>
+            <p className="push-lost-text">
+              {pushLostReason === "permission-denied"
+                ? "Телефонът или браузърът блокира известията от този сайт. Разрешете ги в настройките: натиснете иконата вляво от адреса (или Настройки на сайта) → Известия → Разреши. След това натиснете „Активиране на известия“."
+                : "Браузърът е спрял известията, без да ги изключвате. Натиснете „Активиране на известия“, за да ги получавате отново."}
+            </p>
+          </div>
         )}
 
         {canUseNotifications && pushStatusMessage && (

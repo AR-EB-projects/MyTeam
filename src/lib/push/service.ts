@@ -49,10 +49,12 @@ export interface SavePushSubscriptionInput {
   subscription: BrowserPushSubscription;
   userAgent?: string | null;
   device?: string | null;
+  /** The endpoint that this browser used before, for the same player. */
+  replacesEndpoint?: string | null;
 }
 
 export async function savePushSubscription(input: SavePushSubscriptionInput) {
-  return await prisma.pushSubscription.upsert({
+  const upsert = prisma.pushSubscription.upsert({
     where: {
       playerId_endpoint: {
         playerId: input.memberId,
@@ -76,6 +78,22 @@ export async function savePushSubscription(input: SavePushSubscriptionInput) {
       isActive: true,
     },
   });
+
+  const replacesEndpoint = input.replacesEndpoint?.trim();
+  if (!replacesEndpoint || replacesEndpoint === input.subscription.endpoint) {
+    return await upsert;
+  }
+
+  // A browser has one subscription for each service worker. When it gives a new
+  // endpoint, the old endpoint of the same browser cannot get pushes again.
+  const [saved] = await prisma.$transaction([
+    upsert,
+    prisma.pushSubscription.updateMany({
+      where: { playerId: input.memberId, endpoint: replacesEndpoint, isActive: true },
+      data: { isActive: false },
+    }),
+  ]);
+  return saved;
 }
 
 export async function deactivatePushSubscription(endpoint: string, memberId?: string) {

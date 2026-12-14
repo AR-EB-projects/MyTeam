@@ -69,3 +69,37 @@ export async function reportPushClientError(payload: {
     // Best-effort reporting only; user flow must continue.
   }
 }
+
+/**
+ * Reports why notifications stopped on a device where the member turned them on.
+ * The report contains no card code and no endpoint.
+ */
+export async function reportMemberPushLost(payload: {
+  reason: string;
+  restored: boolean;
+}) {
+  try {
+    await fetch("/api/push/client-error", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        phase: "lost-subscription",
+        errorName: payload.reason,
+        errorMessage: payload.restored ? "restored" : "not-restored",
+        diagnostics: {
+          notificationPermission:
+            "Notification" in window ? Notification.permission : "unsupported",
+          permissionApiState: await getNotificationPermissionState(),
+          standaloneDisplayMode: isStandaloneMode(),
+          serviceWorkerController: Boolean(navigator.serviceWorker?.controller),
+          timestamp: new Date().toISOString(),
+        },
+      }),
+      keepalive: true,
+    });
+  } catch {
+    // Best-effort reporting only; user flow must continue.
+  }
+}
