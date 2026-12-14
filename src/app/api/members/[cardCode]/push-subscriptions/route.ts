@@ -12,6 +12,17 @@ import { parseBrowserPushSubscription } from "@/lib/push/validation";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const MAX_ENDPOINT_LENGTH = 2048;
+
+function parsePreviousEndpoint(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const endpoint = value.trim();
+  if (!endpoint.startsWith("https://") || endpoint.length > MAX_ENDPOINT_LENGTH) {
+    return null;
+  }
+  return endpoint;
+}
+
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ cardCode: string }> }
@@ -89,8 +100,9 @@ export async function POST(
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
-  const payload = body as { subscription?: unknown };
+  const payload = (body ?? {}) as { subscription?: unknown; previousEndpoint?: unknown };
   const subscription = parseBrowserPushSubscription(payload.subscription);
+  const previousEndpoint = parsePreviousEndpoint(payload.previousEndpoint);
 
   if (!subscription) {
     return NextResponse.json(
@@ -118,6 +130,7 @@ export async function POST(
       subscription,
       userAgent,
       device,
+      replacesEndpoint: previousEndpoint,
     });
 
     const shouldNotifyAdmins = !existing || !existing.isActive;
