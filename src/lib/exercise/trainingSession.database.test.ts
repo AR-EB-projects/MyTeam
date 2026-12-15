@@ -7,6 +7,7 @@ import { GET as getDocument } from "@/app/api/admin/clubs/[id]/training-plans/do
 import { POST as saveCycle } from "@/app/api/admin/clubs/[id]/training-plans/microcycles/route";
 import { blankDocument } from "./document";
 import { emptyCycle, parseCycle } from "./microcycle";
+import { assertDisposableTestDatabase, disposableTestDatabaseProblem } from "../../../scripts/ci/testDatabaseGuard.mjs";
 
 vi.mock("@/lib/adminAuth", () => ({ verifyAdminToken: async () => ({ sub: "shared", roles: ["coach"] }) }));
 vi.mock("@/lib/trainingPlanSubscriptions", () => ({ trainingPlanCapabilities: async () => ({ canSave: true }) }));
@@ -27,8 +28,7 @@ describe.skipIf(process.env.TRAINING_SESSION_DB_TEST !== "1")("training document
     return POST(request("POST", { id, automaticNumber: true, content: blankDocument(), target: { cycleId, rowId, groupKey, week } }, author), context);
   }
   beforeEach(async () => {
-    const url = new URL(process.env.DATABASE_URL!);
-    if (url.hostname !== "127.0.0.1" || url.pathname !== "/delivery1") throw new Error("Use the local delivery1 test database.");
+    assertDisposableTestDatabase(process.env.DATABASE_URL);
     vi.stubEnv("APP_BASE_URL", base);
     await prisma.club.create({ data: { id: clubId, name: "Тест", trainingGroupMode: "custom_group" } });
     await prisma.coachGroup.createMany({ data: [coach, other].map(id => ({ id, clubId, name: "Треньор" })) });
@@ -36,8 +36,7 @@ describe.skipIf(process.env.TRAINING_SESSION_DB_TEST !== "1")("training document
     await prisma.trainingMicrocycle.create({ data: { id: cycleId, clubId, week, content, groups: { create: { groupKey, groupName: "Група" } } } });
   });
   afterEach(async () => {
-    const url = new URL(process.env.DATABASE_URL!);
-    if (url.hostname === "127.0.0.1" && url.pathname === "/delivery1") await prisma.club.deleteMany({ where: { id: clubId } });
+    if (!disposableTestDatabaseProblem(process.env.DATABASE_URL)) await prisma.club.deleteMany({ where: { id: clubId } });
     vi.unstubAllEnvs();
   });
   it("rejects another coach group and replays a committed create exactly once", async () => {

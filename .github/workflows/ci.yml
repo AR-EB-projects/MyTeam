@@ -1,0 +1,153 @@
+name: CI
+
+# Basic checks on each pushed branch. Full checks on each pull request to master.
+# The workflow has no secrets and only read access. Each database is a temporary
+# PostgreSQL 18 container on the GitHub runner. Nothing connects to the VPS.
+on:
+  push:
+    branches-ignore:
+      - master
+  pull_request:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NEXT_TELEMETRY_DISABLED: "1"
+  NODE_VERSION: "22"
+
+jobs:
+  basic:
+    name: basic
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate
+      - run: npm run lint
+      - run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Site URL check (source)
+        run: node scripts/ci/check-site-urls.mjs --source
+
+  build:
+    name: build
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # The build must not need a database or any secret. This address is unreachable.
+      DATABASE_URL: postgresql://build:build@127.0.0.1:1/build?sslmode=disable
+      NEXT_PUBLIC_SITE_URL: https://myteam7.com
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Site URL check (browser code)
+        run: node scripts/ci/check-site-urls.mjs --build .next
+
+  migrations:
+    name: migrations
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: myteam_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d myteam_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/myteam_ci?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Create the base database
+        run: docker exec ${{ job.services.postgres.id }} psql -U ci -d myteam_ci -c "CREATE DATABASE myteam_ci_base"
+      - name: Apply all migrations to an empty database
+        run: npx prisma migrate deploy
+      - name: Check for new schema drift
+        env:
+          HEAD_DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/myteam_ci?sslmode=disable
+          BASE_DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/myteam_ci_base?sslmode=disable
+        run: node scripts/ci/check-migration-drift.mjs origin/${{ github.base_ref }}
+      - name: Check new migrations for contract statements
+        run: node scripts/ci/check-migration-safety.mjs origin/${{ github.base_ref }}
+
+  db-tests:
+    name: db-tests
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: myteam_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d myteam_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/myteam_ci?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npx prisma migrate deploy
+      - name: Database tests
+        env:
+          TRAINING_SESSION_DB_TEST: "1"
+          RUN_DATABASE_CONCURRENCY_TESTS: "1"
+          TRAINING_IMAGE_DB_TEST: "1"
+        run: >-
+          npx vitest run
+          src/lib/exercise/trainingSession.database.test.ts
+          src/lib/coachTrainingCheckIn.database.test.ts
+          src/lib/exercise/imageStorage.database.test.ts
+      - name: Install the PostgreSQL client if necessary
+        run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+      - name: Finance backfill concurrency check
+        env:
+          FINANCE_TEST_DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/myteam_ci?sslmode=disable
+        run: npm run test:finance-concurrency
+      - name: Training migration check
+        run: npm run test:training-migration

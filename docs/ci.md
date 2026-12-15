@@ -1,0 +1,50 @@
+# Continuous integration
+
+GitHub Actions runs `.github/workflows/ci.yml`. The workflow has no secrets and only read access to the repository. It does not connect to the VPS.
+
+## Jobs
+
+| Job | When | What it checks |
+| --- | --- | --- |
+| `basic` | Each push to a branch other than `master`, and each pull request to `master` | `npm ci`, `prisma generate`, lint, type check, unit tests, site URL check of the source |
+| `build` | Pull request | `npm run build` without a database or secrets, then the site URL check of the browser code |
+| `migrations` | Pull request | All migrations on an empty PostgreSQL 18 database, new schema drift, contract statements in new migrations |
+| `db-tests` | Pull request | The database tests, `test:finance-concurrency` and `test:training-migration` on PostgreSQL 18 |
+
+Each database is a temporary `postgres:18` service container on the GitHub runner. The connection uses `sslmode=disable`, because `src/lib/db.ts` adds `sslmode=require` when the URL has no `sslmode`.
+
+## Safety rules for tests
+
+- `vitest.setup.ts` runs before each test file. It blocks `fetch`, `http` and `https` requests to hosts other than `localhost`, `127.0.0.1` and `::1`. It also replaces `web-push.sendNotification` with a function that fails. A test that sends push messages must mock `web-push` itself.
+- Database tests and scripts call `assertDisposableTestDatabase` from `scripts/ci/testDatabaseGuard.mjs`. They refuse `myteam_db` and `checkin_db` on any host. On a local host, the database name must start with `myteam_ci` (or be the existing `delivery1`). Some tests also accept the Neon development database `neondb`.
+
+## Migration checks
+
+- `scripts/ci/check-migration-drift.mjs` compares `prisma/schema.prisma` with the database that the migrations build. The base branch already has known differences. The check builds a second database from the base branch and fails only on new differences.
+- `scripts/ci/check-migration-safety.mjs` fails when a pull request changes or deletes an existing migration. It also fails when a new migration contains a contract statement: `DROP TABLE`, `DROP COLUMN`, `DROP TYPE`, `DROP SCHEMA`, a rename of a table, column, type or enum value, a column type change, `SET NOT NULL`, `TRUNCATE`, or `ADD COLUMN ... NOT NULL` without a default. After the previous release, such a statement can break a rollback. Split the change into expand and contract releases. When a reviewer approves a contract migration, add this line to the migration file: `-- myteam: contract-approved`. A release with such a migration contains no other application change.
+- Migration `20261019140000_scope_training_attendance_defaults` reads `_prisma_migrations`. A shadow database does not have that table, so commands that use a shadow database (for example `prisma migrate diff --from-migrations`) fail. The CI checks use real databases instead.
+
+## Site URL check
+
+One build runs on staging and production. Next.js puts `NEXT_PUBLIC_*` values into the build. `scripts/ci/check-site-urls.mjs` allows these values only in the metadata files `src/app/layout.tsx`, `src/app/robots.ts` and `src/app/sitemap.ts`. It refuses fixed `https://myteam7.com` URLs in the source and in the browser code. Server code that writes links reads `APP_BASE_URL` at runtime (`src/lib/appBaseUrl.ts`).
+
+## Run the checks locally
+
+Use a disposable local PostgreSQL database whose name starts with `myteam_ci`. Never use a shared or production database.
+
+```bash
+export DATABASE_URL="postgresql://<user>:<password>@127.0.0.1:5432/myteam_ci?sslmode=disable"
+npx prisma migrate deploy
+TRAINING_SESSION_DB_TEST=1 RUN_DATABASE_CONCURRENCY_TESTS=1 TRAINING_IMAGE_DB_TEST=1 \
+  npx vitest run src/lib/exercise/trainingSession.database.test.ts \
+  src/lib/coachTrainingCheckIn.database.test.ts src/lib/exercise/imageStorage.database.test.ts
+HEAD_DATABASE_URL="$DATABASE_URL" \
+BASE_DATABASE_URL="postgresql://<user>:<password>@127.0.0.1:5432/myteam_ci_base?sslmode=disable" \
+  node scripts/ci/check-migration-drift.mjs origin/master
+node scripts/ci/check-migration-safety.mjs origin/master
+node scripts/ci/check-site-urls.mjs --source
+```
+
+## Health endpoint
+
+`GET /api/health` is public. It returns `200` with `{"status":"ok"}` when the database answers in 2 seconds, and `503` with `{"status":"unavailable"}` otherwise. It shows no versions, configuration, database details or errors. It keeps the result for 5 seconds and sends one database query for parallel requests.

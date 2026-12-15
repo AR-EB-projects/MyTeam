@@ -16,9 +16,9 @@ const state = vi.hoisted(() => ({
 vi.mock("@/lib/db", async () => {
   const { PrismaClient } = await import("@prisma/client");
   if (!state.enabled) return { prisma: {} };
+  const { assertDisposableTestDatabase } = await import("../../../scripts/ci/testDatabaseGuard.mjs");
+  assertDisposableTestDatabase(process.env.DATABASE_URL, { allowNeonDevelopment: true });
   const url = new URL(process.env.DATABASE_URL!);
-  if (!url.hostname.endsWith(".neon.tech") || url.pathname !== "/neondb")
-    throw new Error("These checks require the configured Neon development database.");
   url.searchParams.set("schema", state.schema);
   const client = new PrismaClient({ datasources: { db: { url: url.toString() } } }).$extends({
     query: { trainingImage: { async findFirst({ args, query }) {

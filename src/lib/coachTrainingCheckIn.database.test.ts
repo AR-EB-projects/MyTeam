@@ -5,6 +5,7 @@ import { writeCoachTrainings } from "./coachTrainingSchedule";
 import { trainingCheckInRange } from "./trainingCheckIn";
 import { POST as checkIn } from "@/app/api/members/[cardCode]/training-credit/check-in/route";
 import { NextRequest } from "next/server";
+import { assertDisposableTestDatabase } from "../../scripts/ci/testDatabaseGuard.mjs";
 
 // Opt-in: this suite uses real concurrent PostgreSQL connections, isolated in
 // a temporary schema. Ordinary unit-test runs do not contact a database.
@@ -74,6 +75,7 @@ describe.skipIf(process.env.RUN_DATABASE_CONCURRENCY_TESTS !== "1")("coach remov
   }
 
   beforeAll(async () => {
+    assertDisposableTestDatabase(process.env.DATABASE_URL, { allowNeonDevelopment: true });
     if (!/^codex_checkin_race_\d+_\d+$/.test(schema)) throw new Error("Invalid temporary schema");
     await db.$executeRawUnsafe(`CREATE SCHEMA "${schema}"`);
     await inSchema(db, "setup", async (tx) => {
