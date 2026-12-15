@@ -31,6 +31,37 @@ describe("contract statement detection", () => {
     expect(contractStatements('TRUNCATE "x";')).toEqual(["TRUNCATE"]);
   });
 
+  it.each([
+    "ALTER TABLE players DROP nickname;",
+    'ALTER TABLE"players" DROP COLUMN nickname;',
+    'ALTER TABLE U&"players" DROP nickname;',
+    "ALTER FOREIGN TABLE players DROP COLUMN nickname;",
+    'ALTER TABLE IF EXISTS ONLY public."players" DROP IF EXISTS "constraint" CASCADE;',
+    'ALTER TABLE players ADD n numeric(9,2), DROP/* comment */"old name" RESTRICT;',
+    "ALTER TABLE players DROP CONSTRAINT old_key, DROP име;",
+  ])("requires review when COLUMN is omitted in %s", (sql) => {
+    expect(contractStatements(sql)).toEqual(["DROP COLUMN"]);
+    expect(contractStatements(`${CONTRACT_APPROVAL_MARKER}\n${sql}`)).toEqual([]);
+  });
+
+  it("distinguishes column removal from other DROP actions", () => {
+    expect(contractStatements(`
+      ALTER TABLE players DROP CONSTRAINT IF EXISTS old_key CASCADE,
+        ALTER nickname DROP DEFAULT, ALTER COLUMN nickname DROP NOT NULL;
+      ALTER TABLE players ALTER id DROP IDENTITY IF EXISTS;
+      DROP INDEX old_index;
+    `)).toEqual([]);
+  });
+
+  it.each([
+    ['ALTER TABLE players ALTER"nickname" TYPE text;', "ALTER COLUMN ... TYPE"],
+    ['ALTER TABLE players ALTER COLUMN "nickname"TYPE text;', "ALTER COLUMN ... TYPE"],
+    ["ALTER TABLE players ALTER nickname TYPE text;", "ALTER COLUMN ... TYPE"],
+    ["ALTER TABLE players ALTER nickname SET NOT NULL;", "ALTER COLUMN ... SET NOT NULL"],
+  ])("detects related ALTER actions without COLUMN in %s", (sql, rule) => {
+    expect(contractStatements(sql)).toEqual([rule]);
+  });
+
   it("ignores words in comments, strings and function bodies", () => {
     expect(contractStatements(`
       -- We do not DROP TABLE here.

@@ -16,11 +16,8 @@ const CONTRACT_RULES = [
   // DO executes immediately and can build SQL at runtime. Require explicit review.
   { name: "DO block", pattern: /(?:^|;)\s*DO\b/i },
   { name: "DROP TABLE", pattern: /\bDROP\s+TABLE\b/i },
-  { name: "DROP COLUMN", pattern: /\bDROP\s+COLUMN\b/i },
   { name: "DROP TYPE", pattern: /\bDROP\s+TYPE\b/i },
   { name: "DROP SCHEMA", pattern: /\bDROP\s+SCHEMA\b/i },
-  { name: "ALTER COLUMN ... TYPE", pattern: /\bALTER\s+COLUMN\s+("[^"]+"|\w+)\s+(SET\s+DATA\s+)?TYPE\b/i },
-  { name: "ALTER COLUMN ... SET NOT NULL", pattern: /\bALTER\s+COLUMN\s+("[^"]+"|\w+)\s+SET\s+NOT\s+NULL\b/i },
   { name: "TRUNCATE", pattern: /\bTRUNCATE\b/i },
 ];
 
@@ -59,7 +56,7 @@ function quotedEnd(sql, start, escapes) {
 /** Read each token once so comment delimiters inside quoted text stay inert. */
 function scanMigration(sql) {
   // Consume whole identifiers because PostgreSQL allows dollar signs in names.
-  const token = /--[^\r\n]*|\/\*|[eE]'|'|"|\$(?:[a-zA-Z_\u0080-\uFFFF][\w\u0080-\uFFFF]*)?\$|[a-zA-Z_\u0080-\uFFFF][\w$\u0080-\uFFFF]*/g;
+  const token = /--[^\r\n]*|\/\*|[eE]'|'|(?:[uU]&)?"|\$(?:[a-zA-Z_\u0080-\uFFFF][\w\u0080-\uFFFF]*)?\$|[a-zA-Z_\u0080-\uFFFF][\w$\u0080-\uFFFF]*/g;
   let statements = "";
   let start = 0;
   let match;
@@ -77,9 +74,9 @@ function scanMigration(sql) {
       const end = sql.indexOf(value, token.lastIndex);
       token.lastIndex = end < 0 ? sql.length : end + value.length;
       replacement = "''";
-    } else if (value === '"' || value.endsWith("'")) {
+    } else if (value.endsWith('"') || value.endsWith("'")) {
       token.lastIndex = quotedEnd(sql, token.lastIndex - 1, value.length === 2);
-      replacement = value === '"' ? '"identifier"' : "''";
+      replacement = value.endsWith('"') ? ' "identifier" ' : "''";
     } else {
       continue;
     }
@@ -89,12 +86,28 @@ function scanMigration(sql) {
   return { approved: false, statements: statements + sql.slice(start) };
 }
 
-/** A new NOT NULL column without a default breaks inserts of the previous release. */
-function addsRequiredColumnWithoutDefault(statements) {
+// scanMigration replaces each quoted name with "identifier". PostgreSQL
+// accepts qualified table names and makes COLUMN optional in table actions.
+const identifier = String.raw`(?:"identifier"|[a-z_\u0080-\uFFFF][\w$\u0080-\uFFFF]*)`;
+const tablePrefix = new RegExp(
+  String.raw`^\s*ALTER\s+(?:FOREIGN\s+)?TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?${identifier}(?:\s*\.\s*${identifier})*\s*\*?`, "i",
+);
+const alterColumn = new RegExp(String.raw`^\s*ALTER\s+(?:COLUMN\s+)?${identifier}\s+`, "i");
+
+function tableContracts(statements) {
   const found = [];
   for (const statement of statements.split(";")) {
-    if (!/\bALTER\s+TABLE\b/i.test(statement)) continue;
-    for (const clause of statement.split(/,(?![^()]*\))/)) {
+    const prefix = tablePrefix.exec(statement);
+    if (!prefix) continue;
+    for (const clause of statement.slice(prefix[0].length).split(/,(?![^()]*\))/)) {
+      // Only a DROP at the start of an action removes a column or constraint.
+      if (/^\s*DROP\b(?!\s+CONSTRAINT\b)/i.test(clause)) found.push("DROP COLUMN");
+      const alter = alterColumn.exec(clause);
+      if (alter) {
+        const action = clause.slice(alter[0].length);
+        if (/^(SET\s+DATA\s+)?TYPE\b/i.test(action)) found.push("ALTER COLUMN ... TYPE");
+        if (/^SET\s+NOT\s+NULL\b/i.test(action)) found.push("ALTER COLUMN ... SET NOT NULL");
+      }
       if (/\bADD\s+(COLUMN\s+)?/i.test(clause) && /\bNOT\s+NULL\b/i.test(clause) && !/\bDEFAULT\b/i.test(clause)
         && !/\bADD\s+(CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK)\b/i.test(clause)) {
         found.push("ADD COLUMN ... NOT NULL without DEFAULT");
@@ -116,7 +129,7 @@ export function contractStatements(sql) {
   const { approved, statements } = scanMigration(sql);
   if (approved) return [];
   const found = CONTRACT_RULES.filter((rule) => rule.pattern.test(statements)).map((rule) => rule.name);
-  return [...new Set([...found, ...renamesUsedObject(statements), ...addsRequiredColumnWithoutDefault(statements)])];
+  return [...new Set([...found, ...renamesUsedObject(statements), ...tableContracts(statements)])];
 }
 
 /** Parses `git diff --name-status` lines for migration files. */
