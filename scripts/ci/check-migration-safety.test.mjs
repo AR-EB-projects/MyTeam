@@ -40,6 +40,19 @@ describe("contract statement detection", () => {
     `)).toEqual([]);
   });
 
+  it("requires review for executable DO blocks, including dynamic SQL", () => {
+    for (const sql of [
+      "DO $$ BEGIN IF true THEN ALTER TABLE x DROP COLUMN y; END IF; END $$;",
+      "SELECT 1; /* comment */ do LANGUAGE plpgsql $body$ BEGIN EXECUTE 'DROP TABLE x'; END $body$;",
+      "DO 'BEGIN TRUNCATE x; END';",
+    ]) {
+      expect(contractStatements(sql)).toEqual(["DO block"]);
+      expect(contractStatements(`${CONTRACT_APPROVAL_MARKER}\n${sql}`)).toEqual([]);
+    }
+    expect(contractStatements("INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING;")).toEqual([]);
+    expect(contractStatements("SELECT 'DO $$ BEGIN END $$'; -- DO")).toEqual([]);
+  });
+
   it("accepts a reviewed contract migration with the marker line", () => {
     expect(contractStatements(`${CONTRACT_APPROVAL_MARKER}\nALTER TABLE "x" DROP COLUMN "y";`)).toEqual([]);
     expect(contractStatements(`-- see ${CONTRACT_APPROVAL_MARKER}\nALTER TABLE "x" DROP COLUMN "y";`)).toEqual(["DROP COLUMN"]);

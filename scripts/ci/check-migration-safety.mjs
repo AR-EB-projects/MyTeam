@@ -13,6 +13,8 @@ import { pathToFileURL } from "node:url";
 export const CONTRACT_APPROVAL_MARKER = "-- myteam: contract-approved";
 
 const CONTRACT_RULES = [
+  // DO executes immediately and can build SQL at runtime. Require explicit review.
+  { name: "DO block", pattern: /(?:^|;)\s*DO\b/i },
   { name: "DROP TABLE", pattern: /\bDROP\s+TABLE\b/i },
   { name: "DROP COLUMN", pattern: /\bDROP\s+COLUMN\b/i },
   { name: "DROP TYPE", pattern: /\bDROP\s+TYPE\b/i },

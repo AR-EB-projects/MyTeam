@@ -16,10 +16,14 @@ Each database is a temporary `postgres:18` service container on the GitHub runne
 
 ## Safety rules for tests
 
+Vitest checks the destination after it applies HTTP and HTTPS request options. It disables automatic redirects for `fetch`. Mock redirect responses in tests that need them.
+
 - `vitest.setup.ts` runs before each test file. It blocks `fetch`, `http` and `https` requests to hosts other than `localhost`, `127.0.0.1` and `::1`. It also replaces `web-push.sendNotification` with a function that fails. A test that sends push messages must mock `web-push` itself.
 - Database tests and scripts call `assertDisposableTestDatabase` from `scripts/ci/testDatabaseGuard.mjs`. They refuse `myteam_db` and `checkin_db` on any host. On a local host, the database name must start with `myteam_ci` (or be the existing `delivery1`). Some tests also accept the Neon development database `neondb`.
 
 ## Migration checks
+
+Each new migration with a PostgreSQL `DO` block needs the contract approval marker after review. The block runs during migration and can generate SQL at run time. This rule also applies to blocks that only add data or columns.
 
 - `scripts/ci/check-migration-drift.mjs` compares `prisma/schema.prisma` with the database that the migrations build. The base branch already has known differences. The check builds a second database from the base branch and fails only on new differences. `docs/schema-drift.md` lists the 61 known differences, their risk and a remediation plan.
 - `scripts/ci/check-migration-safety.mjs` fails when a pull request changes or deletes an existing migration. It also fails when a new migration contains a contract statement: `DROP TABLE`, `DROP COLUMN`, `DROP TYPE`, `DROP SCHEMA`, a rename of a table, column, type or enum value, a column type change, `SET NOT NULL`, `TRUNCATE`, or `ADD COLUMN ... NOT NULL` without a default. After the previous release, such a statement can break a rollback. Split the change into expand and contract releases. When a reviewer approves a contract migration, add this line to the migration file: `-- myteam: contract-approved`. A release with such a migration contains no other application change.
@@ -65,5 +69,7 @@ npm run test:e2e
 ```
 
 ## Health endpoint
+
+If a query times out, the endpoint continues to return `503` until the query finishes and the cache expires. The next request starts a new check. A late result cannot change the cached status.
 
 `GET /api/health` is public. It returns `200` with `{"status":"ok"}` when the database answers in 2 seconds, and `503` with `{"status":"unavailable"}` otherwise. It shows no versions, configuration, database details or errors. It keeps the result for 5 seconds and sends one database query for parallel requests.

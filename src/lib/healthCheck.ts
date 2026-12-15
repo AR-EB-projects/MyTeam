@@ -9,13 +9,13 @@ export const HEALTH_DATABASE_TIMEOUT_MS = 2_000;
 let lastResult: { healthy: boolean; checkedAt: number } | null = null;
 let pendingCheck: Promise<boolean> | null = null;
 
-async function databaseResponds(timeoutMs: number): Promise<boolean> {
+async function databaseResponds(query: Promise<unknown>, timeoutMs: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error("timeout")), timeoutMs);
     });
-    await Promise.race([prisma.$queryRaw`SELECT 1`, timeout]);
+    await Promise.race([query, timeout]);
     return true;
   } catch (error) {
     // Log only a short reason. Never return error details to the client.
@@ -31,14 +31,17 @@ async function databaseResponds(timeoutMs: number): Promise<boolean> {
 export async function isApplicationHealthy(now = Date.now()): Promise<boolean> {
   if (lastResult && now - lastResult.checkedAt < HEALTH_CACHE_MS) return lastResult.healthy;
   if (!pendingCheck) {
-    pendingCheck = databaseResponds(HEALTH_DATABASE_TIMEOUT_MS)
-      .then((healthy) => {
-        lastResult = { healthy, checkedAt: Date.now() };
-        return healthy;
-      })
-      .finally(() => {
-        pendingCheck = null;
-      });
+    const query = Promise.resolve().then(() => prisma.$queryRaw`SELECT 1`);
+    const check = databaseResponds(query, HEALTH_DATABASE_TIMEOUT_MS).then((healthy) => {
+      lastResult = { healthy, checkedAt: Date.now() };
+      return healthy;
+    });
+    pendingCheck = check;
+    // A timeout ends the wait, but Prisma can still have a query in the pool.
+    // Share the failed result until that query settles, even after cache expiry.
+    void Promise.allSettled([query, check]).then(() => {
+      if (pendingCheck === check) pendingCheck = null;
+    });
   }
   return pendingCheck;
 }

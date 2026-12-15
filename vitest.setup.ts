@@ -5,6 +5,7 @@
 //   fails unless the test file mocks web-push itself.
 import http from "node:http";
 import https from "node:https";
+import { urlToHttpOptions } from "node:url";
 import { vi } from "vitest";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
@@ -30,15 +31,16 @@ globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeo
   const url = input instanceof Request ? input.url : input;
   const host = hostFromUrl(url);
   if (!isLocalHost(host)) blocked(host || String(url));
-  return realFetch(input, init);
+  return realFetch(input, { ...init, redirect: "error" });
 }) as typeof fetch;
 
 type RequestArgs = Parameters<typeof http.request>;
 function requestHost(args: RequestArgs): string {
   const [first, second] = args as [unknown, unknown];
-  if (typeof first === "string" || first instanceof URL) return hostFromUrl(first);
-  const options = (first ?? second) as { hostname?: string | null; host?: string | null } | undefined;
-  return options?.hostname ?? options?.host ?? "localhost";
+  const options = typeof first === "string" || first instanceof URL
+    ? { ...urlToHttpOptions(new URL(first)), ...(typeof second === "object" ? second : {}) }
+    : first as http.RequestOptions;
+  return options.hostname || options.host || "localhost";
 }
 
 for (const client of [http, https]) {

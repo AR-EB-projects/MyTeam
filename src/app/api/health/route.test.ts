@@ -45,6 +45,27 @@ describe("GET /api/health", () => {
     expect(console.error).toHaveBeenCalledWith("[health] database check failed: timeout");
   });
 
+  it.each(["resolve", "reject"] as const)("limits a stall to one query until late %s", async (outcome) => {
+    vi.useFakeTimers();
+    let finish!: () => void;
+    mocks.queryRaw.mockReturnValueOnce(new Promise((resolve, reject) => {
+      finish = () => outcome === "resolve" ? resolve([]) : reject(new Error("late failure"));
+    })).mockResolvedValue([]);
+    const first = GET();
+    await vi.advanceTimersByTimeAsync(HEALTH_DATABASE_TIMEOUT_MS);
+    expect((await first).status).toBe(503);
+    for (let i = 0; i < 3; i++) {
+      await vi.advanceTimersByTimeAsync(HEALTH_CACHE_MS + 1);
+      const responses = await Promise.all([GET(), GET()]);
+      expect(mocks.queryRaw).toHaveBeenCalledTimes(1);
+      expect(responses.map((response) => response.status)).toEqual([503, 503]);
+    }
+    finish();
+    await vi.advanceTimersByTimeAsync(HEALTH_CACHE_MS + 1);
+    expect((await GET()).status).toBe(200);
+    expect(mocks.queryRaw).toHaveBeenCalledTimes(2);
+  });
+
   it("shares one database query between parallel and repeated requests", async () => {
     mocks.queryRaw.mockResolvedValue([]);
     await Promise.all([GET(), GET(), GET()]);

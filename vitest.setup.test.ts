@@ -16,6 +16,38 @@ describe("test safety setup", () => {
     expect(() => http.get({ host: "example.com" })).toThrow(/example\.com/);
   });
 
+  it.each(["http", "https"])("checks %s URL overrides before dispatch", (protocol) => {
+    const client = protocol === "https" ? https : http;
+    const agent = Object.assign(new client.Agent(), {
+      addRequest() { throw new Error("Reached the test agent"); },
+    });
+    const url = new URL(`${protocol}://localhost/`);
+    const options = { hostname: "example.invalid", agent };
+    expect(() => client.request(url, options)).toThrow(/blocked in tests/);
+    expect(() => client.get(url.href, options)).toThrow(/blocked in tests/);
+    expect(() => client.request(url, { agent })).toThrow(/Reached the test agent/);
+  });
+
+  it("stops fetch before following a redirect", async () => {
+    const paths: string[] = [];
+    const server = http.createServer((request, response) => {
+      paths.push(request.url!);
+      if (request.url === "/") response.writeHead(302, { Location: "/target" });
+      response.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing test port");
+      const url = `http://127.0.0.1:${address.port}/`;
+      await expect(fetch(url)).rejects.toThrow();
+      await expect(fetch(new Request(url), { redirect: "follow" })).rejects.toThrow();
+      expect(paths).toEqual(["/", "/"]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it("accepts local hosts", () => {
     expect(isLocalHost("localhost")).toBe(true);
     expect(isLocalHost("127.0.0.1")).toBe(true);
