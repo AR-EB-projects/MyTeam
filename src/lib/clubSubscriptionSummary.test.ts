@@ -9,7 +9,7 @@ vi.mock("@/lib/calculatorSubscriptions", () => ({ calculatorAccess: mocks.calcul
 vi.mock("@/lib/adminAuth", () => ({ verifyAdminToken: mocks.auth }));
 const id = "00000000-0000-0000-0000-000000000001";
 const params = { params: Promise.resolve({ id }) };
-const request = (suffix = "", cookie = true) => new NextRequest(`http://localhost/api/admin/clubs/${id}/subscription${suffix}`, { headers: cookie ? { cookie: "admin_session=test" } : {} });
+const request = (suffix = "", cookie = true, rememberedClub = id) => new NextRequest(`http://localhost/api/admin/clubs/${id}/subscription${suffix}`, { headers: cookie ? { cookie: `admin_session=test; admin_last_club_id=${rememberedClub}` } : {} });
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.calculator.mockResolvedValue({enabled:false,canView:false,billingMode:"monthly",price:null,periods:[]});
@@ -35,6 +35,12 @@ it("allows club coach sessions and projects only subscription accounting data", 
   const selection = mocks.findUnique.mock.calls[0][0].select.platformSubscription.select;
   expect(selection.payments.where).toEqual({ voidedAt: null });
   expect(selection.payments.select).toEqual({ months: { select: { month: true, amount: true } } });
+});
+it("omits the calculator for a coach whose remembered club is another club", async () => {
+  const response = await GET(request("", true, "00000000-0000-0000-0000-000000000002"), params);
+  expect(response.status).toBe(200);
+  expect((await response.json()).calculator).toBeUndefined();
+  expect(mocks.calculator).not.toHaveBeenCalled();
 });
 it("does not show subscriptions for demo clubs", async () => {
   mocks.findUnique.mockResolvedValue({ billingStatus: "demo", platformSubscription: null });
