@@ -44,6 +44,34 @@ describe("contract statement detection", () => {
     expect(contractStatements(`${CONTRACT_APPROVAL_MARKER}\n${sql}`)).toEqual([]);
   });
 
+  it.each([
+    "ALTER TABLE players ADD COLUMN active BOOLEAN NOT NULL DEFAULT true; ALTER TABLE players ALTER COLUMN active DROP DEFAULT;",
+    'ALTER TABLE public."Players" ADD IF NOT EXISTS "New flag" int DEFAULT 1 NOT NULL, ALTER "New flag" DROP /* temporary */ DEFAULT;',
+    'ALTER TABLE PLAYERS ADD active int NOT NULL DEFAULT 1; ALTER TABLE public."players" ALTER "active" DROP DEFAULT;',
+    "ALTER TABLE players ADD active int NOT NULL DEFAULT 1; ALTER TABLE players ALTER active SET DEFAULT NULL;",
+    "ALTER TABLE players ADD active int NOT NULL DEFAULT NULL;",
+    "ALTER TABLE players ADD active int NOT NULL DEFAULT CAST(NULL AS integer);",
+    "ALTER TABLE players ADD active int NOT NULL DEFAULT 1; ALTER TABLE players ALTER active SET DEFAULT ( ( NULL ) );",
+    "ALTER TABLE players ADD score int DEFAULT greatest(1, abs(-2)) NOT NULL, ALTER score DROP DEFAULT;",
+    "ALTER TABLE players ADD score int NOT NULL DEFAULT 1; ALTER TABLE players ALTER score DROP DEFAULT; ALTER TABLE other.players ALTER score SET DEFAULT 2;",
+  ])("requires review for a required column without a usable default in %s", (sql) => {
+    expect(contractStatements(sql)).toEqual(["ADD COLUMN ... NOT NULL without DEFAULT"]);
+    expect(contractStatements(`${CONTRACT_APPROVAL_MARKER}\n${sql}`)).toEqual([]);
+  });
+
+  it("tracks the final default only for the matching required column", () => {
+    expect(contractStatements(`
+      ALTER TABLE a."Players" ADD "Active" int NOT NULL DEFAULT 1;
+      ALTER TABLE a."Players" ALTER "Active" DROP DEFAULT;
+      ALTER TABLE a."Players" ALTER "Active" SET DEFAULT 2;
+      ALTER TABLE b."Players" ALTER "Active" DROP DEFAULT;
+      ALTER TABLE a."Teams" ALTER "Active" DROP DEFAULT;
+      ALTER TABLE a."Players" ALTER "active" DROP DEFAULT;
+      ALTER TABLE a."Players" ADD optional int DEFAULT 1, ALTER optional DROP DEFAULT;
+      ALTER TABLE a."Players" ADD temp int NOT NULL DEFAULT 1, ALTER temp DROP NOT NULL, ALTER temp DROP DEFAULT;
+    `)).toEqual([]);
+  });
+
   it("distinguishes column removal from other DROP actions", () => {
     expect(contractStatements(`
       ALTER TABLE players DROP CONSTRAINT IF EXISTS old_key CASCADE,

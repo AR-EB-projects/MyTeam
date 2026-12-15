@@ -57,6 +57,7 @@ function quotedEnd(sql, start, escapes) {
 function scanMigration(sql) {
   // Consume whole identifiers because PostgreSQL allows dollar signs in names.
   const token = /--[^\r\n]*|\/\*|[eE]'|'|(?:[uU]&)?"|\$(?:[a-zA-Z_\u0080-\uFFFF][\w\u0080-\uFFFF]*)?\$|[a-zA-Z_\u0080-\uFFFF][\w$\u0080-\uFFFF]*/g;
+  const names = [];
   let statements = "";
   let start = 0;
   let match;
@@ -76,43 +77,91 @@ function scanMigration(sql) {
       replacement = "''";
     } else if (value.endsWith('"') || value.endsWith("'")) {
       token.lastIndex = quotedEnd(sql, token.lastIndex - 1, value.length === 2);
-      replacement = value.endsWith('"') ? ' "identifier" ' : "''";
+      replacement = "''";
+      if (value.endsWith('"')) {
+        // Keep names distinct without exposing punctuation or keywords to the rules.
+        const name = sql.slice(match.index + value.length, token.lastIndex - 1).replaceAll('""', '"');
+        replacement = ` "${names.push(name) - 1}" `;
+      }
     } else {
       continue;
     }
     statements += sql.slice(start, match.index) + replacement;
     start = token.lastIndex;
   }
-  return { approved: false, statements: statements + sql.slice(start) };
+  return { approved: false, names, statements: statements + sql.slice(start) };
 }
 
-// scanMigration replaces each quoted name with "identifier". PostgreSQL
-// accepts qualified table names and makes COLUMN optional in table actions.
-const identifier = String.raw`(?:"identifier"|[a-z_\u0080-\uFFFF][\w$\u0080-\uFFFF]*)`;
+// PostgreSQL accepts qualified names and makes COLUMN optional in table actions.
+const identifier = String.raw`(?:"\d+"|[a-z_\u0080-\uFFFF][\w$\u0080-\uFFFF]*)`;
 const tablePrefix = new RegExp(
-  String.raw`^\s*ALTER\s+(?:FOREIGN\s+)?TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?${identifier}(?:\s*\.\s*${identifier})*\s*\*?`, "i",
+  String.raw`^\s*ALTER\s+(?:FOREIGN\s+)?TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(${identifier}(?:\s*\.\s*${identifier})*)\s*\*?`, "i",
 );
-const alterColumn = new RegExp(String.raw`^\s*ALTER\s+(?:COLUMN\s+)?${identifier}\s+`, "i");
+const alterColumn = new RegExp(String.raw`^\s*ALTER\s+(?:COLUMN\s+)?(${identifier})\s+`, "i");
 
-function tableContracts(statements) {
+const addColumn = new RegExp(
+  String.raw`^\s*ADD\s+(?!(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK|EXCLUDE)\b)(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(${identifier})\s+`, "i",
+);
+
+// A comma inside a function call, type or array does not start a table action.
+function* tableActions(sql) {
+  let start = 0;
+  let depth = 0;
+  for (let i = 0; i < sql.length; i++) {
+    if (sql[i] === "(" || sql[i] === "[") depth++;
+    if (sql[i] === ")" || sql[i] === "]") depth--;
+    if (sql[i] === "," && depth === 0) {
+      yield sql.slice(start, i);
+      start = i + 1;
+    }
+  }
+  yield sql.slice(start);
+}
+
+function hasDefaultValue(clause) {
+  return /\bDEFAULT\b/i.test(clause) && !/\bDEFAULT\b(?:\s*(?:CAST\s*)?\()*\s*NULL\b/i.test(clause);
+}
+
+function tableContracts(statements, names) {
+  const nameOf = (token) => token.startsWith('"') ? names[Number(token.slice(1, -1))] : token.toLowerCase();
+  const required = [];
   const found = [];
   for (const statement of statements.split(";")) {
     const prefix = tablePrefix.exec(statement);
     if (!prefix) continue;
-    for (const clause of statement.slice(prefix[0].length).split(/,(?![^()]*\))/)) {
+    const parts = prefix[1].split(".").map((part) => nameOf(part.trim()));
+    const table = parts.pop();
+    const schema = parts.pop();
+    for (const clause of tableActions(statement.slice(prefix[0].length))) {
       // Only a DROP at the start of an action removes a column or constraint.
       if (/^\s*DROP\b(?!\s+CONSTRAINT\b)/i.test(clause)) found.push("DROP COLUMN");
+      const add = addColumn.exec(clause);
+      if (add && /\bNOT\s+NULL\b/i.test(clause)) {
+        const hasDefault = hasDefaultValue(clause);
+        if (!hasDefault) found.push("ADD COLUMN ... NOT NULL without DEFAULT");
+        else required.push({ table, schema, column: nameOf(add[1]), hasDefault });
+      }
       const alter = alterColumn.exec(clause);
       if (alter) {
         const action = clause.slice(alter[0].length);
         if (/^(SET\s+DATA\s+)?TYPE\b/i.test(action)) found.push("ALTER COLUMN ... TYPE");
         if (/^SET\s+NOT\s+NULL\b/i.test(action)) found.push("ALTER COLUMN ... SET NOT NULL");
-      }
-      if (/\bADD\s+(COLUMN\s+)?/i.test(clause) && /\bNOT\s+NULL\b/i.test(clause) && !/\bDEFAULT\b/i.test(clause)
-        && !/\bADD\s+(CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK)\b/i.test(clause)) {
-        found.push("ADD COLUMN ... NOT NULL without DEFAULT");
+        for (const added of required) {
+          if (added.table !== table || added.column !== nameOf(alter[1])) continue;
+          // A removal can use the search path. Only an exact match can clear the risk.
+          if (schema && added.schema && schema !== added.schema) continue;
+          if (/^(DROP|SET)\s+DEFAULT\b/i.test(action)) {
+            const restored = /^SET\b/i.test(action) && hasDefaultValue(action);
+            if (!restored || schema === added.schema) added.hasDefault = restored;
+          }
+          if (schema !== added.schema) continue;
+          if (/^DROP\s+NOT\s+NULL\b/i.test(action)) added.optional = true;
+        }
       }
     }
+  }
+  if (required.some((added) => !added.optional && !added.hasDefault)) {
+    found.push("ADD COLUMN ... NOT NULL without DEFAULT");
   }
   return found;
 }
@@ -126,10 +175,10 @@ function renamesUsedObject(statements) {
 
 /** Returns the contract statements of one migration, or [] when it is approved or has none. */
 export function contractStatements(sql) {
-  const { approved, statements } = scanMigration(sql);
+  const { approved, statements, names } = scanMigration(sql);
   if (approved) return [];
   const found = CONTRACT_RULES.filter((rule) => rule.pattern.test(statements)).map((rule) => rule.name);
-  return [...new Set([...found, ...renamesUsedObject(statements), ...tableContracts(statements)])];
+  return [...new Set([...found, ...renamesUsedObject(statements), ...tableContracts(statements, names)])];
 }
 
 /** Parses `git diff --name-status` lines for migration files. */

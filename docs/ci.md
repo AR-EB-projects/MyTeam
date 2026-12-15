@@ -25,6 +25,8 @@ Vitest checks the destination after it applies HTTP and HTTPS request options. I
 
 Each new migration with a PostgreSQL `DO` block needs the contract approval marker after review. The block runs during migration and can generate SQL at run time. This rule also applies to blocks that only add data or columns.
 
+Keep a usable default on a new `NOT NULL` column while the previous release can still insert rows. The checker tracks the table and column within one migration file. It requires review if the migration removes the default or sets it to a literal `NULL` and leaves the column required without a usable default. Use the same schema qualification throughout the file. The checker cannot resolve the database search path or evaluate arbitrary expressions. Review changes across migration files together.
+
 Put `-- myteam: contract-approved` on a separate line outside quoted text and block comments. The checker reads SQL comments, strings, quoted identifiers and dollar-quoted bodies in order. It checks common contract statements. In an `ALTER TABLE` statement, it checks column removal, type changes and `SET NOT NULL` with or without the optional `COLUMN` keyword. Review the complete migration for rollback compatibility.
 
 - `scripts/ci/check-migration-drift.mjs` compares `prisma/schema.prisma` with the database that the migrations build. The base branch already has known differences. The check builds a second database from the base branch and fails only on new differences. `docs/schema-drift.md` lists the 61 known differences, their risk and a remediation plan.
