@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getTodayIsoDateInTimeZone } from "@/lib/training";
 
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
@@ -125,7 +126,10 @@ describe("coach access to the new schedule view", () => {
   const schedule2Club = "4fed63dd-fbe2-42e8-a8bc-c7036496a3e5";
   const schedule2Page = `https://myteam7.com/admin/members?clubId=${schedule2Club}`;
   const groupParams = { params: Promise.resolve({ id: schedule2Club, groupId: customGroup }) };
-  const event = { sessions: [{ date: "2026-12-01", time: "17:00", duration: 60 }] };
+  // The route accepts only dates in the planning period from today (Europe/Sofia).
+  // A fixed date becomes a past date, so use tomorrow.
+  const tomorrow = new Date(Date.parse(`${getTodayIsoDateInTimeZone("Europe/Sofia")}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  const event = { sessions: [{ date: tomorrow, time: "17:00", duration: 60 }] };
 
   beforeEach(() => {
     vi.resetAllMocks();
