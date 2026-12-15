@@ -4,6 +4,7 @@ import {
   sendBrevoEmail,
   buildLeadConfirmationContent,
 } from "@/lib/email";
+import { resolveAppBaseUrl } from "@/lib/appBaseUrl";
 
 const BREVO_CONTACTS_ENDPOINT = "https://api.brevo.com/v3/contacts";
 export const runtime = "nodejs";
@@ -282,11 +283,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const appBaseUrl =
-    process.env.APP_BASE_URL?.trim() ??
-    process.env.NEXT_PUBLIC_SITE_URL?.trim() ??
-    request.nextUrl.origin;
-  const baseUrl = appBaseUrl.replace(/\/$/, "");
+  const baseUrl = resolveAppBaseUrl(request);
   const logoUrl = `${baseUrl}/myteam-logo.webp`;
   const videoUrl = `${baseUrl}/?video=1`;
 
