@@ -43,6 +43,7 @@ export default defineConfig({
   globalSetup: "./e2e/global-setup.ts",
   use: {
     baseURL: E2E_BASE_URL,
+    serviceWorkers: "block",
     locale: "bg-BG",
     timezoneId: "Europe/Sofia",
     trace: "retain-on-failure",
@@ -53,7 +54,7 @@ export default defineConfig({
     { name: "desktop-1440", use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
   ],
   webServer: {
-    command: `node node_modules/next/dist/bin/next start -H 127.0.0.1 -p ${E2E_PORT}`,
+    command: `node --import ./e2e/server-setup.mjs node_modules/next/dist/bin/next start -H 127.0.0.1 -p ${E2E_PORT}`,
     url: `${E2E_BASE_URL}/api/health`,
     reuseExistingServer: false,
     timeout: 120_000,

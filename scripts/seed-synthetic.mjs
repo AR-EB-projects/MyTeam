@@ -11,16 +11,12 @@ import { ADMIN_PASSWORD, COACH_PASSWORD, clubA, clubB, coachGroupScopeKey, sofia
 
 /** Returns the reason that this database must not be seeded, or null. */
 export function seedTargetProblem(rawUrl, appEnv = process.env.APP_ENV) {
-  let database = "";
-  try {
-    database = decodeURIComponent(new URL(rawUrl ?? "").pathname.replace(/^\//, ""));
-  } catch {
-    return "The database URL is not valid.";
-  }
-  if (appEnv === "staging" && database === "myteam_staging") return null;
-  const problem = disposableTestDatabaseProblem(rawUrl);
+  const problem = disposableTestDatabaseProblem(rawUrl, { allowLocalStaging: appEnv === "staging" });
   if (problem) return problem;
-  return database.startsWith("myteam_ci") ? null : "The seed accepts only a myteam_ci* database or, with APP_ENV=staging, myteam_staging.";
+  const database = decodeURIComponent(new URL(rawUrl).pathname.slice(1));
+  return database.startsWith("myteam_ci") || database === "myteam_staging"
+    ? null
+    : "The seed accepts only myteam_ci* or approved local staging.";
 }
 
 // Same format as hashPassword in src/lib/adminAuth.ts.

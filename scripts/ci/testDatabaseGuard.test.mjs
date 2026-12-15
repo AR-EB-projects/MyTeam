@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertDisposableTestDatabase, disposableTestDatabaseProblem } from "./testDatabaseGuard.mjs";
+
+afterEach(() => vi.unstubAllEnvs());
 
 describe("disposable test database guard", () => {
   it("accepts the local CI and legacy local test databases", () => {
@@ -21,6 +23,7 @@ describe("disposable test database guard", () => {
   });
 
   it("accepts the Neon development database only when the test allows it", () => {
+    vi.stubEnv("CI", undefined);
     const neon = "postgresql://u:p@ep-x-pooler.eu-central-1.aws.neon.tech/neondb?sslmode=require";
     expect(disposableTestDatabaseProblem(neon, { allowNeonDevelopment: true })).toBeNull();
     expect(disposableTestDatabaseProblem(neon.replace("/neondb", "/other"), { allowNeonDevelopment: true })).toMatch(/Neon development/);
@@ -31,4 +34,13 @@ describe("disposable test database guard", () => {
     expect(disposableTestDatabaseProblem("not a url")).toMatch(/not valid/);
     expect(disposableTestDatabaseProblem("mysql://u:p@127.0.0.1/myteam_ci")).toMatch(/not a PostgreSQL/);
   });
+});
+
+it("refuses Neon in CI even for tests that allow development databases", () => {
+  vi.stubEnv("CI", "true");
+  expect(disposableTestDatabaseProblem("postgresql://ci@dev.neon.tech/neondb", { allowNeonDevelopment: true })).not.toBeNull();
+});
+
+it.each(["host", "hostaddr", "dbname", "service"])("refuses a second database destination via %s", (key) => {
+  expect(disposableTestDatabaseProblem(`postgresql://ci@localhost/myteam_ci?${key}=other`)).not.toBeNull();
 });

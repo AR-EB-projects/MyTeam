@@ -31,6 +31,7 @@ const signal = () => { let release!: () => void; const promise = new Promise<voi
 
 describe.skipIf(process.env.RUN_DATABASE_CONCURRENCY_TESTS !== "1")("coach removal and check-in with real PostgreSQL locks", () => {
   const schema = `codex_checkin_race_${process.pid}_${Date.now()}`;
+  let schemaCreated = false;
   const db = new PrismaClient();
   const writer = new PrismaClient();
   const checker = new PrismaClient();
@@ -78,6 +79,7 @@ describe.skipIf(process.env.RUN_DATABASE_CONCURRENCY_TESTS !== "1")("coach remov
     assertDisposableTestDatabase(process.env.DATABASE_URL, { allowNeonDevelopment: true });
     if (!/^codex_checkin_race_\d+_\d+$/.test(schema)) throw new Error("Invalid temporary schema");
     await db.$executeRawUnsafe(`CREATE SCHEMA "${schema}"`);
+    schemaCreated = true;
     await inSchema(db, "setup", async (tx) => {
       await tx.$executeRawUnsafe("CREATE TABLE players(id UUID PRIMARY KEY, club_id UUID, full_name TEXT, remaining_training_credits INTEGER, status TEXT)");
       await tx.$executeRawUnsafe("CREATE TABLE training_sessions(id UUID PRIMARY KEY, club_id UUID, scope_type TEXT, scope_key TEXT, training_date DATE, training_time TEXT, status TEXT, note TEXT)");
@@ -86,7 +88,7 @@ describe.skipIf(process.env.RUN_DATABASE_CONCURRENCY_TESTS !== "1")("coach remov
   }, 30000);
   afterAll(async () => {
     await Promise.all([writer.$disconnect(), checker.$disconnect()]);
-    if (/^codex_checkin_race_\d+_\d+$/.test(schema)) await db.$executeRawUnsafe(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    if (schemaCreated && /^codex_checkin_race_\d+_\d+$/.test(schema)) await db.$executeRawUnsafe(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
     await db.$disconnect();
   }, 30000);
   beforeEach(async () => {

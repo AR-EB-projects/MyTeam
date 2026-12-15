@@ -19,7 +19,7 @@ Each database is a temporary `postgres:18` service container on the GitHub runne
 Vitest checks the destination after it applies HTTP and HTTPS request options. It disables automatic redirects for `fetch`. Mock redirect responses in tests that need them.
 
 - `vitest.setup.ts` runs before each test file. It blocks `fetch`, `http` and `https` requests to hosts other than `localhost`, `127.0.0.1` and `::1`. It also replaces `web-push.sendNotification` with a function that fails. A test that sends push messages must mock `web-push` itself.
-- Database tests and scripts call `assertDisposableTestDatabase` from `scripts/ci/testDatabaseGuard.mjs`. They refuse `myteam_db` and `checkin_db` on any host. On a local host, the database name must start with `myteam_ci` (or be the existing `delivery1`). Some tests also accept the Neon development database `neondb`.
+- Database tests and scripts call `assertDisposableTestDatabase` from `scripts/ci/testDatabaseGuard.mjs`. They refuse `myteam_db` and `checkin_db` on any host. On a local host, the database name must start with `myteam_ci` (or be the existing `delivery1`). Only outside CI can selected tests use the Neon development database `neondb`. The guard rejects URL parameters that change the database destination (`host`, `hostaddr`, `dbname`, `service`).
 
 ## Migration checks
 
@@ -58,11 +58,11 @@ node scripts/ci/check-site-urls.mjs --source
 
 Playwright (`playwright.config.ts`, tests in `e2e/`) starts the production build with `next start` on `http://localhost:3100`. Each test runs in two browser projects: a phone (375 × 667) and a desktop (1440 × 900).
 
-- **Data:** `scripts/seed-synthetic.mjs` writes 2 clubs, 3 coach groups, 3 players with cards, 3 trainings and 2 users (`e2e/fixtures.mjs`). All values are invented. The seed first deletes all clubs, players and users. Playwright rejects staging before setup, even with `APP_ENV=staging`. Use a disposable local `myteam_ci*` database for E2E tests. The standalone seed command also accepts `myteam_staging` with `APP_ENV=staging`. Do not run that command on staging without explicit approval. Tests that change data write the data again first.
-- **No real services:** the server gets only synthetic configuration (generated VAPID keys, `IRISPAY_ENABLED=false`, no Brevo, n8n, Cloudinary, Facebook or Google values). The configuration refuses to start when a `.env` file is in the working folder, because `next start` would load it. The browser blocks every request to hosts other than the local server.
+- **Data:** `scripts/seed-synthetic.mjs` writes 2 clubs, 3 coach groups, 3 players with cards, 3 trainings and 2 users (`e2e/fixtures.mjs`). All values are invented. The seed first deletes all clubs, players and users. Playwright rejects staging before setup, even with `APP_ENV=staging`. Use a disposable local `myteam_ci*` database for E2E tests. Outside CI, the standalone seed command also accepts a local `myteam_staging` with `APP_ENV=staging`. The seed clears tables linked by foreign keys to clubs or users. Other tables, including platform push subscriptions and cron history, can retain data. Start with an empty database. Never use the seed to sanitize a copy of another database. Do not run that command on staging without explicit approval. Tests that change data write the data again first.
+- **No real services:** the server gets only synthetic configuration (generated VAPID keys, `IRISPAY_ENABLED=false`, no Brevo, n8n, Cloudinary, Facebook or Google values). The configuration refuses to start when a `.env` file is in the working folder, because `next start` would load it. Playwright merges server settings with the parent environment. The Node preload script `e2e/server-setup.mjs` keeps only the listed server settings and mocks the installed Web Push client. Vitest and the server use `scripts/ci/testNetwork.mts` to block external fetch, HTTP and HTTPS calls, including HTTPS calls from bundled Web Push code. Browser page requests are restricted to loopback hosts. Service workers are disabled. This control does not isolate arbitrary processes or network protocols.
 - **Coverage:** login and logout states, coach and admin pages, coach write access by coach page, club isolation of trainings and attendance, attendance changes, monthly payments (once per month), the member card page, and `/api/health`.
 
-Run them locally in a clean checkout without `.env`:
+Use Node 22.22.2 or a compatible version that supports TypeScript type stripping. Run the tests in a clean checkout without `.env`.
 
 ```bash
 export E2E_DATABASE_URL="postgresql://<user>:<password>@127.0.0.1:5432/myteam_ci_e2e?sslmode=disable"

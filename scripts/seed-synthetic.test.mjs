@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { seedTargetProblem } from "./seed-synthetic.mjs";
+
+afterEach(() => vi.unstubAllEnvs());
 
 describe("synthetic seed target", () => {
   it("accepts only local myteam_ci databases", () => {
@@ -14,6 +16,7 @@ describe("synthetic seed target", () => {
   });
 
   it("accepts the staging database only with APP_ENV=staging", () => {
+    vi.stubEnv("CI", undefined);
     expect(seedTargetProblem("postgresql://s:p@127.0.0.1:5432/myteam_staging", "staging")).toBeNull();
     expect(seedTargetProblem("postgresql://s:p@127.0.0.1:5432/myteam_staging", undefined)).not.toBeNull();
   });
@@ -22,4 +25,15 @@ describe("synthetic seed target", () => {
     expect(seedTargetProblem(undefined, undefined)).not.toBeNull();
     expect(seedTargetProblem("not a url", undefined)).toMatch(/not valid/);
   });
+});
+
+it("refuses staging in CI even with APP_ENV=staging", () => {
+  vi.stubEnv("CI", "true");
+  expect(seedTargetProblem("postgresql://ci@localhost/myteam_staging", "staging")).not.toBeNull();
+});
+
+it("refuses remote staging and destination overrides", () => {
+  vi.stubEnv("CI", undefined);
+  expect(seedTargetProblem("postgresql://ci@db.example.invalid/myteam_staging", "staging")).not.toBeNull();
+  expect(seedTargetProblem("postgresql://ci@localhost/myteam_staging?host=other", "staging")).not.toBeNull();
 });
