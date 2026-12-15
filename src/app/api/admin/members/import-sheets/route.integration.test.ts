@@ -29,20 +29,40 @@ type CreateArgs = {
     clubId: string;
     fullName: string;
     attendanceStartedAt: Date | null;
+    parentPhone?: string | null;
+    birthDate?: Date;
     teamGroup?: number;
     customTrainingGroups?: { create: Array<{ groupId: string }> };
   };
 };
+type FindManyArgs = { where: { clubId: string; fullName: { equals: string }; birthDate: Date | null }; take: number };
+type UpdateManyArgs = { where: { id: string; clubId: string; parentPhone: string | null }; data: { parentPhone: string } };
 
 function prismaTx(tx: Transaction) {
   return {
+    // Tagged template, as Prisma.$queryRaw: the values become query parameters.
+    $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) =>
+      (await tx.query(strings.reduce((sql, part, i) => `${sql}$${i}${part}`), values)).rows,
     player: {
+      // Same match as reconcileImportedParentPhone: club, name (case-insensitive) and birth date.
+      findMany: async ({ where, take }: FindManyArgs) => (await tx.query(
+        `SELECT id, full_name AS "fullName", parent_phone AS "parentPhone" FROM players
+         WHERE club_id=$1 AND lower(full_name)=lower($2) AND birth_date IS NOT DISTINCT FROM $3::date LIMIT $4`,
+        [where.clubId, where.fullName.equals, where.birthDate, take],
+      )).rows,
+      updateMany: async ({ where, data }: UpdateManyArgs) => {
+        const result = await tx.query(
+          "UPDATE players SET parent_phone=$1 WHERE id=$2 AND club_id=$3 AND parent_phone IS NOT DISTINCT FROM $4",
+          [data.parentPhone, where.id, where.clubId, where.parentPhone],
+        );
+        return { count: result.affectedRows ?? 0 };
+      },
       // Prisma writes the parent row first, then the nested relation rows.
       create: async ({ data }: CreateArgs) => {
         const player = await tx.query<{ id: string }>(
-          `INSERT INTO players(id,club_id,full_name,team_group,is_active,attendance_started_at)
-           VALUES (gen_random_uuid(),$1,$2,$3,true,$4) RETURNING id`,
-          [data.clubId, data.fullName, data.teamGroup ?? null, data.attendanceStartedAt],
+          `INSERT INTO players(id,club_id,full_name,team_group,is_active,attendance_started_at,parent_phone,birth_date)
+           VALUES (gen_random_uuid(),$1,$2,$3,true,$4,$5,$6) RETURNING id`,
+          [data.clubId, data.fullName, data.teamGroup ?? null, data.attendanceStartedAt, data.parentPhone ?? null, data.birthDate ?? null],
         );
         const playerId = player.rows[0].id;
         for (const link of data.customTrainingGroups?.create ?? []) {
@@ -102,7 +122,7 @@ const membershipsOf = async (name: string) => (await db.query<{ joined_at: Date;
 beforeAll(async () => {
   await db.exec(`
     CREATE TABLE clubs(id uuid PRIMARY KEY, payment_workflow text);
-    CREATE TABLE players(id uuid PRIMARY KEY, club_id uuid, full_name text, team_group integer, is_active boolean, created_at timestamptz DEFAULT now());
+    CREATE TABLE players(id uuid PRIMARY KEY, club_id uuid, full_name text, team_group integer, is_active boolean, created_at timestamptz DEFAULT now(), birth_date date, parent_phone text);
     CREATE TABLE training_opt_outs(player_id uuid, training_date date, reason_code text, reason_text text, UNIQUE(player_id,training_date));
     CREATE TABLE "_PlayerCoachGroups"("A" uuid,"B" uuid,UNIQUE("A","B"));
     CREATE TABLE club_custom_training_group_players(group_id uuid,player_id uuid,PRIMARY KEY(group_id,player_id));
