@@ -1,4 +1,4 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 import path from "node:path";
 
 export default defineConfig({
@@ -6,6 +6,8 @@ export default defineConfig({
     environment: "node",
     // Blocks external network calls and real push delivery in all tests.
     setupFiles: ["./vitest.setup.ts"],
+    // Playwright runs the end-to-end tests in e2e/ (npm run test:e2e).
+    exclude: [...configDefaults.exclude, "e2e/**"],
   },
   resolve: {
     alias: {

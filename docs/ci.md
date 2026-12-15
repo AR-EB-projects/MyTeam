@@ -10,6 +10,7 @@ GitHub Actions runs `.github/workflows/ci.yml`. The workflow has no secrets and 
 | `build` | Pull request | `npm run build` without a database or secrets, then the site URL check of the browser code |
 | `migrations` | Pull request | All migrations on an empty PostgreSQL 18 database, new schema drift, contract statements in new migrations |
 | `db-tests` | Pull request | The database tests, `test:finance-concurrency` and `test:training-migration` on PostgreSQL 18 |
+| `e2e` | Pull request | Playwright tests of the production build on PostgreSQL 18 with synthetic data, at 375 px and 1440 px |
 
 Each database is a temporary `postgres:18` service container on the GitHub runner. The connection uses `sslmode=disable`, because `src/lib/db.ts` adds `sslmode=require` when the URL has no `sslmode`.
 
@@ -43,6 +44,24 @@ BASE_DATABASE_URL="postgresql://<user>:<password>@127.0.0.1:5432/myteam_ci_base?
   node scripts/ci/check-migration-drift.mjs origin/master
 node scripts/ci/check-migration-safety.mjs origin/master
 node scripts/ci/check-site-urls.mjs --source
+```
+
+## End-to-end tests
+
+Playwright (`playwright.config.ts`, tests in `e2e/`) starts the production build with `next start` on `http://localhost:3100`. Each test runs in two browser projects: a phone (375 × 667) and a desktop (1440 × 900).
+
+- **Data:** `scripts/seed-synthetic.mjs` writes 2 clubs, 3 coach groups, 3 players with cards, 3 trainings and 2 users (`e2e/fixtures.mjs`). All values are invented. The seed first deletes all clubs, players and users, so it refuses every database except a local `myteam_ci*` database (or `myteam_staging` with `APP_ENV=staging`). Tests that change data write the data again first.
+- **No real services:** the server gets only synthetic configuration (generated VAPID keys, `IRISPAY_ENABLED=false`, no Brevo, n8n, Cloudinary, Facebook or Google values). The configuration refuses to start when a `.env` file is in the working folder, because `next start` would load it. The browser blocks every request to hosts other than the local server.
+- **Coverage:** login and logout states, coach and admin pages, coach write access by coach page, club isolation of trainings and attendance, attendance changes, monthly payments (once per month), the member card page, and `/api/health`.
+
+Run them locally in a clean checkout without `.env`:
+
+```bash
+export E2E_DATABASE_URL="postgresql://<user>:<password>@127.0.0.1:5432/myteam_ci_e2e?sslmode=disable"
+DATABASE_URL="$E2E_DATABASE_URL" npx prisma migrate deploy
+DATABASE_URL="postgresql://build:build@127.0.0.1:1/build?sslmode=disable" NEXT_PUBLIC_SITE_URL=https://myteam7.com npm run build
+npx playwright install chromium
+npm run test:e2e
 ```
 
 ## Health endpoint
