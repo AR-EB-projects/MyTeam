@@ -1,5 +1,6 @@
 import webpush from "web-push";
 import { prisma } from "@/lib/db";
+import { subscriptionKeyId } from "@/lib/push/subscriptionKeyId";
 import { getVapidConfig } from "@/lib/push/vapid";
 import { serializePushPayload } from "@/lib/push/payload";
 import type { BrowserPushSubscription, PushNotificationPayload } from "@/lib/push/types";
@@ -41,7 +42,14 @@ export async function savePlatformAdminPushSubscription(input: {
   return prisma.platformAdminPushSubscription.upsert({
     where: { endpoint: input.subscription.endpoint },
     update: { ...keys, userId: input.userId, userAgent: input.userAgent, device: input.device, isActive: true },
-    create: { ...keys, endpoint: input.subscription.endpoint, userId: input.userId, userAgent: input.userAgent, device: input.device },
+    create: {
+      ...keys,
+      vapidKeyId: subscriptionKeyId(),
+      endpoint: input.subscription.endpoint,
+      userId: input.userId,
+      userAgent: input.userAgent,
+      device: input.device,
+    },
     select: { id: true, isActive: true },
   });
 }

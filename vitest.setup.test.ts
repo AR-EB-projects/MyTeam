@@ -1,10 +1,28 @@
 import http from "node:http";
 import https from "node:https";
 import webpush from "web-push";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { isLocalHost } from "./vitest.setup";
 
 describe("test safety setup", () => {
+  it("keeps the transport guards active with synthetic production settings", () => {
+    try {
+      vi.stubEnv("APP_ENV", "production");
+      vi.stubEnv("IRISPAY_ENABLED", "true");
+      vi.stubEnv("BREVO_API_KEY", "synthetic");
+      vi.stubEnv("N8N_WEBHOOK_URL", "https://webhook.invalid");
+      expect(() => fetch("https://payment.invalid")).toThrow(/blocked in tests/);
+      expect(() => fetch(process.env.N8N_WEBHOOK_URL!)).toThrow(/blocked in tests/);
+      expect(() => https.request("https://email.invalid")).toThrow(/blocked in tests/);
+      expect(() => http.get("http://media.invalid")).toThrow(/blocked in tests/);
+      expect(() => webpush.sendNotification({
+        endpoint: "https://push.invalid", keys: { p256dh: "a", auth: "b" },
+      })).toThrow(/push delivery is blocked/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("blocks fetch to external hosts", () => {
     expect(() => fetch("https://api.brevo.com/v3/smtp/email")).toThrow(/blocked in tests/);
     expect(() => fetch(new Request("https://graph.facebook.com/v26.0/me"))).toThrow(/graph\.facebook\.com/);
