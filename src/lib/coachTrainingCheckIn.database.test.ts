@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrismaClient, type Prisma } from "@prisma/client";
 import { config } from "dotenv";
 import { writeCoachTrainings } from "./coachTrainingSchedule";
@@ -60,7 +60,7 @@ describe.skipIf(process.env.RUN_DATABASE_CONCURRENCY_TESTS !== "1")("coach remov
       },
       trainingSession: {
         findMany: async () => { const rows = await readSessions(); const players = await readAttendance(); return rows.map((row) => ({ ...row, players })); },
-        update: async () => tx.$executeRaw`UPDATE training_sessions SET status = 'cancelled' WHERE id = ${sessionId}::uuid`,
+        update: async ({ data }: { data: { status: string } }) => tx.$executeRaw`UPDATE training_sessions SET status = ${data.status} WHERE id = ${sessionId}::uuid`,
         delete: async () => tx.$executeRaw`DELETE FROM training_sessions WHERE id = ${sessionId}::uuid`,
       },
       trainingSessionPlayer: {
@@ -90,6 +90,8 @@ describe.skipIf(process.env.RUN_DATABASE_CONCURRENCY_TESTS !== "1")("coach remov
     await db.$disconnect();
   }, 30000);
   beforeEach(async () => {
+    // 08:00 in Sofia. The 09:00 session is still eligible for same-day check-in.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-01-15T06:00:00Z") });
     pauseAttendance = undefined;
     await inSchema(db, "setup", async (tx) => {
       await tx.$executeRawUnsafe("TRUNCATE training_session_players, training_sessions, players");
@@ -100,9 +102,11 @@ describe.skipIf(process.env.RUN_DATABASE_CONCURRENCY_TESTS !== "1")("coach remov
     bridge.transaction.mockImplementation((callback) => inSchema(checker, `${schema}_checkin`, (tx) => callback(adapter(tx))));
   }, 30000);
 
+  afterEach(() => { vi.useRealTimers(); });
+
   async function waitForLock(application: string) {
-    const deadline = Date.now() + 10000;
-    while (Date.now() < deadline) {
+    const deadline = performance.now() + 10000;
+    while (performance.now() < deadline) {
       const rows = await db.$queryRaw<{ blocked: boolean }[]>`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name = ${application} AND wait_event_type = 'Lock') AS blocked`;
       if (rows[0]?.blocked) return;
       await new Promise((resolve) => setTimeout(resolve, 30));
@@ -112,7 +116,7 @@ describe.skipIf(process.env.RUN_DATABASE_CONCURRENCY_TESTS !== "1")("coach remov
   function confirm() { return checkIn(new NextRequest("http://localhost/check-in", { method: "POST", headers: { cookie: "admin_session=coach", "Content-Type": "application/json" }, body: JSON.stringify({ trainingSessionId: sessionId }) }), { params: Promise.resolve({ cardCode: "CARD" }) }); }
   async function snapshot() { return inSchema(db, "inspect", async (tx) => ({ players: await tx.$queryRaw<{ credits: number }[]>`SELECT remaining_training_credits AS credits FROM players`, sessions: await tx.$queryRaw<{ status: string }[]>`SELECT status FROM training_sessions`, attendance: await tx.$queryRaw<Attendance[]>`SELECT present, attendance_recorded AS "attendanceRecorded", credit_charged_at AS "creditChargedAt" FROM training_session_players` })); }
 
-  it("removal wins: check-in waits, then rejects without spending a credit", async () => {
+  async function removeBeforeCheckIn() {
     const locked = signal(); const release = signal();
     const removal = inSchema(writer, app, async (tx) => {
       await tx.$queryRaw`SELECT id FROM training_sessions WHERE id = ${sessionId}::uuid FOR UPDATE`;
@@ -124,7 +128,22 @@ describe.skipIf(process.env.RUN_DATABASE_CONCURRENCY_TESTS !== "1")("coach remov
     try { await waitForLock(`${schema}_checkin`); } finally { release.release(); }
     await removal;
     expect((await confirmation).status).toBe(409);
-    const state = await snapshot(); expect(state.players[0].credits).toBe(2); expect(state.sessions).toEqual([]); expect(state.attendance).toEqual([]);
+    const state = await snapshot();
+    expect(state.players[0].credits).toBe(2);
+    return state;
+  }
+
+  it("removal wins: deletes a future training and rejects check-in without spending a credit", async () => {
+    const state = await removeBeforeCheckIn();
+    expect(state.sessions).toEqual([]);
+    expect(state.attendance).toEqual([]);
+  }, 30000);
+
+  it("removal wins: cancels a started training and rejects check-in without spending a credit", async () => {
+    vi.setSystemTime(new Date("2026-01-15T07:15:00Z")); // 09:15 in Sofia
+    const state = await removeBeforeCheckIn();
+    expect(state.sessions).toEqual([{ status: "cancelled" }]);
+    expect(state.attendance).toEqual([{ present: false, attendanceRecorded: false, creditChargedAt: null }]);
   }, 30000);
 
   it("check-in wins: removal waits and preserves the committed charge as cancelled history", async () => {
