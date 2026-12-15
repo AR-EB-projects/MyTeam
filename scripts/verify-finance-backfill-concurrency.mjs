@@ -3,10 +3,12 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
+import { assertDisposableTestDatabase } from './ci/testDatabaseGuard.mjs';
 
 // Use a disposable PostgreSQL database, never the application's DATABASE_URL.
 const database = process.env.FINANCE_TEST_DATABASE_URL;
 assert.ok(database, 'Set FINANCE_TEST_DATABASE_URL to a disposable PostgreSQL database. Requires psql.');
+assertDisposableTestDatabase(database, { allowNeonDevelopment: true });
 const schema = `finance_race_${randomUUID().replaceAll('-', '')}`;
 const env = { ...process.env, PGDATABASE: database, PGOPTIONS: `-c search_path=${schema},public -c statement_timeout=15000` };
 function sql(query) {

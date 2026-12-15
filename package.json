@@ -15,7 +15,9 @@
     "import:players": "node scripts/import-players-from-csv.js",
     "seed:users": "node scripts/seed-users.mjs",
     "backfill:training-images": "tsx scripts/backfill-training-images.ts",
-    "test:training-images:db": "TRAINING_IMAGE_DB_TEST=1 node --env-file=.env node_modules/vitest/vitest.mjs run src/lib/exercise/imageStorage.database.test.ts"
+    "test:training-images:db": "TRAINING_IMAGE_DB_TEST=1 node --env-file=.env node_modules/vitest/vitest.mjs run src/lib/exercise/imageStorage.database.test.ts",
+    "test:e2e": "playwright test",
+    "seed:synthetic": "node scripts/seed-synthetic.mjs"
   },
   "dependencies": {
     "@prisma/client": "^5.10.2",
@@ -35,6 +37,7 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.9",
+    "@playwright/test": "^1.66.0",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
     "@types/react": "^19.2.14",

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyAdminToken } from "@/lib/adminAuth";
 import { buildLeadConfirmationContent, buildManualEmailContent, sendBrevoEmail } from "@/lib/email";
+import { resolveAppBaseUrl } from "@/lib/appBaseUrl";
 
 export const runtime = "nodejs";
 
@@ -59,11 +60,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const appBaseUrl =
-    process.env.APP_BASE_URL?.trim() ??
-    process.env.NEXT_PUBLIC_SITE_URL?.trim() ??
-    request.nextUrl.origin;
-  const baseUrl = appBaseUrl.replace(/\/$/, "");
+  const baseUrl = resolveAppBaseUrl(request);
   const logoUrl = `${baseUrl}/myteam-logo.webp`;
 
   let emailSubject: string;
