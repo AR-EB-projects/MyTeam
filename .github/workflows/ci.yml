@@ -39,7 +39,9 @@ jobs:
       - run: npm run typecheck
       - name: Unit tests
         run: npm test
+      # Independent checks run also after an earlier check failed, so that each reports its result.
       - name: Site URL check (source)
+        if: ${{ !cancelled() }}
         run: node scripts/ci/check-site-urls.mjs --source
 
   build:
@@ -102,6 +104,7 @@ jobs:
           BASE_DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/myteam_ci_base?sslmode=disable
         run: node scripts/ci/check-migration-drift.mjs origin/${{ github.base_ref }}
       - name: Check new migrations for contract statements
+        if: ${{ !cancelled() }}
         run: node scripts/ci/check-migration-safety.mjs origin/${{ github.base_ref }}
 
   db-tests:
@@ -144,10 +147,13 @@ jobs:
           src/lib/coachTrainingCheckIn.database.test.ts
           src/lib/exercise/imageStorage.database.test.ts
       - name: Install the PostgreSQL client if necessary
+        if: ${{ !cancelled() }}
         run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
       - name: Finance backfill concurrency check
+        if: ${{ !cancelled() }}
         env:
           FINANCE_TEST_DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/myteam_ci?sslmode=disable
         run: npm run test:finance-concurrency
       - name: Training migration check
+        if: ${{ !cancelled() }}
         run: npm run test:training-migration
