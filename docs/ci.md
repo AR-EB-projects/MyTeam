@@ -20,7 +20,7 @@ Each database is a temporary `postgres:18` service container on the GitHub runne
 
 ## Migration checks
 
-- `scripts/ci/check-migration-drift.mjs` compares `prisma/schema.prisma` with the database that the migrations build. The base branch already has known differences. The check builds a second database from the base branch and fails only on new differences.
+- `scripts/ci/check-migration-drift.mjs` compares `prisma/schema.prisma` with the database that the migrations build. The base branch already has known differences. The check builds a second database from the base branch and fails only on new differences. `docs/schema-drift.md` lists the 61 known differences, their risk and a remediation plan.
 - `scripts/ci/check-migration-safety.mjs` fails when a pull request changes or deletes an existing migration. It also fails when a new migration contains a contract statement: `DROP TABLE`, `DROP COLUMN`, `DROP TYPE`, `DROP SCHEMA`, a rename of a table, column, type or enum value, a column type change, `SET NOT NULL`, `TRUNCATE`, or `ADD COLUMN ... NOT NULL` without a default. After the previous release, such a statement can break a rollback. Split the change into expand and contract releases. When a reviewer approves a contract migration, add this line to the migration file: `-- myteam: contract-approved`. A release with such a migration contains no other application change.
 - Migration `20261019140000_scope_training_attendance_defaults` reads `_prisma_migrations`. A shadow database does not have that table, so commands that use a shadow database (for example `prisma migrate diff --from-migrations`) fail. The CI checks use real databases instead.
 
