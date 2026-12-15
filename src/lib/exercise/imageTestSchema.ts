@@ -12,6 +12,19 @@ CREATE TABLE training_plan_documents (
   title text NOT NULL, content jsonb NOT NULL, revision integer NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
 );
+-- Plan reads and updates check which trainings use the plan (trainingUsage.ts).
+CREATE TABLE training_microcycles (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), club_id uuid NOT NULL, week text NOT NULL, content jsonb NOT NULL,
+  revision integer NOT NULL DEFAULT 1
+);
+CREATE TABLE training_microcycle_groups (
+  cycle_id uuid NOT NULL, club_id uuid NOT NULL, group_key text NOT NULL, group_name text NOT NULL, week text NOT NULL,
+  PRIMARY KEY (club_id, group_key, week)
+);
+CREATE TABLE training_session_documents (
+  cycle_id uuid NOT NULL, club_id uuid NOT NULL, group_key text NOT NULL, row_id uuid NOT NULL, document_id uuid NOT NULL,
+  PRIMARY KEY (cycle_id, group_key, row_id)
+);
 `;
 
 export function imageMigrationStatements(sql: string) {
