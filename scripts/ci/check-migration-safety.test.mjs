@@ -40,6 +40,33 @@ describe("contract statement detection", () => {
     `)).toEqual([]);
   });
 
+  it.each([
+    `SELECT 'a--b'; DROP TABLE "OldTable";`,
+    "SELECT '/*'; DROP TABLE old_table; SELECT '*/';",
+    "SELECT 'it''s -- text'; DROP TABLE old_table;",
+    String.raw`SELECT E'it\'s -- text'; DROP TABLE old_table;`,
+    "SELECT $tag$-- /* $$ $tag$; DROP TABLE old_table;",
+    'SELECT 1 AS "a""--b"; DROP TABLE old_table;',
+    "/* outer /* nested */ -- */ DROP TABLE old_table;",
+  ])("detects executable SQL after quoted text or comments in %s", (sql) => {
+    expect(contractStatements(sql)).toEqual(["DROP TABLE"]);
+    expect(contractStatements(`${CONTRACT_APPROVAL_MARKER}\n${sql}`)).toEqual([]);
+  });
+
+  it("keeps quoted names in column rules and ignores quoted keywords", () => {
+    expect(contractStatements('ALTER TABLE x ALTER COLUMN "a--b" TYPE TEXT;')).toEqual(["ALTER COLUMN ... TYPE"]);
+    expect(contractStatements(`SELECT '/* DROP TABLE */', $$-- TRUNCATE$$, 1 AS "DROP TABLE";`)).toEqual([]);
+    expect(contractStatements("DROP/* split */TABLE x;")).toEqual(["DROP TABLE"]);
+  });
+
+  it("only accepts an approval comment on a separate line outside quoted text", () => {
+    for (const [open, close] of [["SELECT '", "'"], ["SELECT $tag$", "$tag$"], ["/*", "*/"]]) {
+      expect(contractStatements(`${open}\n${CONTRACT_APPROVAL_MARKER}\n${close}; DROP TABLE x;`)).toEqual(["DROP TABLE"]);
+    }
+    expect(contractStatements(`SELECT 1; ${CONTRACT_APPROVAL_MARKER}\nDROP TABLE x;`)).toEqual(["DROP TABLE"]);
+    expect(contractStatements(`  ${CONTRACT_APPROVAL_MARKER}  \r\nDROP TABLE x;`)).toEqual([]);
+  });
+
   it("requires review for executable DO blocks, including dynamic SQL", () => {
     for (const sql of [
       "DO $$ BEGIN IF true THEN ALTER TABLE x DROP COLUMN y; END IF; END $$;",

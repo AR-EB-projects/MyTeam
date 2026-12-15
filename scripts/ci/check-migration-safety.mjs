@@ -24,13 +24,69 @@ const CONTRACT_RULES = [
   { name: "TRUNCATE", pattern: /\bTRUNCATE\b/i },
 ];
 
-/** Removes SQL comments and string literals, so that only statements remain. */
-export function stripSqlCommentsAndStrings(sql) {
-  return sql
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/--[^\n]*/g, " ")
-    .replace(/\$(\w*)\$[\s\S]*?\$\1\$/g, " ")
-    .replace(/'(?:[^']|'')*'/g, "''");
+function blockCommentEnd(sql, start) {
+  let depth = 1;
+  let i = start + 2;
+  while (i < sql.length && depth > 0) {
+    if (sql.startsWith("/*", i)) {
+      depth++;
+      i += 2;
+    } else if (sql.startsWith("*/", i)) {
+      depth--;
+      i += 2;
+    } else {
+      i++;
+    }
+  }
+  return i;
+}
+
+function quotedEnd(sql, start, escapes) {
+  const quote = sql[start];
+  let i = start + 1;
+  while (i < sql.length) {
+    const char = sql[i++];
+    if (escapes && char === "\\") {
+      i++;
+    } else if (char === quote) {
+      if (sql[i] !== quote) break;
+      i++; // Doubled quote inside a string or identifier.
+    }
+  }
+  return i;
+}
+
+/** Read each token once so comment delimiters inside quoted text stay inert. */
+function scanMigration(sql) {
+  // Consume whole identifiers because PostgreSQL allows dollar signs in names.
+  const token = /--[^\r\n]*|\/\*|[eE]'|'|"|\$(?:[a-zA-Z_\u0080-\uFFFF][\w\u0080-\uFFFF]*)?\$|[a-zA-Z_\u0080-\uFFFF][\w$\u0080-\uFFFF]*/g;
+  let statements = "";
+  let start = 0;
+  let match;
+  while ((match = token.exec(sql))) {
+    const [value] = match;
+    let replacement = " ";
+    if (value.startsWith("--")) {
+      if (value.trimEnd() === CONTRACT_APPROVAL_MARKER) {
+        const lineStart = Math.max(sql.lastIndexOf("\n", match.index), sql.lastIndexOf("\r", match.index)) + 1;
+        if (!sql.slice(lineStart, match.index).trim()) return { approved: true, statements: "" };
+      }
+    } else if (value === "/*") {
+      token.lastIndex = blockCommentEnd(sql, match.index);
+    } else if (value.startsWith("$")) {
+      const end = sql.indexOf(value, token.lastIndex);
+      token.lastIndex = end < 0 ? sql.length : end + value.length;
+      replacement = "''";
+    } else if (value === '"' || value.endsWith("'")) {
+      token.lastIndex = quotedEnd(sql, token.lastIndex - 1, value.length === 2);
+      replacement = value === '"' ? '"identifier"' : "''";
+    } else {
+      continue;
+    }
+    statements += sql.slice(start, match.index) + replacement;
+    start = token.lastIndex;
+  }
+  return { approved: false, statements: statements + sql.slice(start) };
 }
 
 /** A new NOT NULL column without a default breaks inserts of the previous release. */
@@ -57,8 +113,8 @@ function renamesUsedObject(statements) {
 
 /** Returns the contract statements of one migration, or [] when it is approved or has none. */
 export function contractStatements(sql) {
-  if (sql.split("\n").some((line) => line.trim() === CONTRACT_APPROVAL_MARKER)) return [];
-  const statements = stripSqlCommentsAndStrings(sql);
+  const { approved, statements } = scanMigration(sql);
+  if (approved) return [];
   const found = CONTRACT_RULES.filter((rule) => rule.pattern.test(statements)).map((rule) => rule.name);
   return [...new Set([...found, ...renamesUsedObject(statements), ...addsRequiredColumnWithoutDefault(statements)])];
 }
