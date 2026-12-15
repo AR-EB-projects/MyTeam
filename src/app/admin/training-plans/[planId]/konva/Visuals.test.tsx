@@ -2,6 +2,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
 import type { ExerciseObject } from "@/lib/exercise/model";
 
+// The test calls the component functions directly, outside a React renderer.
+// ObjectVisual uses hooks (useGoalIcon), so give them their first-render values.
+vi.mock("react", async (importOriginal) => ({
+  ...await importOriginal<typeof import("react")>(),
+  useState: <T,>(initial: T | (() => T)) => [typeof initial === "function" ? (initial as () => T)() : initial, () => undefined],
+  useEffect: () => undefined,
+}));
 vi.mock("react-konva", () => Object.fromEntries(
   ["Circle", "Ellipse", "Group", "Image", "Line", "Rect", "Shape", "Text"].map(name => [name, name]),
 ));

@@ -4,9 +4,11 @@ import { blankDocument } from "@/lib/exercise/document";
 const hooks = vi.hoisted(() => ({ ready: true, pdf: vi.fn(), paper: null as null | { querySelector: ReturnType<typeof vi.fn> }, setState: vi.fn(), states: 0, effects: 0, cleanup: undefined as undefined | (() => void) }));
 vi.mock("react", async original => ({
   ...await original<typeof import("react")>(),
+  // DocumentSheet state order: printError, checkingPrint, exportingPdf, pdf,
+  // scale (4), multiPage, screen, fonts (7), ... Update the positions when it changes.
   useState: (initial: unknown) => {
     const index = hooks.states++;
-    return [index === 4 ? (hooks.ready ? 1 : 0) : index === 6 ? hooks.ready : initial, hooks.setState];
+    return [index === 4 ? (hooks.ready ? 1 : 0) : index === 7 ? hooks.ready : initial, hooks.setState];
   },
   useRef: (initial: unknown) => ({ current: initial === null ? hooks.paper : initial }),
   useCallback: (callback: unknown) => callback,
