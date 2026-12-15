@@ -8,6 +8,9 @@ describe("site URL check", () => {
     expect(sourceProblems([{ path: "src/app/api/leads/route.ts", text }])).toEqual([
       "src/app/api/leads/route.ts reads NEXT_PUBLIC_SITE_URL. Use a runtime value such as APP_BASE_URL.",
     ]);
+    expect(sourceProblems([{ path: "src/lib/x.ts", text: 'const u = process.env["NEXT_PUBLIC_API"];' }])).toHaveLength(1);
+    // A comment that names the variable is not a read.
+    expect(sourceProblems([{ path: "src/lib/x.ts", text: "// Do not use NEXT_PUBLIC_SITE_URL here." }])).toEqual([]);
   });
 
   it("refuses fixed production URLs but allows email addresses and tests", () => {

@@ -16,7 +16,8 @@ import { pathToFileURL } from "node:url";
 export const PUBLIC_ENV_ALLOWED_FILES = new Set(["src/app/layout.tsx", "src/app/robots.ts", "src/app/sitemap.ts"]);
 // An absolute production URL (an email address such as office@myteam7.com is not a URL).
 export const PRODUCTION_URL = /(?:https?:)?\/\/(?:www\.)?myteam7\.com\b/i;
-const PUBLIC_ENV = /\bNEXT_PUBLIC_[A-Z0-9_]+/;
+// A read of a NEXT_PUBLIC_* value. A comment that only names the variable is not a read.
+const PUBLIC_ENV = /process\.env(?:\.|\[\s*["'`])(NEXT_PUBLIC_[A-Z0-9_]+)/;
 const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
 
 /** @param {{ path: string; text: string }[]} files */
@@ -25,7 +26,7 @@ export function sourceProblems(files) {
   for (const { path, text } of files) {
     if (TEST_FILE.test(path)) continue;
     if (PUBLIC_ENV.test(text) && !PUBLIC_ENV_ALLOWED_FILES.has(path)) {
-      problems.push(`${path} reads ${text.match(PUBLIC_ENV)[0]}. Use a runtime value such as APP_BASE_URL.`);
+      problems.push(`${path} reads ${text.match(PUBLIC_ENV)[1]}. Use a runtime value such as APP_BASE_URL.`);
     }
     if (PRODUCTION_URL.test(text)) problems.push(`${path} contains a fixed production URL. Use APP_BASE_URL.`);
   }
