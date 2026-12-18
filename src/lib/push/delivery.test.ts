@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sendPushToMember } from "./service";
 import { sendPushToAllClubAdminScopes, sendPushToClubAdmins } from "./adminService";
 import { MAX_PUSH_PAYLOAD_BYTES } from "./payload";
@@ -12,6 +12,13 @@ vi.mock("@/lib/db", () => ({ prisma: {
 vi.mock("@/lib/push/vapid", () => ({ getVapidConfig: () => ({ subject: "mailto:test@example.com", publicKey: "public", privateKey: "private" }) }));
 vi.mock("@/lib/push/history", () => ({ saveMemberNotificationHistory: mocks.history }));
 vi.mock("@/lib/push/trainingPause", () => ({ isTrainingNotificationPaused: async () => false }));
+
+// A reported stop must have no effect on existing subscriptions in Phase 2a.
+beforeEach(() => {
+  vi.stubEnv("APP_ENV", "production");
+  vi.stubEnv("PUSH_DELIVERY", "off");
+});
+afterEach(() => { vi.unstubAllEnvs(); });
 
 describe("long message delivery", () => {
   beforeEach(() => {

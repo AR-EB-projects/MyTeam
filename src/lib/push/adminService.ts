@@ -1,5 +1,6 @@
 import webpush from "web-push";
 import { prisma } from "@/lib/db";
+import { subscriptionKeyId } from "@/lib/push/subscriptionKeyId";
 import { getVapidConfig } from "@/lib/push/vapid";
 import { serializePushPayload } from "@/lib/push/payload";
 import type { BrowserPushSubscription, PushNotificationPayload } from "@/lib/push/types";
@@ -74,6 +75,7 @@ export async function saveAdminPushSubscription(input: SaveAdminPushSubscription
       isActive: true,
     },
     create: {
+      vapidKeyId: subscriptionKeyId(),
       clubId: input.clubId,
       endpoint: input.subscription.endpoint,
       p256dh: input.subscription.keys.p256dh,

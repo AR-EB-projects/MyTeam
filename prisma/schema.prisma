@@ -103,6 +103,7 @@ model AdminPushSubscription {
   id           String      @id @default(uuid())
   clubId       String      @map("club_id") @db.Uuid
   endpoint     String
+  vapidKeyId String? @map("vapid_key_id")
   p256dh       String
   auth         String
   userAgent    String?     @map("user_agent")
@@ -125,6 +126,7 @@ model PlatformAdminPushSubscription {
   id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   userId    String?  @map("user_id")
   endpoint  String   @unique
+  vapidKeyId String? @map("vapid_key_id")
   p256dh    String
   auth      String
   userAgent String?  @map("user_agent")
@@ -633,6 +635,7 @@ model PushSubscription {
   id        String   @id @default(uuid())
   playerId  String   @db.Uuid
   endpoint  String
+  vapidKeyId String? @map("vapid_key_id")
   p256dh    String
   auth      String
   userAgent String?

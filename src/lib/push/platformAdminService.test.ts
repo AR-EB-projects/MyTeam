@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   findMany: vi.fn(),
@@ -27,6 +27,13 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.update.mockResolvedValue({});
 });
+
+// A reported stop must have no effect on existing subscriptions in Phase 2a.
+beforeEach(() => {
+  vi.stubEnv("APP_ENV", "production");
+  vi.stubEnv("PUSH_DELIVERY", "off");
+});
+afterEach(() => { vi.unstubAllEnvs(); });
 
 describe("platform admin push", () => {
   it("sends nothing when no device is turned on", async () => {
