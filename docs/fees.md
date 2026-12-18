@@ -103,6 +103,8 @@ New IRISPay checkouts store `quotedPaidDates` as the exact ISO date list alongsi
 
 Pre-existing checkout rows have no exact date snapshot and retain their legacy range interpretation. Their amounts and links are unchanged. The old data cannot reliably reconstruct a lost non-contiguous quote; such legacy cases may still require reconciliation. No historical snapshot is invented from today's waivers.
 
+The member payment dialog opens the full `paymentLink` (`paybyclick.irispay.bg/backend/pay/...`). It does not open `shortPaymentLink`. In December 2026, after the IRISPay merchant key change, short links on `pay.irispay.bg` returned `403 Forbidden`, but full links worked. The API still requests, stores, and returns `shortPaymentLink`.
+
 ## Rollout
 
 Apply `20261121120000_player_fee_exemptions` before serving the updated application. It adds the exemption flag with a default of false. It also excludes zero-fee records from new calculator entries and backfills. The calculator hides existing revenue entries linked to zero payments. It keeps the entries and payment records in the database.

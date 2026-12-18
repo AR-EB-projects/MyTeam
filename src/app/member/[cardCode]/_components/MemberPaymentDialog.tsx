@@ -421,10 +421,9 @@ export function MemberPaymentDialog({
                     <div className="pm-iris-actions">
                       <a
                         className="pm-btn pm-btn--submit pm-iris-link"
-                        href={
-                          irisPayment.shortPaymentLink ||
-                          irisPayment.paymentLink
-                        }
+                        // IRISPay short links (pay.irispay.bg) returned 403 after
+                        // the December 2026 key rotation; the full link works.
+                        href={irisPayment.paymentLink}
                         target="_blank"
                         rel="noopener noreferrer"
                       >
