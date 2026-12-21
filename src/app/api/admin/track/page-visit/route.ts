@@ -39,7 +39,7 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  await fireN8nWebhook({
+  const outcome = await fireN8nWebhook({
     event: "coach_page_visit",
     page: "/admin/members",
     clubId: clubId ?? null,
@@ -47,5 +47,6 @@ export async function POST(request: NextRequest) {
     timestamp: new Date().toISOString(),
   });
 
+  if (outcome?.suppressed) return NextResponse.json({ success: true, webhookSent: false, suppressed: true });
   return NextResponse.json({ success: true });
 }

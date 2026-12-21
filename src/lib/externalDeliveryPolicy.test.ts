@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { deliveryAllowed, integrations, requireDelivery, IntegrationDisabledError } from "@/lib/externalDeliveryPolicy";
+import { deliveryAllowed, integrations, requireDelivery, IntegrationDisabledError } from "@/lib/externalDeliveryPolicy.server";
 
 afterEach(() => vi.unstubAllEnvs());
 

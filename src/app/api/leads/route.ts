@@ -1,3 +1,4 @@
+import { deliveryAllowed, disabledResponse } from "@/lib/externalDeliveryPolicy.server";
 import { NextRequest, NextResponse } from "next/server";
 import {
   escapeHtml,
@@ -109,6 +110,7 @@ async function syncBrevoContact(
   phone: string,
   kids: string
 ): Promise<boolean> {
+  if (!deliveryAllowed("brevo-contacts")) return false;
   const listIds = parseListIds(process.env.BREVO_LEAD_LIST_IDS ?? "");
   const normalizedPhone = normalizePhoneToE164(phone);
   const attributes: Record<string, string> = {
@@ -132,6 +134,7 @@ async function syncBrevoContact(
     listIds: listIds.length > 0 ? listIds : undefined,
   };
 
+  if (!deliveryAllowed("brevo-contacts")) return false;
   let response = await fetch(BREVO_CONTACTS_ENDPOINT, {
     method: "POST",
     headers,
@@ -170,6 +173,7 @@ async function syncBrevoContact(
       const retryAttributes = { ...attributes };
       delete retryAttributes.SMS;
 
+      if (!deliveryAllowed("brevo-contacts")) return false;
       response = await fetch(BREVO_CONTACTS_ENDPOINT, {
         method: "POST",
         headers,
@@ -265,6 +269,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
   }
 
+  if (!deliveryAllowed("brevo-email")) {
+    return disabledResponse("brevo-email", { success: false, emailSent: false, confirmationSent: false, contactSynced: false });
+  }
   const apiKey = process.env.BREVO_API_KEY?.trim();
   if (!apiKey) {
     return NextResponse.json(
@@ -305,7 +312,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const confirmationSent = await sendLeadConfirmationEmail(
+  const confirmationSent = deliveryAllowed("brevo-email") && await sendLeadConfirmationEmail(
     apiKey,
     senderEmail,
     senderName,

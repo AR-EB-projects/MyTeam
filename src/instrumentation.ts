@@ -1,7 +1,7 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
     const { logDeliveryReport } = await import("./lib/push/deliveryReport");
-    const { deliveryAllowed, integrations } = await import("./lib/externalDeliveryPolicy");
+    const { deliveryAllowed, integrations } = await import("./lib/externalDeliveryPolicy.server");
     logDeliveryReport(process.env, new Date());
     const decisions = Object.fromEntries(integrations.map(integration => [integration, deliveryAllowed(integration)]));
     const requiredSettings = [

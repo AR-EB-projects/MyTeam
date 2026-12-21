@@ -1,4 +1,4 @@
-import { deliveryAllowed } from "@/lib/externalDeliveryPolicy";
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
 import { subscriptionKeyId } from "./subscriptionKeyId";
 
 type Settings = Readonly<Record<string, string | undefined>>;

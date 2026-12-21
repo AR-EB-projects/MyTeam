@@ -1,3 +1,4 @@
+import { deliveryAllowed, disabledResponse } from "@/lib/externalDeliveryPolicy.server";
 import { NextRequest, NextResponse } from "next/server";
 import { verifyAdminToken } from "@/lib/adminAuth";
 import { buildLeadConfirmationContent, buildManualEmailContent, sendBrevoEmail } from "@/lib/email";
@@ -43,6 +44,13 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
   }
 
+  if (!deliveryAllowed("brevo-email")) {
+    const valid = template === "manual"
+      ? asTrimmedString(body.subject) && asTrimmedString(body.message)
+      : asTrimmedString(body.name);
+    if (!valid) return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
+    return disabledResponse("brevo-email", { success: false });
+  }
   const apiKey = process.env.BREVO_API_KEY?.trim();
   if (!apiKey) {
     return NextResponse.json(
