@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { POST as notifyCoaches } from "@/app/api/admin/members/notify-coaches/route";
+import { POST as manual } from "@/app/api/admin/notifications/send/route";
 import { POST as notify } from "@/app/api/admin/members/notify/route";
 import { POST as players } from "@/app/api/admin/notifications/send-to-players/route";
 import { POST as coaches } from "@/app/api/admin/notifications/send-to-coaches/route";
@@ -33,6 +35,7 @@ vi.mock("@/lib/db", () => {
     pushSubscription: subscriptions, adminPushSubscription: subscriptions,
     paymentLog: { findMany: mocks.paymentLogs, deleteMany: mocks.deletePayment },
     paymentWaiver: { findMany: async () => [] },
+    coachGroup: { findMany: async () => [{ id: otherId }, { id: memberId }] },
     clubMatch: { create: mocks.create },
     clubCustomTrainingGroupPlayer: { findMany: mocks.customRoster },
     $transaction: (callback: (tx: unknown) => Promise<unknown>) => callback(db),
@@ -143,4 +146,28 @@ it("reports a failed training roster lookup after the schedule is saved", async 
   vi.stubEnv("APP_ENV", "production");
   mocks.roster.mockRejectedValueOnce(new Error("synthetic roster failure"));
   await expect(sendTrainingScheduleNotifications(input)).rejects.toThrow("synthetic roster failure");
+});
+
+it("counts only coach pages whose inbox write succeeded", async () => {
+  mocks.adminHistory.mockRejectedValueOnce(new Error("synthetic group write failure"));
+  const response = await notifyCoaches(request({ clubId, coachGroupIds: [otherId, memberId], message: "Synthetic" }));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    success: false, deliveryDisabled: true, historySaved: 1, historyFailed: 1, localFailedGroups: 1,
+    total: 2, suppressed: 2, sent: 0, failed: 0, senderHistory: "failed",
+  });
+  expect(mocks.adminHistory).toHaveBeenCalledTimes(2);
+  expect(mocks.count).toHaveBeenCalledExactlyOnceWith({ where: { clubId, coachGroupId: memberId, isActive: true } });
+  expect(mocks.senderHistory).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ coachGroupIds: [memberId] }));
+});
+
+it("returns a complete blocked summary for manual notifications", async () => {
+  const response = await manual(request({ type: "trainer_message", memberIds: [memberId, otherId], trainerMessage: "Synthetic" }));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ summary: {
+    deliveryDisabled: true, historySaved: 2, historyFailed: 0, historySkipped: 0,
+    total: 4, suppressed: 4, deviceCountErrors: 0, sent: 0, failed: 0,
+  } });
+  expect(mocks.memberHistory).toHaveBeenCalledTimes(2);
+  expect(mocks.count).toHaveBeenCalledTimes(2);
 });
