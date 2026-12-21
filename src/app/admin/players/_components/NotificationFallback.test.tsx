@@ -103,3 +103,31 @@ it.each([...rejected, { success: true, summary: zeroDevices }])("handles the dem
   expect(harness.setters[1]).not.toHaveBeenCalled();
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+it.each([null, "unreadable", { success: true, summary: zeroDevices, results: [{ ...inboxFailure, deliveryDisabled: true }] },
+  { success: true, summary: zeroDevices, results: [inboxFailure] },
+  { success: true, summary: zeroDevices, results: [zeroDevices] },
+])("checks recipient results for manual and coach notifications (%j)", async body => {
+  const valid = body !== null && typeof body === "object" && body.results[0] === zeroDevices;
+  const response = (value: unknown) => body === "unreadable" ? new Response("unreadable") : Response.json(value);
+  harness.values = { 1: false, 7: true, 12: "Synthetic draft" };
+  vi.stubGlobal("fetch", vi.fn(async () => response(body)));
+  const form = findElement(AdminNotificationsPageClient({ deliveryDisabled: false }), element => element.type === "form")!;
+  await (form.props.onSubmit as (event: { preventDefault: () => void }) => Promise<void>)({ preventDefault: vi.fn() });
+  if (valid) expect(harness.setters[4]).toHaveBeenCalledWith("Известието е изпратено.");
+  else {
+    expect(harness.setters[3]).toHaveBeenCalledWith(unknown);
+    expect(harness.setters[4]).not.toHaveBeenCalledWith("Известието е изпратено.");
+  }
+  harness.setters = [];
+  harness.values = { 0: "Synthetic draft", 1: new File(["synthetic"], "synthetic.png"), 2: [club.id], 5: "all" };
+  vi.stubGlobal("fetch", vi.fn(async () => response(typeof body === "object" && body ? { success: body.success, ...body.summary, results: body.results } : body)));
+  const view = CoachNotificationPanel({ clubs: [club], clubsLoading: false, deliveryDisabled: false });
+  (findElement(view, element => element.type === "button" && element.props.className === "mp-demo-btn mp-demo-btn--yellow")!.props.onClick as () => void)();
+  await vi.waitFor(() => expect(harness.setters[6]).toHaveBeenLastCalledWith(false));
+  expect(harness.alert).toHaveBeenCalledWith(valid ? "Съобщението е изпратено: 0/0" : unknown);
+  if (!valid) {
+    expect(harness.setters[0]).not.toHaveBeenCalled();
+    expect(harness.setters[1]).not.toHaveBeenCalled();
+  }
+});

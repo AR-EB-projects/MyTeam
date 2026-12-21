@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { describeBlockedDelivery, hasDeliverySummary, hasUnmarkedDeliveryFields, parseScheduleSaveResult, scheduleDeliveryBlocked, scheduleSaveMessage, subscriptionSaveMessage, type DeliveryDisplayResult } from "./deliveryDisplay";
+import { describeBlockedDelivery, hasConsistentDeliveryDetails, hasDeliverySummary, hasUnmarkedDeliveryFields, parseScheduleSaveResult, scheduleDeliveryBlocked, scheduleSaveMessage, subscriptionSaveMessage, type DeliveryDisplayResult } from "./deliveryDisplay";
 
 it("keeps no-notice subscription success neutral", () => {
   expect(subscriptionSaveMessage({}, true)).toBe("Заявката е обработена.");
@@ -95,4 +95,23 @@ it("does not inspect fields of a string delivery result", () => {
     .toBe("Графикът е запазен. Резултатът за известията е неизвестен. Внимание: Synthetic");
   expect(subscriptionSaveMessage({ notification: result, warning: "Synthetic" }, false))
     .toBe("Промяната е запазена. Резултатът за известията е неизвестен. Synthetic");
+});
+
+it("checks recipient results against the allowed summary", () => {
+  const summary = { total: 0, sent: 0, failed: 0 };
+  expect(hasConsistentDeliveryDetails(summary, [summary])).toBe(true);
+  expect(hasConsistentDeliveryDetails(summary, [{ ...summary, deliveryDisabled: true }])).toBe(false);
+  expect(hasConsistentDeliveryDetails(summary, [{ ...summary, historySaved: 0 }])).toBe(false);
+  expect(hasConsistentDeliveryDetails(summary, [{ ...summary, historyFailed: 1 }])).toBe(false);
+  expect(hasConsistentDeliveryDetails(summary, [{ total: 1, sent: 1, failed: 0 }])).toBe(false);
+  expect(hasConsistentDeliveryDetails(summary, null)).toBe(false);
+});
+it("checks known inbox counts in a blocked aggregate", () => {
+  const result = { total: 0, sent: 0, failed: 0, suppressed: 0, deliveryDisabled: true,
+    historySaved: 1, historySkipped: 0, historyFailed: 0, deviceCountErrors: 0 };
+  const earlier = { total: 0, sent: 0, failed: 0, historySaved: 1, historySkipped: 0, historyFailed: 0 };
+  const summary = { ...result, historySaved: 2, historySkipped: 1 };
+  expect(hasConsistentDeliveryDetails(summary, [earlier, result])).toBe(true);
+  expect(hasConsistentDeliveryDetails(summary, [earlier, { ...result, historySaved: 0, historyFailed: 1 }])).toBe(false);
+  expect(hasConsistentDeliveryDetails(summary, [{ total: 0, sent: 0, failed: 0 }, result])).toBe(true);
 });

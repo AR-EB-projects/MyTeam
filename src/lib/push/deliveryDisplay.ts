@@ -82,18 +82,41 @@ export function hasDeliverySummary(result: unknown, success?: unknown): result i
   return isCount(total) && isCount(suppressed) && total === sent + failed + suppressed;
 }
 
-export type ScheduleSaveResult = { success?: boolean; error?: string; warning?: string; deliveryDisabled?: boolean; notifications?: DeliveryDisplayResult | null };
+
+export function hasConsistentDeliveryDetails(summary: DeliveryDisplayResult, results: unknown): boolean {
+  if (results === undefined) return true;
+  if (!Array.isArray(results)) return false;
+  if (!results.every(result => {
+    if (!result || typeof result !== "object" || Array.isArray(result) || result.success === false) return false;
+    if (!summary.deliveryDisabled) return hasDeliverySummary(result) && !result.deliveryDisabled;
+    if (result.deliveryDisabled) return hasDeliverySummary(result);
+    // A blocked aggregate can include earlier unblocked results with inbox counts.
+    const { historySaved, historySkipped, historyFailed, ...delivery } = result;
+    return hasDeliverySummary(delivery) &&
+      [historySaved, historySkipped, historyFailed].every(count => count === undefined || isCount(count));
+  })) return false;
+
+  if (results.reduce((sum, result) => sum + result.sent, 0) !== summary.sent ||
+      results.reduce((sum, result) => sum + result.failed, 0) !== summary.failed) return false;
+  if (!summary.deliveryDisabled) return true;
+  for (const field of ["historySaved", "historyFailed"] as const) {
+    const known = results.reduce((sum, result) => sum + (result[field] ?? 0), 0);
+    const total = summary[field] ?? 0;
+    if (known > total || (results.every(result => result[field] !== undefined) && known !== total)) return false;
+  }
+  return true;
+}
+
+export type ScheduleSaveResult = { success?: boolean; trainingDates?: unknown; error?: string; warning?: string; deliveryDisabled?: boolean; notifications?: DeliveryDisplayResult | null };
 
 export function parseScheduleSaveResult(value: unknown): ScheduleSaveResult | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const result = value as ScheduleSaveResult;
-  if (result.notifications != null && (typeof result.notifications !== "object" || Array.isArray(result.notifications))) return null;
-  return result;
+  return value as ScheduleSaveResult;
 }
 
 export function scheduleDeliveryUnknown(result: ScheduleSaveResult | null) {
   const notifications = result?.notifications;
-  return notifications != null && (typeof notifications !== "object" ||
+  return notifications != null && (typeof notifications !== "object" || Array.isArray(notifications) ||
     notifications.success === false || hasUnmarkedDeliveryFields(notifications, true));
 }
 
@@ -114,7 +137,7 @@ export function scheduleSaveMessage(result: ScheduleSaveResult | null, deliveryD
 }
 
 export function subscriptionSaveMessage(result: { warning?: string; notification?: DeliveryDisplayResult }, deliveryDisabled: boolean) {
-  if (result.notification != null && (typeof result.notification !== "object" ||
+  if (result.notification != null && (typeof result.notification !== "object" || Array.isArray(result.notification) ||
       result.notification.success === false || hasUnmarkedDeliveryFields(result.notification))) {
     return `Промяната е запазена. ${unknownDeliveryMessage}${result.warning ? " " + result.warning : ""}`;
   }

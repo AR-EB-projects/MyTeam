@@ -1,6 +1,6 @@
 "use client";
 
-import { describeBlockedDelivery, hasDeliverySummary, unknownDeliveryMessage } from "@/lib/push/deliveryDisplay";
+import { describeBlockedDelivery, hasConsistentDeliveryDetails, hasDeliverySummary, unknownDeliveryMessage } from "@/lib/push/deliveryDisplay";
 
 import { TimeInput } from "@/components/TimeInput";
 
@@ -140,7 +140,8 @@ export default function AdminNotificationsPageClient({ deliveryDisabled }: { del
         );
       }
 
-      if (!hasDeliverySummary(payload?.summary, payload?.success) || (deliveryDisabled !== false && !payload.summary.deliveryDisabled)) {
+      if (!hasDeliverySummary(payload?.summary, payload?.success) ||
+          !hasConsistentDeliveryDetails(payload.summary, payload.results) || (deliveryDisabled !== false && !payload.summary.deliveryDisabled)) {
         setErrorMessage(unknownDeliveryMessage);
         return;
       }
