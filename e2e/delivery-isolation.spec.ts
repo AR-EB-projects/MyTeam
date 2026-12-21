@@ -3,6 +3,7 @@ import { assertDisposableTestDatabase } from "../scripts/ci/testDatabaseGuard.mj
 import { clubA, E2E_BASE_URL } from "./fixtures.mjs";
 import { acceptDataNotice, expect, pageHeaders, sessionCookie, test } from "./test";
 import type { Locator, Page } from "@playwright/test";
+import { mockAllowedDevice, openAllowedClientView } from "./allowed-delivery-fixture";
 
 test("refuses explicit external actions on the bundled server", async ({ request }) => {
   const lead = await request.post("/api/leads", {
@@ -139,6 +140,63 @@ test("shows a disabled platform device and permits authorized deletion without u
   await verifyNoEnrollment(page);
   const status = await request.get(`/api/admin/bug-reports/push-subscription?endpoint=${encodeURIComponent(endpoint)}`, { headers: pageHeaders(cookie, "/admin/players") });
   expect(await status.json()).toMatchObject({ isActive: false, deliveryDisabled: true });
+});
+
+test("keeps the allowed member device request order", async ({ page }) => {
+  const operations = await mockAllowedDevice(page, `/api/members/${clubA.players.ivan.card}/push-subscriptions`, true);
+  await openAllowedClientView(page, `/member/${clubA.players.ivan.card}`);
+  await expect(page.getByText("Известията са активирани", { exact: true })).toBeVisible();
+  await expect.poll(operations).toEqual(["ready", "read", "status"]);
+  await page.getByRole("button", { name: "Изключване на известия" }).click();
+  const enable = page.getByRole("button", { name: "Активиране на известия" });
+  await expect(enable).toBeEnabled();
+  await expect.poll(operations).toEqual(["ready", "read", "status", "ready", "read", "delete", "unsubscribe"]);
+  await enable.click();
+  await expect(page.getByText("Известията са активирани", { exact: true })).toBeVisible();
+  await expect.poll(operations).toEqual(["ready", "read", "status", "ready", "read", "delete", "unsubscribe", "permission", "ready", "key", "read", "subscribe", "save"]);
+});
+
+test("replaces a rejected member endpoint only after the key request", async ({ page }) => {
+  const operations = await mockAllowedDevice(page, `/api/members/${clubA.players.ivan.card}/push-subscriptions`, true, clubA.players.ivan.id);
+  await page.route("**/api/push/client-error", route => route.fulfill({ json: { success: true } }));
+  await openAllowedClientView(page, `/member/${clubA.players.ivan.card}`);
+  const enable = page.getByRole("button", { name: "Активиране на известия" });
+  await expect(enable).toBeEnabled();
+  await expect.poll(operations).toEqual(["ready", "read", "status"]);
+  await enable.click();
+  await expect(page.getByText("Известията са активирани", { exact: true })).toBeVisible();
+  await expect.poll(operations).toEqual(["ready", "read", "status", "permission", "ready", "key", "read", "unsubscribe", "read", "subscribe", "save"]);
+});
+
+test("keeps the allowed club device request order", async ({ page, request }) => {
+  await setSession(page, await sessionCookie(request, "coach"));
+  const operations = await mockAllowedDevice(page, `/api/admin/clubs/${clubA.id}/push-subscriptions`, false);
+  await openAllowedClientView(page, `/admin/members?clubId=${clubA.id}`);
+  await expect(page.getByText("Известията са активирани", { exact: true })).toBeVisible();
+  await expect.poll(operations).toEqual(["ready", "read", "status"]);
+  await page.getByRole("button", { name: "Изключване на известия" }).click();
+  const enable = page.getByRole("button", { name: "Активиране на известия" });
+  await expect(enable).toBeEnabled();
+  await expect.poll(operations).toEqual(["ready", "read", "status", "ready", "read", "delete"]);
+  await enable.click();
+  await expect(page.getByText("Известията са активирани", { exact: true })).toBeVisible();
+  await expect.poll(operations).toEqual(["ready", "read", "status", "ready", "read", "delete", "permission", "ready", "key", "read", "unsubscribe", "subscribe", "save"]);
+});
+
+test("keeps the allowed platform device request order", async ({ page, request }) => {
+  await setSession(page, await sessionCookie(request, "admin"));
+  const operations = await mockAllowedDevice(page, "/api/admin/bug-reports/push-subscription", false);
+  await openAllowedClientView(page, "/admin/players");
+  const active = page.getByRole("button", { name: "Известия за сигнали: включени", exact: true });
+  await expect(active).toBeVisible();
+  await expect.poll(operations).toEqual(["ready", "read", "status"]);
+  await active.click();
+  const enable = page.getByRole("button", { name: "Включи известия за сигнали" });
+  await expect(enable).toBeEnabled();
+  await expect.poll(operations).toEqual(["ready", "read", "status", "ready", "read", "delete"]);
+  await enable.click();
+  await expect(active).toBeVisible();
+  await expect.poll(operations).toEqual(["ready", "read", "status", "ready", "read", "delete", "permission", "ready", "key", "read", "unsubscribe", "subscribe", "save"]);
 });
 
 test("keeps lead and admin email input when delivery is disabled", async ({ page, request }) => {
@@ -282,19 +340,29 @@ test("keeps manual and coach broadcast drafts after an unknown result", async ({
   let manualCalls = 0;
   await page.route("**/api/admin/notifications/send", route => {
     manualCalls++;
-    return manualCalls === 1 ? route.fulfill({ status: 200, body: "unreadable" }) : route.fulfill({ json: { success: true } });
+    if (manualCalls === 1) return route.fulfill({ status: 200, body: "unreadable" });
+    if (manualCalls === 2) return route.fulfill({ json: { success: true } });
+    if (manualCalls === 3) return route.fulfill({ json: { success: true, summary: { total: 2, sent: 0, failed: 0 } } });
+    if (manualCalls === 4) return route.fulfill({ json: { success: true, summary: { total: 0, sent: 0, failed: 0, historySaved: 0, historyFailed: 1 } } });
+    return route.fulfill({ json: { success: true, summary: { total: 2, sent: 0, failed: 0, suppressed: 2, historySaved: 1, historySkipped: 0, historyFailed: 0, deliveryDisabled: true, deviceCountErrors: 0 } } });
   });
   await page.goto("/admin/notifications");
   await acceptDataNotice(page);
   await page.getByLabel("Изпрати до всички").check();
   await page.locator("#trainerMessage").fill("Synthetic manual");
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
     await page.getByRole("button", { name: "Изпрати известие" }).click();
     await expect(page.getByText(unknown, { exact: true })).toBeVisible();
     await expect(page.locator("#trainerMessage")).toHaveValue("Synthetic manual");
     await expect(page.getByLabel("Изпрати до всички")).toBeChecked();
   }
-  expect(manualCalls).toBe(2);
+  expect(manualCalls).toBe(4);
+  await expect(page.getByText("Известието е изпратено.", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Изпрати известие" }).click();
+  await expect(page.getByText("Външното изпращане е изключено в тази среда.", { exact: false })).toBeVisible();
+  await expect(page.getByText("Известието е изпратено.", { exact: true })).toHaveCount(0);
+  expect(manualCalls).toBe(5);
+  await verifyFitsViewport(page.locator("form.card"));
 
   let coachCalls = 0;
   await page.route("**/api/admin/notifications/send-to-coaches", route => {
@@ -322,6 +390,28 @@ test("keeps manual and coach broadcast drafts after an unknown result", async ({
   }
   expect(coachCalls).toBe(3);
   await verifyFitsViewport(form);
+});
+
+test("uses the production manual message only for a consistent result in an allowed client", async ({ page, request }) => {
+  await setSession(page, await sessionCookie(request, "admin"));
+  let calls = 0;
+  await page.route("**/api/admin/notifications/send", route => {
+    calls++;
+    const summary = { total: 2, sent: calls === 1 ? 0 : 1, failed: calls === 1 ? 0 : 1, deactivated: 0 };
+    return route.fulfill({ json: { success: true, type: "trainer_message", targetedMembers: 1, summary, results: [{ memberId: clubA.players.ivan.id, ...summary }] } });
+  });
+  await openAllowedClientView(page, "/admin/notifications");
+  await page.getByLabel("Изпрати до всички").check();
+  await page.locator("#trainerMessage").fill("Synthetic manual");
+  const send = page.getByRole("button", { name: "Изпрати известие" });
+  await send.click();
+  await expect(page.getByText("Резултатът за известията е неизвестен.", { exact: true })).toBeVisible();
+  await expect(page.locator("#trainerMessage")).toHaveValue("Synthetic manual");
+  await expect(page.getByLabel("Изпрати до всички")).toBeChecked();
+  await send.click();
+  await expect(page.getByText("Известието е изпратено.", { exact: true })).toBeVisible();
+  expect(calls).toBe(2);
+  await verifyFitsViewport(page.locator("form.card"));
 });
 
 test("shows policy denial on the Facebook connection page", async ({ page, request }) => {
