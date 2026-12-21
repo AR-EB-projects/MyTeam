@@ -33,7 +33,7 @@ const newEndpoint = "https://example.invalid/fixture-new";
 
 // Simulate the browser device. The old subscription has a different key from
 // the intercepted public-key response, so re-enrollment must replace it.
-export async function mockAllowedDevice(page: Page, api: string, unsubscribeOnDelete: boolean, rejectedMemberId?: string) {
+export async function mockAllowedDevice(page: Page, api: string, unsubscribeOnDelete: boolean, rejectedMemberId?: string, failOnce: ("GET" | "POST" | "DELETE")[] = []) {
   await page.addInitScript(({ existingEndpoint, newEndpoint, rejectedMemberId }) => {
     if (rejectedMemberId) localStorage.setItem(`member-push:${rejectedMemberId}`, existingEndpoint);
     const operations: string[] = [];
@@ -68,6 +68,10 @@ export async function mockAllowedDevice(page: Page, api: string, unsubscribeOnDe
     Object.defineProperty(navigator.serviceWorker, "ready", { get: () => { operations.push("ready"); return Promise.resolve(registration); } });
   }, { existingEndpoint, newEndpoint, rejectedMemberId });
 
+  const failureMethods = new Set(failOnce);
+  const result = (method: "GET" | "POST" | "DELETE", body: object) => failureMethods.delete(method)
+    ? { ...body, success: false, error: "Synthetic subscription failure" }
+    : body;
   const record = (operation: string) => page.evaluate(operation => {
     (window as unknown as { deliveryOperations: string[] }).deliveryOperations.push(operation);
   }, operation);
@@ -83,12 +87,12 @@ export async function mockAllowedDevice(page: Page, api: string, unsubscribeOnDe
       case "GET":
         expect(new URL(request.url()).searchParams.get("endpoint")).toBe(existingEndpoint);
         await record("status");
-        await route.fulfill({ json: { isActive: !rejectedMemberId } });
+        await route.fulfill({ json: result("GET", { isActive: !rejectedMemberId }) });
         break;
       case "DELETE":
         expect(request.postDataJSON()).toEqual({ endpoint: existingEndpoint });
         await record("delete");
-        await route.fulfill({ json: { success: true, shouldUnsubscribeBrowser: unsubscribeOnDelete } });
+        await route.fulfill({ json: result("DELETE", { success: true, shouldUnsubscribeBrowser: unsubscribeOnDelete }) });
         break;
       case "POST":
         expect(request.postDataJSON()).toMatchObject({ subscription: { endpoint: newEndpoint, keys: { p256dh: "synthetic", auth: "synthetic" } } });
@@ -96,7 +100,7 @@ export async function mockAllowedDevice(page: Page, api: string, unsubscribeOnDe
           expect(request.postDataJSON().previousEndpoint).toBe(rejectedMemberId ? existingEndpoint : undefined);
         }
         await record("save");
-        await route.fulfill({ json: { success: true } });
+        await route.fulfill({ json: result("POST", { success: true }) });
         break;
       default:
         throw new Error(`Unexpected subscription method: ${request.method()}`);

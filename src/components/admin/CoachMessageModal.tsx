@@ -1,6 +1,6 @@
 "use client";
 
-import { describeBlockedDelivery, type DeliveryDisplayResult } from "@/lib/push/deliveryDisplay";
+import { describeBlockedDelivery, hasUnmarkedDeliveryFields, unknownDeliveryMessage, type DeliveryDisplayResult } from "@/lib/push/deliveryDisplay";
 
 import { useState } from "react";
 
@@ -24,6 +24,11 @@ export default function CoachMessageModal({ clubId, groups, onClose }: {
       });
       const data = await response.json() as DeliveryDisplayResult & { error?: string; delivered?: number; failed?: number; pushFailed?: number };
       if (!response.ok) throw new Error(data.error ?? "Грешка при изпращане");
+      if (hasUnmarkedDeliveryFields(data) ||
+          (data.success === false && data.deliveryDisabled !== true && !data.failed)) {
+        setError(unknownDeliveryMessage);
+        return;
+      }
       if (data.deliveryDisabled) {
         setSuccess(describeBlockedDelivery(data) + ` Запазени треньорски страници: ${data.historySaved ?? 0}. Грешки при групи: ${data.localFailedGroups ?? 0}.`);
         if (data.historySaved && !data.historyFailed) { setSelected(new Set()); setMessage(""); }

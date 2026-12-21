@@ -140,7 +140,7 @@ export default function AdminNotificationsPageClient({ deliveryDisabled }: { del
         );
       }
 
-      if (!hasDeliverySummary(payload?.summary) || (deliveryDisabled !== false && !payload.summary.deliveryDisabled)) {
+      if (!hasDeliverySummary(payload?.summary, payload?.success) || (deliveryDisabled !== false && !payload.summary.deliveryDisabled)) {
         setErrorMessage(unknownDeliveryMessage);
         return;
       }

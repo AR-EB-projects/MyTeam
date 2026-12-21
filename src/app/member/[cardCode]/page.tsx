@@ -1183,7 +1183,7 @@ export default function MemberCardPage({
               });
               if (!response.ok) throw new Error("Failed to check push subscription");
               const payload = await response.json();
-              if (typeof payload?.isActive !== "boolean" || (payload.deliveryDisabled !== undefined && payload.deliveryDisabled !== true)) {
+              if (payload?.success === false || typeof payload?.isActive !== "boolean" || (payload.deliveryDisabled !== undefined && payload.deliveryDisabled !== true)) {
                 throw new Error("Invalid push subscription status");
               }
               return { isActive: payload.isActive, deliveryDisabled: payload.deliveryDisabled === true };
@@ -1332,21 +1332,17 @@ export default function MemberCardPage({
             body: JSON.stringify({ endpoint }),
           });
 
-          if (!deleteResponse.ok) {
-            const payload = await deleteResponse.json().catch(() => ({}));
+          const deletePayload = await deleteResponse.json().catch(() => null);
+          if (!deleteResponse.ok || deletePayload?.success === false) {
             throw new Error(
-              typeof payload.error === "string"
-                ? payload.error
+              typeof deletePayload?.error === "string"
+                ? deletePayload.error
                 : "Failed to disable push notifications.",
             );
           }
 
           if (pushMemberId) rememberMemberPushEndpoint(pushMemberId, null);
-          const deletePayload = (await deleteResponse.json().catch(() => ({}))) as {
-            shouldUnsubscribeBrowser?: unknown;
-          };
-
-          if (deletePayload.shouldUnsubscribeBrowser !== false) {
+          if (deletePayload?.shouldUnsubscribeBrowser !== false) {
             await existingSubscription?.unsubscribe();
           }
         } else if (pushMemberId) {

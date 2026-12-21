@@ -737,7 +737,7 @@ export function createTrainingScheduleActions({
       }),
     });
     const schedulerPayload = parseScheduleSaveResult(await response.json().catch(() => null));
-    if (!response.ok) {
+    if (!response.ok || schedulerPayload?.success === false) {
       throw new Error(schedulerPayload?.error || "Неуспешно запазване на тренировъчните дни.");
     }
 
@@ -1003,7 +1003,7 @@ export function createTrainingScheduleActions({
           },
         );
         const groupPayload = parseScheduleSaveResult(await groupResponse.json().catch(() => null));
-        if (!groupResponse.ok) {
+        if (!groupResponse.ok || groupPayload?.success === false) {
           throw new Error(groupPayload?.error || "Неуспешно запазване на тренировъчните дни.");
         }
 

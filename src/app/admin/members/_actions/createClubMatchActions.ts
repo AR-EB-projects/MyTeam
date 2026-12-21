@@ -1,4 +1,4 @@
-import { scheduleDeliveryBlocked, type ScheduleSaveResult } from "@/lib/push/deliveryDisplay";
+import { scheduleDeliveryBlocked, scheduleDeliveryUnknown, unknownDeliveryMessage, type ScheduleSaveResult } from "@/lib/push/deliveryDisplay";
 import type { CustomTrainingGroup } from "../_types/members-page-types";
 import type * as React from "react";
 import { buildMatchDetailsUpdate } from "@/lib/matchDetailsUpdate";
@@ -125,6 +125,7 @@ export function createClubMatchActions({
     setMatchEditorError("");
     const warnings: string[] = [];
     let blocked = deliveryDisabled !== false;
+    let unknownDelivery = false;
     try {
       for (const date of matchSelectedDates) {
         const details = matchDetailsPerDay[date] ?? {
@@ -157,11 +158,12 @@ export function createClubMatchActions({
           }),
         });
         const data = (await res.json()) as ScheduleSaveResult;
-        if (!res.ok) {
+        if (!res.ok || data.success === false) {
           setMatchEditorError(data.error ?? "Грешка при запазване.");
           return;
         }
         blocked = scheduleDeliveryBlocked(data, blocked);
+        unknownDelivery ||= scheduleDeliveryUnknown(data);
         if (data.warning) warnings.push(data.warning);
       }
       setScheduleEventModalOpen(false);
@@ -170,9 +172,11 @@ export function createClubMatchActions({
       setMatchTeamGroups([]);
       setMatchExistingIdByDate({});
       await Promise.all([fetchClubMatches(), fetchTrainingWeekSessions()]);
-      if (warnings.length > 0) {
+      if (warnings.length > 0 || unknownDelivery) {
         setTrainingDaysSuccessBlocked(blocked);
-        setTrainingDaysSuccessMessage(`Мачът е запазен. Внимание: ${warnings[0]}`);
+        const notice = unknownDelivery ? ` ${unknownDeliveryMessage}` : "";
+        const warning = warnings.length > 0 ? ` Внимание: ${warnings[0]}` : "";
+        setTrainingDaysSuccessMessage(`Мачът е запазен.${notice}${warning}`);
         setTrainingDaysSuccessOpen(true);
       }
     } catch {

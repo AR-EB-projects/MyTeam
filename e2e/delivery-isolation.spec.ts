@@ -183,6 +183,42 @@ test("keeps the allowed club device request order", async ({ page, request }) =>
   await expect.poll(operations).toEqual(["ready", "read", "status", "ready", "read", "delete", "permission", "ready", "key", "read", "unsubscribe", "subscribe", "save"]);
 });
 
+for (const scope of ["member", "club"] as const) {
+  const member = scope === "member";
+  const path = member ? `/member/${clubA.players.ivan.card}` : `/admin/members?clubId=${clubA.id}`;
+  const api = member ? `/api/members/${clubA.players.ivan.card}/push-subscriptions` : `/api/admin/clubs/${clubA.id}/push-subscriptions`;
+
+  test(`rejects explicit status failure in an allowed ${scope} view`, async ({ page, request }) => {
+    if (!member) await setSession(page, await sessionCookie(request, "coach"));
+    const operations = await mockAllowedDevice(page, api, member, undefined, ["GET"]);
+    await openAllowedClientView(page, path);
+    await expect.poll(operations).toEqual(["ready", "read", "status"]);
+    if (member) await expect(page.getByText("Състоянието на известията не може да се провери.", { exact: true })).toBeVisible();
+    else await expect(page.getByRole("button", { name: "Активиране на известия" })).toBeEnabled();
+    await expect(page.getByText("Известията са активирани", { exact: true })).toHaveCount(0);
+  });
+
+  test(`rejects explicit save and delete failures in an allowed ${scope} view`, async ({ page, request }) => {
+    if (!member) await setSession(page, await sessionCookie(request, "coach"));
+    const operations = await mockAllowedDevice(page, api, member, undefined, ["DELETE", "POST"]);
+    await openAllowedClientView(page, path);
+    const active = page.getByText("Известията са активирани", { exact: true });
+    const disable = page.getByRole("button", { name: "Изключване на известия" });
+    await expect(active).toBeVisible();
+    await disable.click();
+    await expect(page.getByText("Synthetic subscription failure", { exact: true })).toBeVisible();
+    await expect(active).toBeVisible();
+    await expect.poll(operations).toEqual(["ready", "read", "status", "ready", "read", "delete"]);
+    await disable.click();
+    const enable = page.getByRole("button", { name: "Активиране на известия" });
+    await expect(enable).toBeEnabled();
+    await enable.click();
+    await expect(page.getByText("Synthetic subscription failure", { exact: true })).toBeVisible();
+    await expect(active).toHaveCount(0);
+    await expect(enable).toBeEnabled();
+  });
+}
+
 test("keeps the allowed platform device request order", async ({ page, request }) => {
   await setSession(page, await sessionCookie(request, "admin"));
   const operations = await mockAllowedDevice(page, "/api/admin/bug-reports/push-subscription", false);
@@ -213,6 +249,11 @@ test("keeps lead and admin email input when delivery is disabled", async ({ page
   await expect(lead.getByText(disabled, { exact: false })).toBeVisible();
   await expect(lead.getByPlaceholder("example@mail.com")).toHaveValue("test@example.invalid");
   await verifyFitsViewport(lead);
+  await expect(page.getByText("Успешна заявка!", { exact: false })).toHaveCount(0);
+  await page.route("**/api/leads", route => route.fulfill({ json: { success: false } }));
+  await lead.getByRole("button", { name: "ВЗЕМИ БЕЗПЛАТНО ДЕМО" }).click();
+  await expect(lead.getByText("Възникна грешка. Моля опитайте отново по-късно.")).toBeVisible();
+  await expect(lead.getByPlaceholder("example@mail.com")).toHaveValue("test@example.invalid");
   await expect(page.getByText("Успешна заявка!", { exact: false })).toHaveCount(0);
 
   const cookie = await sessionCookie(request, "admin");
@@ -392,26 +433,142 @@ test("keeps manual and coach broadcast drafts after an unknown result", async ({
   await verifyFitsViewport(form);
 });
 
-test("uses the production manual message only for a consistent result in an allowed client", async ({ page, request }) => {
+const inboxFailure = { total: 0, sent: 0, failed: 0, historySaved: 0, historyFailed: 1 };
+const zeroDevices = { total: 0, sent: 0, failed: 0, deactivated: 0 };
+const sentToOne = { total: 2, sent: 1, failed: 1, deactivated: 0 };
+const invalidSummaries = [
+  { success: true, summary: { total: 2, sent: 0, failed: 0 } },
+  { success: true, summary: inboxFailure },
+  { success: false, summary: inboxFailure },
+  { success: false, summary: zeroDevices },
+];
+const unknownDelivery = "Резултатът за известията е неизвестен.";
+
+async function attachSyntheticImage(form: Locator) {
+  await form.locator('input[type="file"]').setInputFiles({
+    name: "synthetic.png", mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR9sAAAAASUVORK5CYII=", "base64"),
+  });
+}
+
+test("uses the production manual message only for a valid result in an allowed client", async ({ page, request }) => {
   await setSession(page, await sessionCookie(request, "admin"));
   let calls = 0;
-  await page.route("**/api/admin/notifications/send", route => {
-    calls++;
-    const summary = { total: 2, sent: calls === 1 ? 0 : 1, failed: calls === 1 ? 0 : 1, deactivated: 0 };
-    return route.fulfill({ json: { success: true, type: "trainer_message", targetedMembers: 1, summary, results: [{ memberId: clubA.players.ivan.id, ...summary }] } });
-  });
+  const results = [...invalidSummaries, { success: true, summary: zeroDevices }, { success: true, summary: sentToOne }];
+  await page.route("**/api/admin/notifications/send", route => route.fulfill({ json: results[calls++] }));
   await openAllowedClientView(page, "/admin/notifications");
   await page.getByLabel("Изпрати до всички").check();
   await page.locator("#trainerMessage").fill("Synthetic manual");
   const send = page.getByRole("button", { name: "Изпрати известие" });
-  await send.click();
-  await expect(page.getByText("Резултатът за известията е неизвестен.", { exact: true })).toBeVisible();
-  await expect(page.locator("#trainerMessage")).toHaveValue("Synthetic manual");
-  await expect(page.getByLabel("Изпрати до всички")).toBeChecked();
-  await send.click();
-  await expect(page.getByText("Известието е изпратено.", { exact: true })).toBeVisible();
-  expect(calls).toBe(2);
+  for (let attempt = 0; attempt < invalidSummaries.length; attempt++) {
+    await send.click();
+    await expect(page.getByText(unknownDelivery, { exact: true })).toBeVisible();
+    await expect(page.getByText("Известието е изпратено.", { exact: true })).toHaveCount(0);
+    await expect(page.locator("#trainerMessage")).toHaveValue("Synthetic manual");
+    await expect(page.getByLabel("Изпрати до всички")).toBeChecked();
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await send.click();
+    await expect(page.getByText("Известието е изпратено.", { exact: true })).toBeVisible();
+    await expect(page.getByText(unknownDelivery, { exact: true })).toHaveCount(0);
+  }
+  expect(calls).toBe(results.length);
   await verifyFitsViewport(page.locator("form.card"));
+});
+
+test("keeps coach and player drafts and images for invalid allowed results", async ({ page, request }) => {
+  await setSession(page, await sessionCookie(request, "admin"));
+  let coachCalls = 0;
+  const coachResults = [...invalidSummaries.map(({ success, summary }) => ({ success, ...summary })),
+    { success: true, ...zeroDevices }, { success: true, ...sentToOne }];
+  await page.route("**/api/admin/notifications/send-to-coaches", route => route.fulfill({ json: coachResults[coachCalls++] }));
+  await openAllowedClientView(page, "/admin/players");
+  const coach = page.locator(".mp-notification-box--coaches");
+  await coach.getByRole("button", { name: "Изберете отбор" }).click();
+  await coach.getByLabel(clubA.name).check();
+  const coachDraft = coach.getByPlaceholder("Въведете съобщение до треньорите...");
+  await coachDraft.fill("Synthetic coach");
+  await coach.getByLabel("Главната и треньорските групи").check();
+  await attachSyntheticImage(coach);
+  const coachSend = coach.getByRole("button", { name: "Изпрати до треньорите" });
+  for (let attempt = 0; attempt < invalidSummaries.length; attempt++) {
+    await coachSend.click();
+    await expect(page.getByRole("dialog").getByText(unknownDelivery, { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Разбрах" }).click();
+    await expect(coachDraft).toHaveValue("Synthetic coach");
+    await expect(coach.getByRole("button", { name: clubA.name })).toBeVisible();
+    await expect(coach.getByLabel("Главната и треньорските групи")).toBeChecked();
+    await expect(coach.getByRole("button", { name: "Премахни снимката" })).toBeVisible();
+  }
+  for (const summary of [zeroDevices, sentToOne]) {
+    await coachSend.click();
+    await expect(page.getByRole("dialog").getByText(`Съобщението е изпратено: ${summary.sent}/${summary.total}`, { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Разбрах" }).click();
+    await expect(coachDraft).toHaveValue("");
+    await expect(coach.getByRole("button", { name: "Премахни снимката" })).toHaveCount(0);
+    if (summary === zeroDevices) await coachDraft.fill("Synthetic coach again");
+  }
+  expect(coachCalls).toBe(coachResults.length);
+  await verifyFitsViewport(coach);
+
+  let playerCalls = 0;
+  const playerResults = [...invalidSummaries, { success: true, summary: zeroDevices }];
+  await page.route("**/api/admin/notifications/send-to-players", route => route.fulfill({ json: {
+    targetedPlayers: 1, failedPlayers: 0, ...playerResults[playerCalls++],
+  } }));
+  const player = page.locator(".mp-notification-box--players");
+  await player.getByRole("button", { name: "Получатели:", exact: false }).click();
+  await player.getByLabel("Избери всички").check();
+  const playerDraft = player.getByRole("textbox", { name: "Съобщение до състезателите" });
+  await playerDraft.fill("Synthetic player");
+  await attachSyntheticImage(player);
+  const playerSend = player.getByRole("button", { name: "Изпрати до състезателите" });
+  for (let attempt = 0; attempt < invalidSummaries.length; attempt++) {
+    await playerSend.click();
+    await expect(player.getByText(unknownDelivery, { exact: true })).toBeVisible();
+    await expect(playerDraft).toHaveValue("Synthetic player");
+    await expect(player.getByRole("button", { name: "Получатели: Всички състезатели" })).toBeVisible();
+    await expect(player.getByRole("button", { name: "Премахни снимката" })).toBeVisible();
+  }
+  await playerSend.click();
+  await expect(player.getByText("Обработени състезатели: 1. Push известия: 0/0.", { exact: false })).toBeVisible();
+  await expect(playerDraft).toHaveValue("");
+  await expect(player.getByRole("button", { name: "Премахни снимката" })).toHaveCount(0);
+  expect(playerCalls).toBe(playerResults.length);
+  await verifyFitsViewport(player);
+});
+
+test("keeps member and group-coach drafts for invalid allowed results", async ({ page, request }) => {
+  await setSession(page, await sessionCookie(request, "coach"));
+  let memberCalls = 0;
+  let coachCalls = 0;
+  const invalid = [{ success: true, ...inboxFailure }, { success: false, ...inboxFailure }, { success: false, ...zeroDevices }];
+  await page.route("**/api/admin/members/notify", route => route.fulfill({ json: invalid[memberCalls++] }));
+  await page.route("**/api/admin/members/notify-coaches", route => route.fulfill({ json: invalid[coachCalls++] }));
+  await openAllowedClientView(page, `/admin/members?clubId=${clubA.id}`);
+  await page.getByRole("button", { name: "Съобщение", exact: true }).click();
+  const trainer = page.locator(".amp-modal--notify").first();
+  await trainer.getByLabel(clubA.players.ivan.name, { exact: false }).check();
+  await trainer.getByPlaceholder("Въведете съобщение...").fill("Synthetic member");
+  for (let attempt = 0; attempt < invalid.length; attempt++) {
+    await trainer.getByRole("button", { name: "Изпрати до 1", exact: true }).click();
+    await expect(trainer.getByText(unknownDelivery, { exact: true })).toBeVisible();
+    await expect(trainer.getByPlaceholder("Въведете съобщение...")).toHaveValue("Synthetic member");
+    await expect(trainer.getByLabel(clubA.players.ivan.name, { exact: false })).toBeChecked();
+  }
+  await trainer.getByRole("button", { name: "Изпрати до треньори" }).click();
+  const groupCoach = page.getByRole("dialog", { name: "Изпрати до треньори" });
+  await groupCoach.getByLabel(clubA.groups.one.name).check();
+  await groupCoach.getByPlaceholder("Въведете съобщение...").fill("Synthetic group coach");
+  for (let attempt = 0; attempt < invalid.length; attempt++) {
+    await groupCoach.getByRole("button", { name: "Изпрати до 1", exact: true }).click();
+    await expect(groupCoach.getByText(unknownDelivery, { exact: true })).toBeVisible();
+    await expect(groupCoach.getByPlaceholder("Въведете съобщение...")).toHaveValue("Synthetic group coach");
+    await expect(groupCoach.getByLabel(clubA.groups.one.name)).toBeChecked();
+  }
+  expect(memberCalls).toBe(invalid.length);
+  expect(coachCalls).toBe(invalid.length);
+  await verifyFitsViewport(groupCoach);
 });
 
 test("shows policy denial on the Facebook connection page", async ({ page, request }) => {
@@ -434,7 +591,7 @@ test("shows partial imports with the denial and refreshes the member list", asyn
     } });
   });
   let photoAttempts = 0;
-  await page.route("**/api/admin/members/import-drive-photos", route => route.fulfill({ status: 503, json: ++photoAttempts === 1 ? { code: "INTEGRATION_DISABLED", error } : {
+  await page.route("**/api/admin/members/import-drive-photos", route => route.fulfill({ status: photoAttempts === 1 ? 200 : 503, json: ++photoAttempts === 1 ? { code: "INTEGRATION_DISABLED", error } : photoAttempts === 2 ? { success: false, error: "Synthetic import failure" } : {
     code: "INTEGRATION_DISABLED", error, updated: 1, totalFiles: 2, totalPlayersScanned: 2, unchanged: 0, skippedExisting: 0, skippedAmbiguous: 0,
     unmatched: 0, failedUploads: 0, details: { updatedPlayers: [], unmatchedFiles: [], ambiguousFiles: [], failedFiles: [] },
   } }));
@@ -450,6 +607,9 @@ test("shows partial imports with the denial and refreshes the member list", asyn
   await modal.getByRole("button", { name: "Избери тази папка" }).click();
   await modal.getByRole("button", { name: "Импортирай снимките" }).click();
   await expect(modal.getByText(error, { exact: true })).toBeVisible();
+  await expect(modal.locator(".amp-import-results")).toHaveCount(0);
+  await modal.getByRole("button", { name: "Импортирай снимките" }).click();
+  await expect(modal.getByText("Synthetic import failure", { exact: true })).toBeVisible();
   await expect(modal.locator(".amp-import-results")).toHaveCount(0);
   const refreshedPhotos = page.waitForRequest(req => new URL(req.url()).pathname === "/api/admin/members");
   await modal.getByRole("button", { name: "Импортирай снимките" }).click();

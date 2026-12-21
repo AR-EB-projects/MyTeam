@@ -75,7 +75,7 @@ export function ImportPhotosFromDriveModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ folderId: selectedFolder.id, clubId, overwrite: overwriteExisting }),
       });
-      const data = (await res.json()) as PhotoImportResult & { error?: string; code?: string };
+      const data = (await res.json()) as PhotoImportResult & { error?: string; code?: string; success?: boolean };
       if (!res.ok && data.code === "INTEGRATION_DISABLED" && typeof data.updated === "number") {
         setImportError(data.error ?? "Импортът е прекъснат.");
         setImportResult(data);
@@ -83,7 +83,7 @@ export function ImportPhotosFromDriveModal({
         if (data.updated > 0) onImported();
         return;
       }
-      if (!res.ok) {
+      if (!res.ok || data.success === false) {
         setImportError(data.error ?? "Грешка при импортиране.");
         setStep("confirm");
         return;

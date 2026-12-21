@@ -106,3 +106,22 @@ it.each(["teamGroup", "trainingGroup", "customGroup"] as const)("uses the respon
   expect(html).toContain(">Запазено</span>");
   expect(html).toContain("Графикът е запазен.");
 });
+
+it.each(["teamGroup", "trainingGroup", "customGroup"] as const)("reports unknown delivery on an allowed %s save", async mode => {
+  const { message, blocked, save } = setup(mode, false);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ notifications: { total: 0, sent: 0, failed: 0, historySaved: 0, historyFailed: 1 } })));
+  await save();
+  expect(message).toHaveBeenCalledWith(unknownMessage);
+  expect(renderDialog(message, blocked)).toContain(">Запазено</span>");
+});
+
+it.each(["teamGroup", "trainingGroup", "customGroup"] as const)("rejects an explicit schedule save failure in %s", async mode => {
+  const { message, error, save } = setup(mode, false);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ success: false, error: "Synthetic save failure" })));
+  if (mode === "teamGroup") await expect(save()).rejects.toThrow("Synthetic save failure");
+  else {
+    await save();
+    expect(error).toHaveBeenCalledWith("Synthetic save failure");
+  }
+  expect(message).not.toHaveBeenCalled();
+});

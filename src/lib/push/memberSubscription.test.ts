@@ -177,3 +177,9 @@ it.each(["allowed", "key", "registration"] as const)("checks explicit replacemen
   else await expect(restore()).rejects.toMatchObject({ name: "Error", message: expect.stringContaining("Push известията са изключени") });
   expect(operations).toEqual(denial === "key" ? ["key"] : ["key", "read", "unsubscribe", "read", "subscribe", "registration"]);
 });
+
+it("rejects an explicit failure on a successful HTTP response when saving a subscription", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ success: false })));
+  const subscription = { endpoint: replacement.endpoint, toJSON: () => ({ endpoint: replacement.endpoint }) } as PushSubscription;
+  await expect(saveMemberBrowserSubscription("/api/members/CARD/push-subscriptions", subscription)).rejects.toThrow("Failed to enable push notifications.");
+});

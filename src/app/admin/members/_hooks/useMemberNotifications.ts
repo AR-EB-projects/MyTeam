@@ -1,6 +1,6 @@
 "use client";
 
-import { describeBlockedDelivery, type DeliveryDisplayResult } from "@/lib/push/deliveryDisplay";
+import { describeBlockedDelivery, hasUnmarkedDeliveryFields, unknownDeliveryMessage, type DeliveryDisplayResult } from "@/lib/push/deliveryDisplay";
 
 import { useState, useMemo, useEffect } from "react";
 import {
@@ -132,6 +132,10 @@ export function useMemberNotifications({
       const res = await fetch("/api/admin/members/notify", { method: "POST", body: form });
       const data = (await res.json()) as DeliveryDisplayResult & { success?: boolean; sent?: number; error?: string };
       if (!res.ok) throw new Error(data.error ?? "Грешка");
+      if (data.success === false || hasUnmarkedDeliveryFields(data)) {
+        setNotifyError(unknownDeliveryMessage);
+        return;
+      }
       setNotifySuccess(data.deliveryDisabled ? describeBlockedDelivery(data) + ` Грешки при членове: ${data.localFailedMembers ?? 0}.` : `Изпратено до ${data.sent ?? 0} членове.`);
       if (data.deliveryDisabled && (!data.historySaved || data.historyFailed)) return;
       setNotifySelectedIds(new Set());

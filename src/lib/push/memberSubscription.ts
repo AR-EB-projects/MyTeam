@@ -162,11 +162,11 @@ export async function saveMemberBrowserSubscription(
     }),
   });
 
-  if (!response.ok) {
-    const payload = await response.json().catch(() => ({}));
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || payload?.success === false) {
     throwIfPushDisabled(payload);
     throw new Error(
-      typeof payload.error === "string" ? payload.error : "Failed to enable push notifications.",
+      typeof payload?.error === "string" ? payload.error : "Failed to enable push notifications.",
     );
   }
 }

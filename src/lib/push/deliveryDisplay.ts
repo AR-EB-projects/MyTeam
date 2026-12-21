@@ -11,6 +11,7 @@ export function throwIfPushDisabled(body: { code?: unknown } | null) {
 }
 
 export type DeliveryDisplayResult = {
+  success?: boolean;
   deliveryDisabled?: boolean;
   total?: number | null;
   sent?: number;
@@ -25,6 +26,7 @@ export type DeliveryDisplayResult = {
   senderHistory?: string;
   localFailedMembers?: number;
   localFailedGroups?: number;
+  historySavedClubs?: number;
 };
 
 export function describeBlockedDelivery(result: DeliveryDisplayResult) {
@@ -47,14 +49,26 @@ function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-export function hasDeliverySummary(result: unknown): result is DeliveryDisplayResult {
-  if (!result || typeof result !== "object") return false;
+const blockedOnlyFields = [
+  "suppressed", "knownTotal", "knownSuppressed", "deviceCountErrors",
+  "historySaved", "historySkipped", "historyFailed", "senderHistory",
+  "localFailedMembers", "localFailedGroups", "historySavedClubs",
+] as const;
+
+export function hasUnmarkedDeliveryFields(result: DeliveryDisplayResult, allowHistorySaved = false) {
+  return result.deliveryDisabled !== true && blockedOnlyFields.some(field =>
+    (!allowHistorySaved || field !== "historySaved") && field in result,
+  );
+}
+
+export function hasDeliverySummary(result: unknown, success?: unknown): result is DeliveryDisplayResult {
+  if (success === false || !result || typeof result !== "object") return false;
   const summary = result as DeliveryDisplayResult;
   const { total, sent, failed, suppressed, deliveryDisabled } = summary;
-  if (!isCount(sent) || !isCount(failed)) return false;
+  if (summary.success === false || !isCount(sent) || !isCount(failed)) return false;
   if (deliveryDisabled !== true) {
     return (deliveryDisabled === undefined || deliveryDisabled === false) &&
-      suppressed === undefined && isCount(total) && total === sent + failed;
+      !hasUnmarkedDeliveryFields(summary) && isCount(total) && total === sent + failed;
   }
   if (!isCount(summary.historySaved) || !isCount(summary.historySkipped) ||
       !isCount(summary.historyFailed) || !isCount(summary.deviceCountErrors)) return false;
@@ -67,7 +81,7 @@ export function hasDeliverySummary(result: unknown): result is DeliveryDisplayRe
   return isCount(total) && isCount(suppressed) && total === sent + failed + suppressed;
 }
 
-export type ScheduleSaveResult = { error?: string; warning?: string; deliveryDisabled?: boolean; notifications?: DeliveryDisplayResult | null };
+export type ScheduleSaveResult = { success?: boolean; error?: string; warning?: string; deliveryDisabled?: boolean; notifications?: DeliveryDisplayResult | null };
 
 export function parseScheduleSaveResult(value: unknown): ScheduleSaveResult | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -76,13 +90,22 @@ export function parseScheduleSaveResult(value: unknown): ScheduleSaveResult | nu
   return result;
 }
 
+export function scheduleDeliveryUnknown(result: ScheduleSaveResult | null) {
+  const notifications = result?.notifications;
+  return notifications?.success === false ||
+    Boolean(notifications && hasUnmarkedDeliveryFields(notifications, true));
+}
+
 export function scheduleDeliveryBlocked(result: ScheduleSaveResult | null, deliveryDisabled: boolean) {
-  return deliveryDisabled !== false || result?.deliveryDisabled === true || result?.notifications?.deliveryDisabled === true;
+  return deliveryDisabled !== false || result?.deliveryDisabled === true || result?.notifications?.deliveryDisabled === true ||
+    scheduleDeliveryUnknown(result);
 }
 
 export function scheduleSaveMessage(result: ScheduleSaveResult | null, deliveryDisabled: boolean, original: string) {
   let message = original;
-  if (scheduleDeliveryBlocked(result, deliveryDisabled)) {
+  if (scheduleDeliveryUnknown(result)) {
+    message = `Графикът е запазен. ${unknownDeliveryMessage}`;
+  } else if (scheduleDeliveryBlocked(result, deliveryDisabled)) {
     if (!result) return "Графикът е запазен. Резултатът за известията е неизвестен.";
     message = result.notifications ? `Графикът е запазен. ${describeBlockedDelivery(result.notifications)}` : "Графикът е запазен.";
   }
@@ -90,6 +113,9 @@ export function scheduleSaveMessage(result: ScheduleSaveResult | null, deliveryD
 }
 
 export function subscriptionSaveMessage(result: { warning?: string; notification?: DeliveryDisplayResult }, deliveryDisabled: boolean) {
+  if (result.notification && (result.notification.success === false || hasUnmarkedDeliveryFields(result.notification))) {
+    return `Промяната е запазена. ${unknownDeliveryMessage}${result.warning ? " " + result.warning : ""}`;
+  }
   if (deliveryDisabled !== false || result.notification?.deliveryDisabled) {
     if (!result.notification) return result.warning ? `Заявката е обработена. ${result.warning}` : "Заявката е обработена.";
     const prefix = result.notification.historySaved ? "Промяната е запазена. " : "";

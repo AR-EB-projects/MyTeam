@@ -235,10 +235,10 @@ export function useClubNotifications({
         }),
       });
 
-      if (!saveResponse.ok) {
-        const payload = await saveResponse.json().catch(() => ({ error: "Failed to save subscription" }));
+      const payload = await saveResponse.json().catch(() => null);
+      if (!saveResponse.ok || payload?.success === false) {
         throwIfPushDisabled(payload);
-        throw new Error(String(payload.error ?? "Failed to save subscription"));
+        throw new Error(String(payload?.error ?? "Failed to save subscription"));
       }
 
       setIsClubPushSubscribed(true);
@@ -283,9 +283,9 @@ export function useClubNotifications({
         body: JSON.stringify({ endpoint }),
       });
 
-      if (!response.ok) {
-        const payload = await response.json().catch(() => ({ error: "Failed to disable subscription" }));
-        throw new Error(String(payload.error ?? "Failed to disable subscription"));
+      const payload = await response.json().catch(() => null);
+      if (!response.ok || payload?.success === false) {
+        throw new Error(String(payload?.error ?? "Failed to disable subscription"));
       }
 
       setIsClubPushSubscribed(false);
@@ -462,10 +462,10 @@ export function useClubNotifications({
           return;
         }
 
-        const payload = (await response.json()) as { isActive?: unknown; deliveryDisabled?: unknown };
+        const payload = (await response.json()) as { isActive?: unknown; deliveryDisabled?: unknown; success?: unknown };
         if (!cancelled) {
           if (payload.deliveryDisabled === true) setLaterDisabled(true);
-          setIsClubPushSubscribed(payload.isActive === true && (payload.deliveryDisabled === undefined || payload.deliveryDisabled === true));
+          setIsClubPushSubscribed(payload.success !== false && payload.isActive === true && (payload.deliveryDisabled === undefined || payload.deliveryDisabled === true));
         }
       } catch (error) {
         console.error("Club push state sync error:", error);

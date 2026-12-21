@@ -1,6 +1,6 @@
 "use client";
 
-import { describeBlockedDelivery, type DeliveryDisplayResult } from "@/lib/push/deliveryDisplay";
+import { describeBlockedDelivery, hasDeliverySummary, unknownDeliveryMessage, type DeliveryDisplayResult } from "@/lib/push/deliveryDisplay";
 
 import { useBrowserDialogs } from "@/components/admin/BrowserDialogProvider";
 import { useEffect, useRef, useState } from "react";
@@ -126,12 +126,18 @@ export function DemoNotificationPanel({
         throw new Error(errorMessage);
       }
 
-      const payload = (await response.json()) as {
+      const payload = (await response.json().catch(() => null)) as {
+        success?: boolean;
         summary?: DeliveryDisplayResult;
-      };
-      const sent = payload.summary?.sent ?? 0;
-      const total = payload.summary?.total ?? 0;
-      await dialogs.alert(payload.summary?.deliveryDisabled ? describeBlockedDelivery(payload.summary) : `Известия изпратени: ${sent}/${total}`);
+      } | null;
+      const summary = payload?.summary;
+      if (!hasDeliverySummary(summary, payload?.success)) {
+        await dialogs.alert(unknownDeliveryMessage);
+        return;
+      }
+      const sent = summary.sent ?? 0;
+      const total = summary.total ?? 0;
+      await dialogs.alert(summary.deliveryDisabled ? describeBlockedDelivery(summary) : `Известия изпратени: ${sent}/${total}`);
     } catch (error) {
       console.error("Demo notification send error:", error);
       await dialogs.alert(
