@@ -163,7 +163,7 @@ export async function saveMemberBrowserSubscription(
   });
 
   const payload = await response.json().catch(() => null);
-  if (!response.ok || payload?.success === false) {
+  if (!response.ok || payload?.success === false || payload?.isActive !== true) {
     throwIfPushDisabled(payload);
     throw new Error(
       typeof payload?.error === "string" ? payload.error : "Failed to enable push notifications.",

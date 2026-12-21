@@ -24,8 +24,7 @@ function supportsPush() {
   );
 }
 
-async function errorText(response: Response, fallback: string) {
-  const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
+function errorText(body: { error?: unknown } | null, fallback: string) {
   return typeof body?.error === "string" && body.error ? body.error : fallback;
 }
 
@@ -96,9 +95,10 @@ export function BugReportPushToggle({ deliveryDisabled }: { deliveryDisabled: bo
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ subscription: subscription.toJSON() }),
     });
-    if (!response.ok) {
-      throwIfPushDisabled(await response.clone().json().catch(() => null));
-      throw new Error(await errorText(response, "Известията не бяха включени. Опитайте отново."));
+    const body = await response.json().catch(() => null);
+    if (!response.ok || body?.success === false || body?.isActive !== true) {
+      throwIfPushDisabled(body);
+      throw new Error(errorText(body, "Известията не бяха включени. Опитайте отново."));
     }
     setState("on");
     setMessage("Известията са включени. Ще получите известие за всеки нов сигнал на това устройство.");
@@ -113,7 +113,10 @@ export function BugReportPushToggle({ deliveryDisabled }: { deliveryDisabled: bo
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ endpoint: subscription.endpoint }),
       });
-      if (!response.ok) throw new Error(await errorText(response, "Известията не бяха изключени. Опитайте отново."));
+      const body = await response.json().catch(() => null);
+      if (!response.ok || body?.success === false || body?.isActive !== false) {
+        throw new Error(errorText(body, "Известията не бяха изключени. Опитайте отново."));
+      }
     }
     setState("off");
     setMessage("Известията за нови сигнали са изключени на това устройство.");

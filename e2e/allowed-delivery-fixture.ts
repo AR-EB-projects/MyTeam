@@ -92,7 +92,7 @@ export async function mockAllowedDevice(page: Page, api: string, unsubscribeOnDe
       case "DELETE":
         expect(request.postDataJSON()).toEqual({ endpoint: existingEndpoint });
         await record("delete");
-        await route.fulfill({ json: result("DELETE", { success: true, shouldUnsubscribeBrowser: unsubscribeOnDelete }) });
+        await route.fulfill({ json: result("DELETE", api.includes("/bug-reports/") ? { isActive: false } : api.startsWith("/api/members/") ? { success: true, shouldUnsubscribeBrowser: unsubscribeOnDelete } : { success: true }) });
         break;
       case "POST":
         expect(request.postDataJSON()).toMatchObject({ subscription: { endpoint: newEndpoint, keys: { p256dh: "synthetic", auth: "synthetic" } } });
@@ -100,7 +100,7 @@ export async function mockAllowedDevice(page: Page, api: string, unsubscribeOnDe
           expect(request.postDataJSON().previousEndpoint).toBe(rejectedMemberId ? existingEndpoint : undefined);
         }
         await record("save");
-        await route.fulfill({ json: result("POST", { success: true }) });
+        await route.fulfill({ json: result("POST", api.includes("/bug-reports/") ? { isActive: true } : { success: true, isActive: true }) });
         break;
       default:
         throw new Error(`Unexpected subscription method: ${request.method()}`);

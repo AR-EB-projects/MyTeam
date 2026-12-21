@@ -236,7 +236,7 @@ export function useClubNotifications({
       });
 
       const payload = await saveResponse.json().catch(() => null);
-      if (!saveResponse.ok || payload?.success === false) {
+      if (!saveResponse.ok || payload?.success === false || payload?.isActive !== true) {
         throwIfPushDisabled(payload);
         throw new Error(String(payload?.error ?? "Failed to save subscription"));
       }
@@ -284,7 +284,8 @@ export function useClubNotifications({
       });
 
       const payload = await response.json().catch(() => null);
-      if (!response.ok || payload?.success === false) {
+      if (!response.ok || payload?.success !== true ||
+          (payload.isActive !== undefined && payload.isActive !== false)) {
         throw new Error(String(payload?.error ?? "Failed to disable subscription"));
       }
 
