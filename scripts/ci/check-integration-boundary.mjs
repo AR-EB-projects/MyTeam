@@ -57,7 +57,7 @@ function sourceCheck() {
 function bundleCheck(directory) {
   let checked = 0;
   let maps = 0;
-  const markers = ["phase2b-server-marker", "brevo-email", "brevo-contacts", "notification-job", "externalDeliveryPolicy.mjs", "externalDeliveryPolicy.server.ts"];
+  const markers = ["phase2b-server-marker", "phase2b-normal-build-marker-073", "brevo-email", "brevo-contacts", "notification-job", "externalDeliveryPolicy.mjs", "externalDeliveryPolicy.server.ts"];
   function scan(dir) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name);
