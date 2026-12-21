@@ -1,6 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import { readFileSync } from "node:fs";
-import { expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 it("tracks both removal choices, retries and reactivation; archives payments without changing revenue", async () => {
  const db = new PGlite();
@@ -14,11 +14,11 @@ it("tracks both removal choices, retries and reactivation; archives payments wit
    CREATE TABLE "_PlayerCoachGroups"("A" uuid,"B" uuid REFERENCES players(id) ON DELETE CASCADE);
    CREATE TABLE club_custom_training_group_players(group_id uuid,player_id uuid REFERENCES players(id) ON DELETE CASCADE);
    INSERT INTO clubs(id) VALUES ('${club}');
-   INSERT INTO players(id,club_id,full_name,first_billing_month) VALUES ('${player}','${club}','Дълго име на състезател','2026-01-01');`);
+   INSERT INTO players(id,club_id,full_name,first_billing_month) VALUES ('${player}','${club}','Дълго име на състезател','2026-01-01T00:00:00Z');`);
   for (const migration of ["20261029160000_club_finance", "20261029190000_manual_club_revenue", "20261116230000_player_report_history", "20261117010000_report_billing_start_corrections"]) {
    await db.exec(readFileSync(`prisma/migrations/${migration}/migration.sql`, "utf8"));
   }
-  await db.exec(`INSERT INTO payment_logs(player_id,paid_for,amount) VALUES ('${player}','2026-03-01',30),('${player}','2026-04-01',40);
+  await db.exec(`INSERT INTO payment_logs(player_id,paid_for,amount) VALUES ('${player}','2026-03-01T00:00:00Z',30),('${player}','2026-04-01T00:00:00Z',40);
    UPDATE players SET is_active=false,report_include_removal_month=false WHERE id='${player}';`);
   const current = (await db.query<{month_key:string}>(`SELECT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Sofia','YYYY-MM') AS month_key`)).rows[0].month_key;
   const activity = async () => (await db.query<{report_activity: Array<{from:string;until:string|null}>}>(`SELECT report_activity FROM players WHERE id='${player}'`)).rows[0].report_activity;
@@ -44,20 +44,31 @@ it("tracks both removal choices, retries and reactivation; archives payments wit
  } finally { await db.close(); }
 }, 20000);
 
-it("does not invent past activity for legacy inactive players and retains their paid months after restore", async () => {
- const db = new PGlite();
- try {
-  await db.exec(`CREATE TABLE clubs(id uuid PRIMARY KEY,payment_workflow text); CREATE TABLE players(id uuid PRIMARY KEY,club_id uuid,full_name text,team_group int,is_active boolean,first_billing_month timestamptz,created_at timestamptz DEFAULT now());
-   CREATE TABLE payment_logs(id uuid,player_id uuid,paid_for timestamptz,paid_at timestamptz,amount numeric,currency text);
-   CREATE TABLE payment_waivers(player_id uuid,waived_for timestamptz); CREATE TABLE "_PlayerCoachGroups"("A" uuid,"B" uuid); CREATE TABLE club_custom_training_group_players(group_id uuid,player_id uuid);
-   INSERT INTO players(id,is_active) VALUES ('00000000-0000-4000-8000-000000000002',false);
-   INSERT INTO payment_logs(player_id,paid_for) VALUES ('00000000-0000-4000-8000-000000000002','2026-03-01');`);
-  await db.exec(readFileSync("prisma/migrations/20261116230000_player_report_history/migration.sql", "utf8"));
-  await db.exec(readFileSync("prisma/migrations/20261117010000_report_billing_start_corrections/migration.sql", "utf8"));
-  expect((await db.query(`SELECT report_activity FROM players`)).rows).toEqual([{report_activity:null}]);
-  await db.exec(`UPDATE players SET is_active=true`);
-  const periods = (await db.query<{report_activity:unknown[]}>(`SELECT report_activity FROM players`)).rows[0].report_activity;
-  expect(periods[0]).toEqual({from:"2026-03",until:"2026-04"});
-  expect(periods).toHaveLength(2);
- } finally { await db.close(); }
-}, 20000);
+describe.each(["UTC", "Europe/Sofia"])("process time zone %s", (timeZone) => {
+  beforeAll(() => {
+    vi.stubEnv("TZ", timeZone);
+    expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe(timeZone);
+  });
+  afterAll(() => { vi.unstubAllEnvs(); });
+
+  it("does not invent past activity for legacy inactive players and retains their paid months after restore", async () => {
+   const db = new PGlite();
+   try {
+    const { rows } = await db.query<{offset_seconds: number}>(
+      "SELECT EXTRACT(timezone FROM CURRENT_TIMESTAMP)::int AS offset_seconds");
+    expect(rows[0].offset_seconds + new Date().getTimezoneOffset() * 60).toBe(0);
+    await db.exec(`CREATE TABLE clubs(id uuid PRIMARY KEY,payment_workflow text); CREATE TABLE players(id uuid PRIMARY KEY,club_id uuid,full_name text,team_group int,is_active boolean,first_billing_month timestamptz,created_at timestamptz DEFAULT now());
+     CREATE TABLE payment_logs(id uuid,player_id uuid,paid_for timestamptz,paid_at timestamptz,amount numeric,currency text);
+     CREATE TABLE payment_waivers(player_id uuid,waived_for timestamptz); CREATE TABLE "_PlayerCoachGroups"("A" uuid,"B" uuid); CREATE TABLE club_custom_training_group_players(group_id uuid,player_id uuid);
+     INSERT INTO players(id,is_active) VALUES ('00000000-0000-4000-8000-000000000002',false);
+     INSERT INTO payment_logs(player_id,paid_for) VALUES ('00000000-0000-4000-8000-000000000002','2026-03-01T00:00:00Z');`);
+    await db.exec(readFileSync("prisma/migrations/20261116230000_player_report_history/migration.sql", "utf8"));
+    await db.exec(readFileSync("prisma/migrations/20261117010000_report_billing_start_corrections/migration.sql", "utf8"));
+    expect((await db.query(`SELECT report_activity FROM players`)).rows).toEqual([{report_activity:null}]);
+    await db.exec(`UPDATE players SET is_active=true`);
+    const periods = (await db.query<{report_activity:unknown[]}>(`SELECT report_activity FROM players`)).rows[0].report_activity;
+    expect(periods[0]).toEqual({from:"2026-03",until:"2026-04"});
+    expect(periods).toHaveLength(2);
+   } finally { await db.close(); }
+  }, 20000);
+});
