@@ -1,3 +1,4 @@
+import { deliveryAllowed, disabledResponse, disabledErrorResponse } from "@/lib/externalDeliveryPolicy.server";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { isIrisPayEnabledForClub } from "@/lib/irispay";
@@ -45,6 +46,7 @@ export async function GET(
       return NextResponse.json({ error: "Payment not found" }, { status: 404 });
     }
 
+    if (!deliveryAllowed("irispay")) return disabledResponse("irispay");
     if (!isIrisPayEnabledForClub(payment.clubId)) {
       return NextResponse.json({ error: "Online payment is not enabled for this club" }, { status: 403 });
     }
@@ -64,6 +66,8 @@ export async function GET(
       alreadyFinalized: false,
     });
   } catch (error) {
+    const disabled = disabledErrorResponse(error);
+    if (disabled) return disabled;
     console.error("IRISPay status check error:", error);
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Internal Server Error" },

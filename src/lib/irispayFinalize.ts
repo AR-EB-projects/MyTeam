@@ -1,3 +1,4 @@
+import { requireDelivery, IntegrationDisabledError } from "@/lib/externalDeliveryPolicy.server";
 import { Prisma, type IrisPayment } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import {
@@ -52,6 +53,7 @@ function getSafeDeactivationError(error: unknown): string {
 }
 
 async function deactivateReusableIrisLink(payment: IrisPaymentForDeactivation) {
+  requireDelivery("irispay");
   if (
     !payment.paymentHash ||
     payment.linkDeactivatedAt ||
@@ -71,6 +73,7 @@ async function deactivateReusableIrisLink(payment: IrisPaymentForDeactivation) {
     });
     return { attempted: true, succeeded: true };
   } catch (error) {
+    if (error instanceof IntegrationDisabledError) throw error;
     const safeError = getSafeDeactivationError(error);
     console.error("IRISPay link deactivation failed:", safeError);
     await prisma.irisPayment.update({
@@ -87,6 +90,7 @@ export async function verifyAndApplyIrisPayment(input: {
   orderId: string;
   webhookPayload?: Record<string, unknown>;
 }) {
+  requireDelivery("irispay");
   const pendingPayment = await prisma.irisPayment.findUnique({
     where: { orderId: input.orderId },
     include: {
@@ -124,6 +128,7 @@ export async function verifyAndApplyIrisPayment(input: {
     pendingPayment.paymentHash,
     isReusableIrisCreatePayload(pendingPayment.rawCreatePayload),
   );
+  requireDelivery("irispay");
   const verifiedStatus = normalizeIrisStatus(statusPayload.status);
   if (!verifiedStatus) {
     throw new Error("IRISPay returned an unknown payment status");
@@ -158,8 +163,10 @@ export async function verifyAndApplyIrisPayment(input: {
 
   await deactivateReusableIrisLink(pendingPayment);
 
+  requireDelivery("irispay");
   const paidDates = buildPaidDates(pendingPayment);
   const finalized = await prisma.$transaction(async (tx) => {
+    requireDelivery("irispay");
     const claim = await tx.irisPayment.updateMany({
       where: {
         id: pendingPayment.id,

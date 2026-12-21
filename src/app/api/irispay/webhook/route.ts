@@ -1,3 +1,4 @@
+import { deliveryAllowed, disabledResponse, disabledErrorResponse } from "@/lib/externalDeliveryPolicy.server";
 import { NextRequest, NextResponse } from "next/server";
 import { getIrisWebhookSecret } from "@/lib/irispay";
 import { verifyAndApplyIrisPayment } from "@/lib/irispayFinalize";
@@ -22,6 +23,7 @@ async function readWebhookPayload(request: NextRequest): Promise<Record<string, 
 }
 
 async function handleWebhook(request: NextRequest) {
+  if (!deliveryAllowed("irispay")) return disabledResponse("irispay");
   try {
     const secret = request.nextUrl.searchParams.get("secret") ?? "";
     if (secret !== getIrisWebhookSecret()) {
@@ -42,6 +44,8 @@ async function handleWebhook(request: NextRequest) {
       alreadyFinalized: result.alreadyFinalized,
     });
   } catch (error) {
+    const disabled = disabledErrorResponse(error);
+    if (disabled) return disabled;
     console.error("IRISPay webhook error:", error);
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Internal Server Error" },

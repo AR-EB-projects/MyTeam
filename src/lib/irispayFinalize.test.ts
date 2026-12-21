@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { verifyAndApplyIrisPayment } from "./irispayFinalize";
 import { deactivateIrisPayment, getIrisPaymentStatus } from "@/lib/irispay";
 import {
@@ -77,6 +77,7 @@ function makePayment(overrides: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  vi.stubEnv("APP_ENV", "production");
   vi.clearAllMocks();
   mocks.getIrisPaymentStatus.mockResolvedValue({
     status: "CONFIRMED", paymentHash: "hash-1",
@@ -235,3 +236,5 @@ describe("verifyAndApplyIrisPayment link deactivation", () => {
     expect(result).toEqual(expect.objectContaining({ status: "CONFIRMED", alreadyFinalized: true }));
   });
 });
+
+afterEach(() => vi.unstubAllEnvs());

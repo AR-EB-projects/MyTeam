@@ -27,12 +27,14 @@ describe("IRISPay configuration", () => {
     vi.restoreAllMocks();
     vi.spyOn(console, "error").mockImplementation(() => {});
     process.env = { ...originalEnv };
+    vi.stubEnv("APP_ENV", "production");
     process.env.IRISPAY_BASE_URL = "https://paybyclick.irispay.bg";
     process.env.IRISPAY_MERCHANT_KEY = "merchant/key with spaces";
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     process.env = { ...originalEnv };
   });
 

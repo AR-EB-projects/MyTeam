@@ -1,3 +1,4 @@
+import { deliveryAllowed, requireDelivery } from "@/lib/externalDeliveryPolicy.server";
 export type IrisPaymentStatusValue = "WAITING" | "FAILED" | "CONFIRMED";
 
 export type IrisCreatePaymentInput = {
@@ -127,6 +128,7 @@ export function getIrisPayAllowedClubId(): string {
 }
 
 export function isIrisPayEnabledForClub(clubId: string | null | undefined): boolean {
+  if (!deliveryAllowed("irispay")) return false;
   if (!clubId) return false;
   if (process.env.IRISPAY_ENABLED?.trim().toLowerCase() === "false") return false;
   return clubId === getIrisPayAllowedClubId();
@@ -204,6 +206,7 @@ async function parseIrisOptionalJson<T>(response: Response, fallbackError: strin
 }
 
 export async function createIrisPayment(input: IrisCreatePaymentInput): Promise<IrisCreatePaymentResponse> {
+  requireDelivery("irispay");
   const key = requiredEnv("IRISPAY_MERCHANT_KEY");
   const repayable = input.repayable ?? getIrisPayRepayable();
   const response = await fetch(`${getBaseUrl()}/backend/payment/external/${encodeURIComponent(key)}`, {
@@ -238,6 +241,7 @@ export async function getIrisPaymentStatus(
   paymentHash: string,
   repayable = false,
 ): Promise<IrisStatusResponse> {
+  requireDelivery("irispay");
   const headers: Record<string, string> = { accept: "application/json" };
   if (repayable) {
     headers["X-Location-Key"] = requiredEnv("IRISPAY_MERCHANT_KEY");
@@ -252,6 +256,7 @@ export async function getIrisPaymentStatus(
 }
 
 export async function deactivateIrisPayment(paymentHash: string): Promise<unknown> {
+  requireDelivery("irispay");
   const key = requiredEnv("IRISPAY_MERCHANT_KEY");
   const normalizedPaymentHash = paymentHash.trim();
   if (!normalizedPaymentHash) {
@@ -275,6 +280,7 @@ export async function deactivateIrisPayment(paymentHash: string): Promise<unknow
 }
 
 export async function getIrisQrImage(paymentHash: string): Promise<{ body: ArrayBuffer; contentType: string }> {
+  requireDelivery("irispay");
   const response = await fetch(`${getBaseUrl()}/backend/payment/qr/${encodeURIComponent(paymentHash)}`, {
     method: "GET",
     headers: { accept: "image/jpeg" },

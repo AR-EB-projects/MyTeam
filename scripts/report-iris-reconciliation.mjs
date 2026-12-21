@@ -1,3 +1,4 @@
+import { requireDelivery, IntegrationDisabledError } from "../src/lib/externalDeliveryPolicy.mjs";
 import dotenv from "dotenv";
 import { PrismaClient } from "@prisma/client";
 import { pathToFileURL } from "node:url";
@@ -80,6 +81,7 @@ export function buildReport(payments, logs, checks) {
 
 async function main() {
   dotenv.config({ quiet: true });
+  requireDelivery("irispay");
   const base = process.env.IRISPAY_BASE_URL?.trim().replace(/\/+$/, "");
   const key = process.env.IRISPAY_MERCHANT_KEY?.trim();
   if (!base || !key) throw new Error("IRISPAY_BASE_URL and IRISPAY_MERCHANT_KEY must be configured");
@@ -103,6 +105,7 @@ async function main() {
       const repayable = mode === true;
       const check = { repayable, creationModeKnown: typeof mode === "boolean" };
       try {
+        requireDelivery("irispay");
         const response = await fetch(`${base}/backend/payment/status/${repayable ? "repayable/" : ""}${encodeURIComponent(payment.paymentHash)}`, {
           method: "GET", redirect: "error", signal: AbortSignal.timeout(30000),
           headers: { accept: "application/json", ...(repayable ? { "X-Location-Key": key } : {}) },
@@ -123,12 +126,14 @@ async function main() {
           Math.round(Number(payload.sum) * 100) !== Math.round(Number(payment.amount.toString()) * 100) ||
           payload.currency !== payment.currency;
       } catch (error) {
+        if (error instanceof IntegrationDisabledError) throw error;
         check.error = /^HTTP \d+$/.test(error.message) || error.message === "Unknown IRIS status"
           ? error.message : "Request failed or returned invalid JSON";
       }
       checks.set(payment.id, check);
       console.error(`${index + 1}/${payments.length}: ${check.status ?? check.error}`);
     }
+    requireDelivery("irispay");
     // Fetch logs after API checks, so the report uses the latest available payment records.
     const logs = playerIds.length ? await db.paymentLog.findMany({
       where: { playerId: { in: playerIds } },
@@ -143,7 +148,12 @@ async function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch(() => {
+  main().catch((error) => {
+    if (error instanceof IntegrationDisabledError) {
+      console.error("IRISPay is disabled. INTEGRATION_DISABLED");
+      process.exitCode = 1;
+      return;
+    }
     console.error("Report failed. Verify database connectivity, schema and IRIS configuration. No updates were performed.");
     process.exitCode = 1;
   });

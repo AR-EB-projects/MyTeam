@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { GET } from "./route";
 import { prisma } from "@/lib/db";
@@ -29,6 +29,8 @@ vi.mock("@/lib/irispayFinalize", () => ({
   verifyAndApplyIrisPayment: mocks.verifyAndApplyIrisPayment,
 }));
 
+beforeEach(() => { vi.clearAllMocks(); vi.stubEnv("APP_ENV", "production"); });
+afterEach(() => vi.unstubAllEnvs());
 describe("IRISPay payment status route", () => {
   it("runs confirmed payments through the finalizer so link deactivation can be retried", async () => {
     mocks.irisPaymentFindUnique.mockResolvedValueOnce({
@@ -65,4 +67,14 @@ describe("IRISPay payment status route", () => {
     }));
     expect(verifyAndApplyIrisPayment).toHaveBeenCalledWith({ orderId: "order-1" });
   });
+});
+
+it("blocks an owned payment before verifying or disclosing a saved link", async () => {
+  vi.stubEnv("APP_ENV", "ci");
+  mocks.irisPaymentFindUnique.mockResolvedValueOnce({ clubId: "synthetic", player: { cards: [{ cardCode: "CARD1" }] } });
+  const response = await GET(new NextRequest("http://localhost/api/members/CARD1/irispay/payment/hash-1"),
+    { params: Promise.resolve({ cardCode: "CARD1", paymentHash: "hash-1" }) });
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ code: "INTEGRATION_DISABLED" });
+  expect(mocks.verifyAndApplyIrisPayment).not.toHaveBeenCalled();
 });
