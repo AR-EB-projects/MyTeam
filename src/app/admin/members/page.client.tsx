@@ -1321,6 +1321,7 @@ function AdminMembersPageContent({ canUseSchedule2, deliveryDisabled }: { canUse
   };
 
   const clubMatchActions = createClubMatchActions({
+    deliveryDisabled,
     schedule2EventTarget,
     schedule2EventGroup,
     matchEditorState,
@@ -1946,7 +1947,7 @@ function AdminMembersPageContent({ canUseSchedule2, deliveryDisabled }: { canUse
         groupOptions={groupOptions}
       />
       {sentHistoryOpen && (isAdmin || isCoach) && (
-        <SentMessageHistoryModal view={isAdmin ? "admin" : "coach"} onClose={() => setSentHistoryOpen(false)} />
+        <SentMessageHistoryModal deliveryDisabled={deliveryDisabled} view={isAdmin ? "admin" : "coach"} onClose={() => setSentHistoryOpen(false)} />
       )}
       {activeDevicesOpen && (isAdmin || isCoach) && clubId && (
         <ActiveDevicesModal key={`${clubId}:${isAdmin}`} clubId={clubId} isAdmin={isAdmin} onClose={() => setActiveDevicesOpen(false)} />

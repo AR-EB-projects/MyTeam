@@ -258,6 +258,8 @@ test("shows local inbox failures separately in both trainer message dialogs", as
   await expect(trainer.getByText("Потиснати: 2.", { exact: false })).toBeVisible();
   await expect(trainer.getByText("Грешки при членове: 1.", { exact: false })).toBeVisible();
   await expect(trainer.getByText("Грешки при изпращане: 0.", { exact: false })).toBeVisible();
+  await expect(trainer.getByPlaceholder("Въведете съобщение...")).toHaveValue("Synthetic");
+  await expect(trainer.getByLabel(clubA.players.ivan.name, { exact: false })).toBeChecked();
   await verifyFitsViewport(trainer);
 
   await trainer.getByRole("button", { name: "Изпрати до треньори" }).click();
@@ -269,5 +271,200 @@ test("shows local inbox failures separately in both trainer message dialogs", as
   await expect(coach.getByText("Запазени треньорски страници: 0.", { exact: false })).toBeVisible();
   await expect(coach.getByText("Грешки при групи: 1.", { exact: false })).toBeVisible();
   await expect(coach.getByText("Грешки при изпращане: 0.", { exact: false })).toBeVisible();
+  await expect(coach.getByPlaceholder("Въведете съобщение...")).toHaveValue("Synthetic");
+  await expect(coach.getByLabel(clubA.groups.one.name)).toBeChecked();
   await verifyFitsViewport(coach);
+});
+
+test("keeps manual and coach broadcast drafts after an unknown result", async ({ page, request }) => {
+  await setSession(page, await sessionCookie(request, "admin"));
+  const unknown = "Резултатът за известията е неизвестен.";
+  let manualCalls = 0;
+  await page.route("**/api/admin/notifications/send", route => {
+    manualCalls++;
+    return manualCalls === 1 ? route.fulfill({ status: 200, body: "unreadable" }) : route.fulfill({ json: { success: true } });
+  });
+  await page.goto("/admin/notifications");
+  await acceptDataNotice(page);
+  await page.getByLabel("Изпрати до всички").check();
+  await page.locator("#trainerMessage").fill("Synthetic manual");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.getByRole("button", { name: "Изпрати известие" }).click();
+    await expect(page.getByText(unknown, { exact: true })).toBeVisible();
+    await expect(page.locator("#trainerMessage")).toHaveValue("Synthetic manual");
+    await expect(page.getByLabel("Изпрати до всички")).toBeChecked();
+  }
+  expect(manualCalls).toBe(2);
+
+  let coachCalls = 0;
+  await page.route("**/api/admin/notifications/send-to-coaches", route => {
+    coachCalls++;
+    if (coachCalls === 1) return route.fulfill({ status: 200, body: "unreadable" });
+    if (coachCalls === 2) return route.fulfill({ json: { success: true } });
+    return route.fulfill({ json: {
+      deliveryDisabled: true, total: 0, suppressed: 0, sent: 0, failed: 0,
+      historySaved: 0, historyFailed: 1, historySkipped: 0, deviceCountErrors: 0,
+    } });
+  });
+  await page.goto("/admin/players");
+  const form = page.locator(".mp-notification-box--coaches");
+  await form.getByRole("button", { name: "Изберете отбор" }).click();
+  await form.getByLabel(clubA.name).check();
+  await form.getByPlaceholder("Въведете съобщение до треньорите...").fill("Synthetic coach");
+  await form.getByLabel("Главната и треньорските групи").check();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await form.getByRole("button", { name: "Изпрати до треньорите" }).click();
+    await expect(page.getByRole("dialog").getByText(attempt < 2 ? unknown : "Няма запазени известия.", { exact: false })).toBeVisible();
+    await page.getByRole("button", { name: "Разбрах" }).click();
+    await expect(form.getByPlaceholder("Въведете съобщение до треньорите...")).toHaveValue("Synthetic coach");
+    await expect(form.getByRole("button", { name: clubA.name })).toBeVisible();
+    await expect(form.getByLabel("Главната и треньорските групи")).toBeChecked();
+  }
+  expect(coachCalls).toBe(3);
+  await verifyFitsViewport(form);
+});
+
+test("shows policy denial on the Facebook connection page", async ({ page, request }) => {
+  await setSession(page, await sessionCookie(request, "admin"));
+  await page.goto(`/admin/members/facebook?clubId=${clubA.id}`);
+  await acceptDataNotice(page);
+  await expect(page.getByText("Facebook е изключен в тази среда.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Клубът още няма свързана Facebook страница.")).toHaveCount(0);
+  await expect(page.getByText("Администраторът на MyTeam трябва да завърши настройката на Facebook връзката.")).toHaveCount(0);
+});
+
+test("shows partial imports with the denial and refreshes the member list", async ({ page, request }) => {
+  await setSession(page, await sessionCookie(request, "admin"));
+  const error = "Достъпът до Google е изключен в тази среда.";
+  await page.route("**/api/admin/google/drive?*", route => {
+    const url = new URL(route.request().url());
+    return route.fulfill({ json: {
+      folders: url.searchParams.get("mode") === "photos" && url.searchParams.get("folderId") === "root" ? [{ id: "folder", name: "Synthetic folder" }] : [],
+      sheets: [{ id: "sheet", name: "Synthetic sheet" }], images: [],
+    } });
+  });
+  let photoAttempts = 0;
+  await page.route("**/api/admin/members/import-drive-photos", route => route.fulfill({ status: 503, json: ++photoAttempts === 1 ? { code: "INTEGRATION_DISABLED", error } : {
+    code: "INTEGRATION_DISABLED", error, updated: 1, totalFiles: 2, totalPlayersScanned: 2, unchanged: 0, skippedExisting: 0, skippedAmbiguous: 0,
+    unmatched: 0, failedUploads: 0, details: { updatedPlayers: [], unmatchedFiles: [], ambiguousFiles: [], failedFiles: [] },
+  } }));
+  let sheetAttempts = 0;
+  await page.route("**/api/admin/members/import-sheets**", route => route.request().method() === "GET"
+    ? route.fulfill({ json: { rows: [{ rowIndex: 2, fullName: "Synthetic player", birthDateIso: "2015-01-01", teamGroup: 2015, jerseyNumber: 1 }], headers: [], phoneColumn: null } })
+    : route.fulfill({ status: 503, json: ++sheetAttempts === 1 ? { code: "INTEGRATION_DISABLED", error } : { code: "INTEGRATION_DISABLED", error, created: 1, matched: 0, skipped: 0, failed: 0, errors: [] } }));
+  await page.goto(`/admin/members?clubId=${clubA.id}`);
+  await acceptDataNotice(page);
+  await page.getByRole("button", { name: "Снимки", exact: true }).click();
+  let modal = page.locator(".amp-modal--import-sheets");
+  await modal.getByRole("button", { name: "Synthetic folder" }).click();
+  await modal.getByRole("button", { name: "Избери тази папка" }).click();
+  await modal.getByRole("button", { name: "Импортирай снимките" }).click();
+  await expect(modal.getByText(error, { exact: true })).toBeVisible();
+  await expect(modal.locator(".amp-import-results")).toHaveCount(0);
+  const refreshedPhotos = page.waitForRequest(req => new URL(req.url()).pathname === "/api/admin/members");
+  await modal.getByRole("button", { name: "Импортирай снимките" }).click();
+  await refreshedPhotos;
+  await expect(modal.getByText(error, { exact: true })).toBeVisible();
+  await expect(modal.locator(".amp-import-stat--created")).toHaveText("1Обновени");
+  await verifyFitsViewport(modal);
+  await modal.locator(".amp-modal-actions").getByRole("button", { name: "Затвори" }).click();
+  await page.getByRole("button", { name: "Импорт", exact: true }).click();
+  modal = page.locator(".amp-modal--import-sheets");
+  await modal.getByRole("button", { name: "Synthetic sheet" }).click();
+  await modal.getByRole("button", { name: "Импортирай 1 състезателя" }).click();
+  await expect(modal.getByText(error, { exact: true })).toBeVisible();
+  await expect(modal.locator(".amp-import-results")).toHaveCount(0);
+  const refreshedSheets = page.waitForRequest(req => new URL(req.url()).pathname === "/api/admin/members");
+  await modal.getByRole("button", { name: "Импортирай 1 състезателя" }).click();
+  await refreshedSheets;
+  await expect(modal.getByText(error, { exact: true })).toBeVisible();
+  await expect(modal.locator(".amp-import-stat--created")).toHaveText("1Добавени");
+  await verifyFitsViewport(modal);
+});
+
+test("reports the payment result in both product subscription forms", async ({ page, request }) => {
+  await withDatabase(async db => {
+    await db.club.update({ where: { id: clubA.id }, data: { billingStatus: "active" } });
+    await db.clubSubscription.deleteMany({ where: { clubId: clubA.id } });
+    await db.clubSubscription.create({ data: { clubId: clubA.id, mode: "paid", firstBillingMonth: "2026-01",
+      fees: { create: { effectiveMonth: "2026-01", amount: "10.00" } } } });
+  });
+  await setSession(page, await sessionCookie(request, "admin"));
+  const prices = { prices: [{ id: "synthetic", effectiveMonth: "2000-01", monthly: "10.00", yearly: "100.00", lifetime: "500.00" }], revision: null };
+  await page.route("**/api/admin/subscriptions/calculator-prices", route => route.fulfill({ json: prices }));
+  await page.route("**/api/admin/subscriptions/training-plan-prices", route => route.fulfill({ json: prices }));
+  for (const product of ["calculator", "training-plans"]) {
+    let calls = 0;
+    await page.route(`**/api/admin/subscriptions/${clubA.id}/${product}`, route => {
+      if (route.request().method() !== "POST") return route.continue();
+      calls++;
+      expect(route.request().postDataJSON().action).toBe("payment");
+      if (calls === 1) return route.fulfill({ json: { ok: true } });
+      if (calls === 2) return route.fulfill({ status: 500, json: { error: "Synthetic transaction failure" } });
+      return route.fulfill({ json: { ok: true, warning: "Synthetic committed notice", notification: {
+        deliveryDisabled: true, total: null, suppressed: null, knownTotal: 0, knownSuppressed: 0,
+        sent: 0, failed: 0, historySaved: 1, historyFailed: 0, historySkipped: 0, deviceCountErrors: 1,
+      } } });
+    });
+  }
+  await page.goto("/admin/subscriptions");
+  await acceptDataNotice(page);
+  const card = page.locator("article").filter({ has: page.getByRole("heading", { name: clubA.name, exact: true }) });
+  await card.getByRole("button", { name: "Маркирай като платено", exact: true }).click();
+  for (const [product, label] of [["calculator", "Абонамент за финансов калкулатор"], ["training-plans", "Абонамент за планове за тренировки"]]) {
+    const selector = card.getByRole("combobox", { name: "Абонамент", exact: true });
+    await selector.selectOption(product);
+    const form = card.getByRole("region", { name: label }).filter({ visible: true });
+    const check = form.locator('input[type="checkbox"]').first();
+    await check.check();
+    await form.getByRole("button", { name: "Потвърди плащане", exact: false }).click();
+    await expect(form.getByText("Заявката е обработена.", { exact: true })).toBeVisible();
+    await check.check();
+    await form.getByRole("button", { name: "Потвърди плащане", exact: false }).click();
+    await expect(form.getByText("Synthetic transaction failure", { exact: true }).first()).toBeVisible();
+    await expect(check).toBeChecked();
+    await form.getByRole("button", { name: "Потвърди плащане", exact: false }).click();
+    await expect(form.getByText("Грешки при броене: 1.", { exact: false })).toBeVisible();
+    await expect(form.getByText("Synthetic committed notice", { exact: false })).toBeVisible();
+    await verifyFitsViewport(form);
+  }
+});
+
+test("keeps all bug report attachments on image refusal", async ({ page }) => {
+  await page.goto(`/member/${clubA.players.ivan.card}`);
+  await acceptDataNotice(page);
+  await page.getByRole("button", { name: "Докладвай проблем" }).click();
+  const dialog = page.getByRole("dialog", { name: "Докладвай проблем" });
+  await dialog.getByLabel("Описание").fill("Synthetic bug report description for the isolation test.");
+  const buffer = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR9sAAAAASUVORK5CYII=", "base64");
+  await dialog.locator('input[type="file"]').setInputFiles(["one", "two", "three"].map(name => ({ name: name + ".png", mimeType: "image/png", buffer })));
+  await dialog.getByRole("button", { name: "Изпрати", exact: true }).click();
+  await expect(dialog.getByText("Качването на снимки е изключено в тази среда.", { exact: false })).toBeVisible();
+  await expect(dialog.getByLabel("Описание")).toHaveValue("Synthetic bug report description for the isolation test.");
+  for (const index of [1, 2, 3]) await expect(dialog.getByRole("button", { name: `Премахни снимка ${index}` })).toBeVisible();
+  await verifyFitsViewport(dialog);
+});
+
+test("uses recorded targets in the sender history for both roles", async ({ page, request }) => {
+  await page.route("**/api/admin/sent-messages/filters**", route => route.fulfill({ json: { clubs: [], coachGroups: [], players: [] } }));
+  await page.route("**/api/admin/sent-messages", route => route.fulfill({ json: {
+    messages: [{
+      id: "synthetic", audience: "players", body: "Synthetic recorded message", imageUrl: null,
+      sentAt: "2026-12-20T12:00:00Z", recipientCount: 1,
+      clubs: [{ id: clubA.id, name: clubA.name }], coachGroups: [],
+      recipients: [{ id: clubA.players.ivan.id, name: clubA.players.ivan.name }],
+    }], nextCursor: null,
+  } }));
+  for (const role of ["coach", "admin"] as const) {
+    await setSession(page, await sessionCookie(request, role));
+    await page.goto(`/admin/members?clubId=${clubA.id}`);
+    await acceptDataNotice(page);
+    await page.getByRole("button", { name: "Съобщение", exact: true }).click();
+    await page.getByRole("button", { name: "История на съобщенията" }).click();
+    const modal = page.getByRole("dialog", { name: "История на съобщенията" });
+    await expect(modal.getByRole("list", { name: "Записи за съобщения" })).toBeVisible();
+    await expect(modal.getByText("Записани целеви получатели (1):", { exact: false })).toBeVisible();
+    await expect(modal.getByText("Записът не потвърждава доставката.", { exact: false })).toBeVisible();
+    await verifyFitsViewport(modal);
+  }
 });

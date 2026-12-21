@@ -244,3 +244,15 @@ it("blocks both sheet operations after local input checks", async () => {
   expect(mocks.playerCreate).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
 });
+
+it("returns the completed row count when policy changes after the first row", async () => {
+  mocks.playerCreate.mockImplementationOnce(async () => {
+    vi.stubEnv("APP_ENV", "ci");
+    return { id: "synthetic" };
+  });
+  const response = await POST(request({}));
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ code: "INTEGRATION_DISABLED", created: 1, matched: 0, skipped: 0, failed: 0 });
+  expect(mocks.playerCreate).toHaveBeenCalledOnce();
+  expect(fetch).toHaveBeenCalledOnce();
+});

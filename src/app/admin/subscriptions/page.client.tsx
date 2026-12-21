@@ -144,8 +144,8 @@ export default function SubscriptionsPageClient({ deliveryDisabled }: { delivery
             </>}
             {club.billingStatus === "active" && <Link href={`/admin/members?clubId=${club.id}`}>Отвори клуба ↗</Link>}
           </div>
-          {club.billingStatus === "active" && club.subscription && <details className={styles.calculatorSettings}><summary><Calculator size={18} aria-hidden="true" />Финансов калкулатор<span>Настройки и плащания</span></summary><CalculatorSubscription club={club} revision={calculatorRevision} sharedPrices={sharedCalculatorPrices} onSaved={() => { void load().catch(e => setError(e.message)); }} /></details>}
-          <details className={styles.calculatorSettings}><summary>Планове за тренировки<span>Настройки и плащания</span></summary><TrainingPlanSubscription club={club} revision={trainingPlanRevision} sharedPrices={sharedTrainingPlanPrices} onSaved={() => { void load().catch(e => setError(e.message)); }} /></details>
+          {club.billingStatus === "active" && club.subscription && <details className={styles.calculatorSettings}><summary><Calculator size={18} aria-hidden="true" />Финансов калкулатор<span>Настройки и плащания</span></summary><CalculatorSubscription deliveryDisabled={deliveryDisabled} club={club} revision={calculatorRevision} sharedPrices={sharedCalculatorPrices} onSaved={() => { void load().catch(e => setError(e.message)); }} /></details>}
+          <details className={styles.calculatorSettings}><summary>Планове за тренировки<span>Настройки и плащания</span></summary><TrainingPlanSubscription deliveryDisabled={deliveryDisabled} club={club} revision={trainingPlanRevision} sharedPrices={sharedTrainingPlanPrices} onSaved={() => { void load().catch(e => setError(e.message)); }} /></details>
           {editor?.clubId === club.id && (club.subscription || editor.action === "configure") && <section className={styles.editor}>
             <div className={styles.editorHeader}><h3>{({ configure: "Вид и настройки на абонамента", trial: "Редакция на пробен период", start_paid: "Платен абонамент", fee: "Промяна на месечната такса", payment: "Запис на плащане", history: "История и такси" })[editor.action]}</h3><button type="button" disabled={busy} onClick={() => setEditor(null)}>Затвори</button></div>
             <SubscriptionEditor deliveryDisabled={deliveryDisabled} key={`${club.id}-${club.subscription?.version ?? 0}-${editor.action}`} club={club} action={editor.action} busy={busy} save={(body) => save(club, body)} onCalculatorSaved={() => { void load().catch(e => setError(e.message)); }} />
@@ -170,7 +170,7 @@ function SubscriptionEditor({ club, action, busy, save, onCalculatorSaved, deliv
   const [formError, setFormError] = useState("");
   const id = useId();
   if (action === "history") return <PaymentHistory club={club} busy={busy} save={save} />;
-  if (action === "payment") return <SubscriptionPaymentSelector club={club} busy={busy} save={save} onCalculatorSaved={onCalculatorSaved} />;
+  if (action === "payment") return <SubscriptionPaymentSelector deliveryDisabled={deliveryDisabled} club={club} busy={busy} save={save} onCalculatorSaved={onCalculatorSaved} />;
 
   async function submit(event: FormEvent) {
     event.preventDefault(); setFormError("");
@@ -197,10 +197,10 @@ function SubscriptionEditor({ club, action, busy, save, onCalculatorSaved, deliv
   </form>;
 }
 
-function SubscriptionPaymentSelector({club,busy,save,onCalculatorSaved}:{club:ClubSubscriptionView;busy:boolean;save:Save;onCalculatorSaved:()=>void}) {
+function SubscriptionPaymentSelector({club,busy,save,onCalculatorSaved,deliveryDisabled}:{deliveryDisabled:boolean;club:ClubSubscriptionView;busy:boolean;save:Save;onCalculatorSaved:()=>void}) {
   const [target,setTarget]=useState('platform');
   return <><label>Абонамент<select disabled={busy} value={target} onChange={e=>setTarget(e.target.value)}><option value="platform">MyTeam</option><option value="calculator">Финансов калкулатор</option><option value="training-plans">Планове за тренировки</option></select></label>
-    {target==='training-plans'?<TrainingPlanSubscription club={club} paymentOnly onSaved={onCalculatorSaved}/>:target==='calculator'?<CalculatorSubscription club={club} paymentOnly onSaved={onCalculatorSaved}/>:<PaymentForm club={club} busy={busy} save={save}/>}</>;
+    {target==='training-plans'?<TrainingPlanSubscription deliveryDisabled={deliveryDisabled} club={club} paymentOnly onSaved={onCalculatorSaved}/>:target==='calculator'?<CalculatorSubscription deliveryDisabled={deliveryDisabled} club={club} paymentOnly onSaved={onCalculatorSaved}/>:<PaymentForm club={club} busy={busy} save={save}/>}</>;
 }
 
 function PaymentForm({ club, busy, save }: { club: ClubSubscriptionView; busy: boolean; save: Save }) {

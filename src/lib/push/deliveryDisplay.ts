@@ -41,6 +41,19 @@ export function describeBlockedDelivery(result: DeliveryDisplayResult) {
   return `${saves} Външното изпращане е изключено в тази среда. Запазени: ${saved}. Пропуснати: ${skipped}. Грешки при запазване: ${failed}. ${devices} Изпратени: ${result.sent ?? 0}. Грешки при изпращане: ${result.failed ?? 0}. Грешки при броене: ${result.deviceCountErrors ?? 0}.${sender}`;
 }
 
+export const unknownDeliveryMessage = "Резултатът за известията е неизвестен.";
+
+export function hasDeliverySummary(result: unknown): result is DeliveryDisplayResult {
+  if (!result || typeof result !== "object") return false;
+  const summary = result as DeliveryDisplayResult;
+  if (typeof summary.sent !== "number" || typeof summary.failed !== "number") return false;
+  if (summary.deliveryDisabled !== true) return typeof summary.total === "number" && summary.suppressed === undefined;
+  return (typeof summary.total === "number" || summary.total === null) &&
+    (typeof summary.suppressed === "number" || summary.suppressed === null) &&
+    typeof summary.historySaved === "number" && typeof summary.historySkipped === "number" &&
+    typeof summary.historyFailed === "number" && typeof summary.deviceCountErrors === "number";
+}
+
 export type ScheduleSaveResult = { error?: string; warning?: string; deliveryDisabled?: boolean; notifications?: DeliveryDisplayResult | null };
 
 export function parseScheduleSaveResult(value: unknown): ScheduleSaveResult | null {
@@ -50,9 +63,13 @@ export function parseScheduleSaveResult(value: unknown): ScheduleSaveResult | nu
   return result;
 }
 
+export function scheduleDeliveryBlocked(result: ScheduleSaveResult | null, deliveryDisabled: boolean) {
+  return deliveryDisabled !== false || result?.deliveryDisabled === true || result?.notifications?.deliveryDisabled === true;
+}
+
 export function scheduleSaveMessage(result: ScheduleSaveResult | null, deliveryDisabled: boolean, original: string) {
   let message = original;
-  if (deliveryDisabled !== false || result?.deliveryDisabled || result?.notifications?.deliveryDisabled) {
+  if (scheduleDeliveryBlocked(result, deliveryDisabled)) {
     if (!result) return "Графикът е запазен. Резултатът за известията е неизвестен.";
     message = result.notifications ? `Графикът е запазен. ${describeBlockedDelivery(result.notifications)}` : "Графикът е запазен.";
   }
@@ -61,7 +78,7 @@ export function scheduleSaveMessage(result: ScheduleSaveResult | null, deliveryD
 
 export function subscriptionSaveMessage(result: { warning?: string; notification?: DeliveryDisplayResult }, deliveryDisabled: boolean) {
   if (deliveryDisabled !== false || result.notification?.deliveryDisabled) {
-    if (!result.notification) return "Заявката е обработена.";
+    if (!result.notification) return result.warning ? `Заявката е обработена. ${result.warning}` : "Заявката е обработена.";
     const prefix = result.notification.historySaved ? "Промяната е запазена. " : "";
     return `${prefix}${describeBlockedDelivery(result.notification)}${result.warning ? " " + result.warning : ""}`;
   }

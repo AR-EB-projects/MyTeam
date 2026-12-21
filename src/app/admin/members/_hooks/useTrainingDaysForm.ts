@@ -116,6 +116,7 @@ export function useTrainingDaysForm({
   const [trainingDaysSuccessOpen, setTrainingDaysSuccessOpen] = useState(false);
 
   const [trainingDaysSuccessMessage, setTrainingDaysSuccessMessage] = useState("");
+  const [trainingDaysSuccessBlocked, setTrainingDaysSuccessBlocked] = useState(false);
 
   const [trainingDayScheduleNotes, setTrainingDayScheduleNotes] = useState<Record<string, string>>({});
   const [schedule2InitialNote, setSchedule2InitialNote] = useState("");
@@ -841,6 +842,8 @@ export function useTrainingDaysForm({
     setTrainingDaysSuccessOpen,
     trainingDaysSuccessMessage,
     setTrainingDaysSuccessMessage,
+    trainingDaysSuccessBlocked,
+    setTrainingDaysSuccessBlocked,
     trainingDayScheduleNotes,
     setTrainingDayScheduleNotes,
     setSchedule2InitialNote,

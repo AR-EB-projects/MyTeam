@@ -1,4 +1,4 @@
-import { parseScheduleSaveResult, scheduleSaveMessage } from "@/lib/push/deliveryDisplay";
+import { parseScheduleSaveResult, scheduleDeliveryBlocked, scheduleSaveMessage } from "@/lib/push/deliveryDisplay";
 import type { TrainingScheduleGroup } from "../_types/members-page-types";
 import type * as React from "react";
 import { buildCoachWizardSchedule, type CoachWizardSelection } from "@/lib/coachTrainingWizard";
@@ -93,6 +93,7 @@ type Options = {
     | "trainingDayScheduleNotes"
     | "isSchedule2NoteOnlyEdit"
     | "setTrainingDaysSuccessMessage"
+    | "setTrainingDaysSuccessBlocked"
     | "setTrainingDaysSuccessOpen"
     | "coachWizardGroupId"
     | "coachWizardVersion"
@@ -249,6 +250,7 @@ export function createTrainingScheduleActions({
     trainingDayScheduleNotes,
     isSchedule2NoteOnlyEdit,
     setTrainingDaysSuccessMessage,
+    setTrainingDaysSuccessBlocked,
     setTrainingDaysSuccessOpen,
     coachWizardGroupId,
     coachWizardVersion,
@@ -794,6 +796,7 @@ export function createTrainingScheduleActions({
       _mergedDates.length > 1
         ? `Промените по графика са изпратени успешно за ${_mergedDates.length} дни.`
         : "Промените по графика са изпратени успешно.";
+    setTrainingDaysSuccessBlocked(scheduleDeliveryBlocked(schedulerPayload, deliveryDisabled));
     setTrainingDaysSuccessMessage(
       scheduleSaveMessage(schedulerPayload, deliveryDisabled, schedulerBaseMsg),
     );
@@ -876,6 +879,7 @@ export function createTrainingScheduleActions({
         const payload = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(payload.error || "Неуспешно запазване на тренировката.");
         setTrainingDaysEditorOpen(false);
+        setTrainingDaysSuccessBlocked(deliveryDisabled !== false);
         setTrainingDaysSuccessMessage("Тренировките са запазени успешно.");
         setTrainingDaysSuccessOpen(true);
         await fetchTrainingWeekSessions();
@@ -923,6 +927,7 @@ export function createTrainingScheduleActions({
             });
         await persistCoachWizardSchedule(next.trainings, next.recurrences, limits);
         setTrainingDaysEditorOpen(false);
+        setTrainingDaysSuccessBlocked(deliveryDisabled !== false);
         setTrainingDaysSuccessMessage("Тренировките са запазени успешно.");
         setTrainingDaysSuccessOpen(true);
         await fetchTrainingWeekSessions();
@@ -1081,6 +1086,7 @@ export function createTrainingScheduleActions({
           nextTrainingDates.length > 1
             ? `Промените по графика са изпратени успешно за ${nextTrainingDates.length} дни.`
             : "Промените по графика са изпратени успешно.";
+        setTrainingDaysSuccessBlocked(scheduleDeliveryBlocked(groupPayload, deliveryDisabled));
         setTrainingDaysSuccessMessage(
           scheduleSaveMessage(groupPayload, deliveryDisabled, baseMsg),
         );

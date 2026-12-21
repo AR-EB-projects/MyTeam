@@ -56,7 +56,7 @@ export function recipientSummary(message: Pick<SentMessageItem, "recipients" | "
   return `${shown.join(", ")}${rest > 0 ? ` +${rest}` : ""}`;
 }
 
-export function SentMessageCard({ message, view }: { message: SentMessageItem; view: SentMessageHistoryView }) {
+export function SentMessageCard({ message, view, deliveryDisabled }: { message: SentMessageItem; view: SentMessageHistoryView; deliveryDisabled: boolean }) {
   const toCoaches = message.audience === "coaches";
   const scope = view === "admin" || message.coachGroups.length === 0
     ? { label: message.clubs.length === 1 ? "Клуб" : "Клубове", value: names(message.clubs, "Изтрит клуб") }
@@ -80,7 +80,7 @@ export function SentMessageCard({ message, view }: { message: SentMessageItem; v
         ) : null
       ) : (
         <p className={styles.meta}>
-          <span className={styles.metaLabel}>Записани целеви получатели ({message.recipientCount}): </span>{recipientSummary(message)}
+          <span className={styles.metaLabel}>{deliveryDisabled !== false ? "Записани целеви получатели" : "Получатели"} ({message.recipientCount}): </span>{recipientSummary(message)}
         </p>
       )}
     </li>
@@ -115,7 +115,7 @@ function FiltersSkeleton() {
   );
 }
 
-export default function SentMessageHistoryModal({ view, onClose }: { view: SentMessageHistoryView; onClose: () => void }) {
+export default function SentMessageHistoryModal({ view, onClose, deliveryDisabled }: { view: SentMessageHistoryView; onClose: () => void; deliveryDisabled: boolean }) {
   const titleId = useId();
   const closeButton = useRef<HTMLButtonElement>(null);
   const scopeParam = view === "admin" ? "clubId" : "coachGroupId";
@@ -254,7 +254,7 @@ export default function SentMessageHistoryModal({ view, onClose }: { view: SentM
           <button ref={closeButton} className="amp-modal-close" type="button" aria-label="Затвори" onClick={onClose}><X size={18} /></button>
         </h2>
         <div className="amp-modal-body">
-          <p className={styles.intro}>Тук виждате само съобщенията, които сте изпратили вие.</p>
+          <p className={styles.intro}>{deliveryDisabled !== false ? "Тук виждате записите за вашите съобщения. Записът не потвърждава доставката." : "Тук виждате само съобщенията, които сте изпратили вие."}</p>
           {optionsError ? (
             <div style={{ marginBottom: 16 }}>
               <p className="amp-confirm-error" role="alert">{optionsError}</p>
@@ -313,12 +313,12 @@ export default function SentMessageHistoryModal({ view, onClose }: { view: SentM
             </div>
           ) : messages.length === 0 ? (
             <p className="amp-empty amp-empty--modal">
-              {filtered ? "Няма съобщения за избраните филтри." : "Все още нямате изпратени съобщения."}
+              {filtered ? "Няма съобщения за избраните филтри." : deliveryDisabled !== false ? "Все още нямате записи за съобщения." : "Все още нямате изпратени съобщения."}
             </p>
           ) : (
             <>
-              <ul className={styles.list} aria-label="Изпратени съобщения">
-                {messages.map((message) => <SentMessageCard key={message.id} message={message} view={view} />)}
+              <ul className={styles.list} aria-label={deliveryDisabled !== false ? "Записи за съобщения" : "Изпратени съобщения"}>
+                {messages.map((message) => <SentMessageCard key={message.id} message={message} view={view} deliveryDisabled={deliveryDisabled} />)}
               </ul>
               {loadingMore && <div style={{ marginTop: 10 }}><HistorySkeleton /></div>}
               {moreError && <p className={`amp-confirm-error ${styles.status}`} role="alert">{moreError}</p>}

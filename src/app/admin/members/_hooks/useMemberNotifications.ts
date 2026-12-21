@@ -133,6 +133,7 @@ export function useMemberNotifications({
       const data = (await res.json()) as DeliveryDisplayResult & { success?: boolean; sent?: number; error?: string };
       if (!res.ok) throw new Error(data.error ?? "Грешка");
       setNotifySuccess(data.deliveryDisabled ? describeBlockedDelivery(data) + ` Грешки при членове: ${data.localFailedMembers ?? 0}.` : `Изпратено до ${data.sent ?? 0} членове.`);
+      if (data.deliveryDisabled && (!data.historySaved || data.historyFailed)) return;
       setNotifySelectedIds(new Set());
       setNotifyMessage("");
       setNotifyImage(null);

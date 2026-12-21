@@ -300,6 +300,7 @@ type ParsedPlayerRow = {
 
 type ImportResult = {
   created: number;
+  matched?: number;
   skipped: number;
   failed: number;
   errors: Array<{ row: number; name: string; reason: string }>;

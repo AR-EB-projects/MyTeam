@@ -251,7 +251,7 @@ export default function AdminPlayersPage({ deliveryDisabled }: { deliveryDisable
 
         {/* <DemoNotificationPanel clubs={clubs} clubsLoading={clubsLoading} /> */}
 
-        <CoachNotificationPanel clubs={clubs} clubsLoading={clubsLoading} />
+        <CoachNotificationPanel deliveryDisabled={deliveryDisabled} clubs={clubs} clubsLoading={clubsLoading} />
 
         <PlayerNotificationForm clubs={clubs} loading={clubsLoading} />
 

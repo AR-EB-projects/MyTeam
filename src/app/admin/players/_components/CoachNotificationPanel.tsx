@@ -1,6 +1,6 @@
 "use client";
 
-import { describeBlockedDelivery, type DeliveryDisplayResult } from "@/lib/push/deliveryDisplay";
+import { describeBlockedDelivery, hasDeliverySummary, unknownDeliveryMessage, type DeliveryDisplayResult } from "@/lib/push/deliveryDisplay";
 
 import { useBrowserDialogs } from "@/components/admin/BrowserDialogProvider";
 import { useEffect, useRef, useState } from "react";
@@ -10,9 +10,11 @@ import { NotificationImageAttachment } from "@/components/NotificationImageAttac
 export function CoachNotificationPanel({
   clubs,
   clubsLoading,
+  deliveryDisabled,
 }: {
   clubs: ClubRow[];
   clubsLoading: boolean;
+  deliveryDisabled: boolean;
 }) {
   const dialogs = useBrowserDialogs();
   const [coachMessage, setCoachMessage] = useState("");
@@ -57,19 +59,20 @@ export function CoachNotificationPanel({
         method: "POST",
         body: form,
       });
-      const data = (await response.json().catch(() => ({}))) as DeliveryDisplayResult & {
-        sent?: number;
-        total?: number;
-        error?: string;
-      };
+      const data = (await response.json().catch(() => null)) as (DeliveryDisplayResult & { error?: string }) | null;
       if (!response.ok) {
         throw new Error(
-          typeof data.error === "string" ? data.error : "Неуспешно изпращане.",
+          typeof data?.error === "string" ? data.error : "Неуспешно изпращане.",
         );
+      }
+      if (!hasDeliverySummary(data) || (deliveryDisabled !== false && !data.deliveryDisabled)) {
+        await dialogs.alert(unknownDeliveryMessage);
+        return;
       }
       await dialogs.alert(
         data.deliveryDisabled ? describeBlockedDelivery(data) : `Съобщението е изпратено: ${data.sent ?? 0}/${data.total ?? 0}`,
       );
+      if (data.deliveryDisabled && (!data.historySaved || data.historyFailed)) return;
       setCoachMessage("");
       setCoachImage(null);
     } catch (error) {

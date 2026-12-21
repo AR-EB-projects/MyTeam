@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import { describeBlockedDelivery } from "@/lib/push/deliveryDisplay";
+import { describeBlockedDelivery, hasDeliverySummary, unknownDeliveryMessage } from "@/lib/push/deliveryDisplay";
 
 import { TimeInput } from "@/components/TimeInput";
 
@@ -131,16 +131,20 @@ export default function AdminNotificationsPage() {
         body: JSON.stringify(requestBody),
       });
 
-      const payload = await response.json().catch(() => ({}));
-      setRawResponse(JSON.stringify(payload, null, 2));
+      const payload = await response.json().catch(() => null);
+      setRawResponse(payload ? JSON.stringify(payload, null, 2) : "");
 
       if (!response.ok) {
         throw new Error(
-          typeof payload.error === "string" ? payload.error : "Неуспешно изпращане на известие."
+          typeof payload?.error === "string" ? payload.error : "Неуспешно изпращане на известие."
         );
       }
 
-      setSuccessMessage(payload.summary?.deliveryDisabled ? describeBlockedDelivery(payload.summary) : "Известието е изпратено.");
+      if (!hasDeliverySummary(payload?.summary)) {
+        setErrorMessage(unknownDeliveryMessage);
+        return;
+      }
+      setSuccessMessage(payload.summary.deliveryDisabled ? describeBlockedDelivery(payload.summary) : "Известието е изпратено.");
     } catch (error) {
       console.error("Manual notification send error:", error);
       setErrorMessage(

@@ -1,3 +1,4 @@
+import { scheduleDeliveryBlocked, type ScheduleSaveResult } from "@/lib/push/deliveryDisplay";
 import type { CustomTrainingGroup } from "../_types/members-page-types";
 import type * as React from "react";
 import { buildMatchDetailsUpdate } from "@/lib/matchDetailsUpdate";
@@ -9,6 +10,7 @@ import { type TrainingAttendanceState } from "../_hooks/useTrainingAttendanceSta
 import { type MatchEditorState } from "../_hooks/useMatchEditorState";
 
 type Options = {
+  deliveryDisabled: boolean;
   schedule2EventTarget: { groupId: string; date?: string } | null;
   schedule2EventGroup: { id: string } | undefined;
   matchEditorState: Pick<
@@ -35,7 +37,7 @@ type Options = {
   >;
   trainingGroups: Pick<TrainingGroups, "isCustomTrainingGroupMode" | "customTrainingGroups">;
   trainingAttendanceState: Pick<TrainingAttendanceState, "weekColorFilter" | "setTrainingDayDetailsOpen">;
-  trainingDaysForm: Pick<TrainingDaysForm, "setTrainingDaysSuccessMessage" | "setTrainingDaysSuccessOpen">;
+  trainingDaysForm: Pick<TrainingDaysForm, "setTrainingDaysSuccessMessage" | "setTrainingDaysSuccessOpen" | "setTrainingDaysSuccessBlocked">;
   clubId: string;
   setClubMatches: React.Dispatch<React.SetStateAction<ClubMatch[]>>;
   selectedCustomGroup: CustomTrainingGroup | null;
@@ -47,6 +49,7 @@ type Options = {
 };
 
 export function createClubMatchActions({
+  deliveryDisabled,
   matchEditorState,
   trainingGroups,
   trainingAttendanceState,
@@ -83,7 +86,7 @@ export function createClubMatchActions({
   } = matchEditorState;
   const { isCustomTrainingGroupMode, customTrainingGroups } = trainingGroups;
   const { weekColorFilter, setTrainingDayDetailsOpen } = trainingAttendanceState;
-  const { setTrainingDaysSuccessMessage, setTrainingDaysSuccessOpen } = trainingDaysForm;
+  const { setTrainingDaysSuccessMessage, setTrainingDaysSuccessOpen, setTrainingDaysSuccessBlocked } = trainingDaysForm;
   const fetchClubMatches = async () => {
     if (!clubId) return;
     try {
@@ -121,6 +124,7 @@ export function createClubMatchActions({
     setMatchEditorSaving(true);
     setMatchEditorError("");
     const warnings: string[] = [];
+    let blocked = deliveryDisabled !== false;
     try {
       for (const date of matchSelectedDates) {
         const details = matchDetailsPerDay[date] ?? {
@@ -152,11 +156,12 @@ export function createClubMatchActions({
             ...audience,
           }),
         });
-        const data = (await res.json()) as { error?: string; warning?: string };
+        const data = (await res.json()) as ScheduleSaveResult;
         if (!res.ok) {
           setMatchEditorError(data.error ?? "Грешка при запазване.");
           return;
         }
+        blocked = scheduleDeliveryBlocked(data, blocked);
         if (data.warning) warnings.push(data.warning);
       }
       setScheduleEventModalOpen(false);
@@ -166,6 +171,7 @@ export function createClubMatchActions({
       setMatchExistingIdByDate({});
       await Promise.all([fetchClubMatches(), fetchTrainingWeekSessions()]);
       if (warnings.length > 0) {
+        setTrainingDaysSuccessBlocked(blocked);
         setTrainingDaysSuccessMessage(`Мачът е запазен. Внимание: ${warnings[0]}`);
         setTrainingDaysSuccessOpen(true);
       }

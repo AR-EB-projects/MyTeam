@@ -1,3 +1,6 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { TrainingScheduleSuccessDialog } from "../_components/TrainingScheduleSuccessDialog";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTrainingScheduleActions } from "./createTrainingScheduleActions";
 
@@ -7,6 +10,7 @@ const unknownMessage = "Графикът е запазен. Резултатът
 
 function setup(mode: "teamGroup" | "trainingGroup" | "customGroup", deliveryDisabled: boolean) {
   const message = vi.fn();
+  const blocked = vi.fn();
   const error = vi.fn();
   const noOp = vi.fn();
   const options = {
@@ -39,22 +43,23 @@ function setup(mode: "teamGroup" | "trainingGroup" | "customGroup", deliveryDisa
       setTrainingDaysEditorCreateOpen: noOp, setTrainingDaysEditorGroupName: noOp,
       setTrainingDaysEditorGroups: noOp, setTrainingDaysEditorOpen: noOp,
       setTrainingDaysEditorSaving: noOp, setTrainingDaysEditorError: error,
-      setTrainingDaysSuccessMessage: message, setTrainingDaysSuccessOpen: noOp,
+      setTrainingDaysSuccessMessage: message, setTrainingDaysSuccessBlocked: blocked, setTrainingDaysSuccessOpen: noOp,
     },
   };
   const actions = createTrainingScheduleActions(options as unknown as Parameters<typeof createTrainingScheduleActions>[0]);
-  return { message, error, save: mode === "teamGroup" ? () => actions.executeTeamGroupTrainingDaysSave([]) : actions.saveTrainingDaysFromTrainingModal };
+  return { message, blocked, error, save: mode === "teamGroup" ? () => actions.executeTeamGroupTrainingDaysSave([]) : actions.saveTrainingDaysFromTrainingModal };
 }
 
 afterEach(() => vi.unstubAllGlobals());
 
 it.each(["teamGroup", "trainingGroup", "customGroup"] as const)("preserves the parse outcome and local save in %s", async mode => {
   for (const disabled of [true, false]) {
-    const { message, error, save } = setup(mode, disabled);
+    const { message, blocked, error, save } = setup(mode, disabled);
     const fetch = vi.fn(async (_url: string) => new Response("unreadable", { status: 200 }));
     vi.stubGlobal("fetch", fetch);
     await save();
     expect(message).toHaveBeenCalledWith(disabled ? unknownMessage : originalMessage);
+    expect(renderDialog(message, blocked)).toContain(disabled ? ">Запазено</span>" : ">Изпратено</span>");
     expect(error).not.toHaveBeenCalledWith(expect.stringMatching(/.+/));
     expect(fetch).toHaveBeenCalledOnce();
     expect(fetch.mock.calls[0][0]).toContain(mode === "teamGroup" ? "/scheduler" : mode === "trainingGroup" ? "/training-groups/group" : "/custom-training-groups/custom");
@@ -63,12 +68,13 @@ it.each(["teamGroup", "trainingGroup", "customGroup"] as const)("preserves the p
 
 it.each(["teamGroup", "trainingGroup", "customGroup"] as const)("reports no notice, partial saves and confirmed saves in %s", async mode => {
   for (const notifications of [null, { historySaved: 1, total: 2, suppressed: 2, historyFailed: 1, deliveryDisabled: true }, { historySaved: 0, suppressed: 0, total: 0, deliveryDisabled: true }]) {
-    const { message, save } = setup(mode, true);
+    const { message, blocked, save } = setup(mode, true);
     const fetch = vi.fn(async () => Response.json({ deliveryDisabled: true, notifications, warning: "Synthetic warning" }));
     vi.stubGlobal("fetch", fetch);
     await save();
     expect(fetch).toHaveBeenCalledOnce();
     const text = message.mock.calls[0][0];
+    expect(renderDialog(message, blocked)).toContain(">Запазено</span>");
     expect(text).toContain("Графикът е запазен.");
     expect(text).toContain("Synthetic warning");
     if (notifications) {
@@ -78,4 +84,25 @@ it.each(["teamGroup", "trainingGroup", "customGroup"] as const)("reports no noti
       expect(text).not.toContain("Запазени:");
     }
   }
+});
+
+
+function renderDialog(message: ReturnType<typeof vi.fn>, blocked: ReturnType<typeof vi.fn>) {
+  return renderToStaticMarkup(createElement(TrainingScheduleSuccessDialog, {
+    trainingDaysForm: {
+      trainingDaysSuccessOpen: true,
+      setTrainingDaysSuccessOpen: vi.fn(),
+      trainingDaysSuccessMessage: message.mock.calls[0][0],
+      trainingDaysSuccessBlocked: blocked.mock.calls[0][0],
+    },
+  }));
+}
+
+it.each(["teamGroup", "trainingGroup", "customGroup"] as const)("uses the response decision after late denial in %s", async mode => {
+  const { message, blocked, save } = setup(mode, false);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ deliveryDisabled: true, notifications: null })));
+  await save();
+  const html = renderDialog(message, blocked);
+  expect(html).toContain(">Запазено</span>");
+  expect(html).toContain("Графикът е запазен.");
 });

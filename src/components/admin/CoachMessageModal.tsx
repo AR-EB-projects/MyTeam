@@ -26,7 +26,7 @@ export default function CoachMessageModal({ clubId, groups, onClose }: {
       if (!response.ok) throw new Error(data.error ?? "Грешка при изпращане");
       if (data.deliveryDisabled) {
         setSuccess(describeBlockedDelivery(data) + ` Запазени треньорски страници: ${data.historySaved ?? 0}. Грешки при групи: ${data.localFailedGroups ?? 0}.`);
-        setSelected(new Set()); setMessage("");
+        if (data.historySaved && !data.historyFailed) { setSelected(new Set()); setMessage(""); }
         return;
       }
       setSuccess(`Съобщението е записано в ${data.delivered ?? 0} треньорски страници.`);
