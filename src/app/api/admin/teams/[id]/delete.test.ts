@@ -1,15 +1,16 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { DELETE } from "./route";
 const mocks = vi.hoisted(() => ({ session: vi.fn(), password: vi.fn(), user: vi.fn(), transaction: vi.fn(), destroy: vi.fn(), team: vi.fn(), remove: vi.fn(), cards: vi.fn() }));
 vi.mock("@/lib/adminAuth", () => ({ verifyAdminToken: mocks.session, verifyPassword: mocks.password }));
 vi.mock("@/lib/db", () => ({ prisma: { user: { findMany: mocks.user }, $transaction: mocks.transaction } }));
-vi.mock("@/lib/cloudinary", () => ({ cloudinary: { uploader: { destroy: mocks.destroy } } }));
+vi.mock("cloudinary", () => ({ v2: { config: vi.fn(), uploader: { destroy: mocks.destroy } } }));
 const context = { params: Promise.resolve({ id: "club" }) };
 function request(body: unknown = { password: "correct" }, origin = "http://localhost") {
   return new NextRequest("http://localhost/api/admin/teams/club", { method: "DELETE", headers: { cookie: "admin_session=test", origin, "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 beforeEach(() => {
+    vi.stubEnv("APP_ENV", "production");
   vi.resetAllMocks();
   mocks.session.mockResolvedValue({ sub: "user", roles: ["admin"] });
   mocks.user.mockResolvedValue([{ password: "hash", roles: ["admin"] }]);
@@ -79,4 +80,14 @@ it("does not clean up media when the database deletion fails", async () => {
     expect((await DELETE(request(), context)).status).toBe(500);
     expect(mocks.destroy).not.toHaveBeenCalled();
   } finally { log.mockRestore(); }
+});
+
+afterEach(() => vi.unstubAllEnvs());
+
+it("deletes the local team and counts suppressed media cleanup", async () => {
+  vi.stubEnv("APP_ENV", "ci");
+  const response = await DELETE(request(), context);
+  expect(await response.json()).toEqual({ success: true, id: "club", mediaCleanupSuppressed: 1 });
+  expect(mocks.remove).toHaveBeenCalledOnce();
+  expect(mocks.destroy).not.toHaveBeenCalled();
 });

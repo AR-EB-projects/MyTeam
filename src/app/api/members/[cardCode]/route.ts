@@ -1,3 +1,4 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
 import { optionalPlayerUpdates, playerAgeForBirthDate, PlayerFieldError } from "@/lib/playerFields";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
@@ -6,7 +7,7 @@ import {
   buildCloudinaryUrlFromUploadPath,
 } from "@/lib/cloudinaryImagePath";
 import { verifyAdminToken } from "@/lib/adminAuth";
-import { cloudinary } from "@/lib/cloudinary";
+import { destroyCloudinaryImage } from "@/lib/cloudinary";
 import { publishMemberUpdated } from "@/lib/memberEvents";
 import { isIrisPayEnabledForClub } from "@/lib/irispay";
 import { getRollingThirtyDayPaymentWindow, isCurrentMonthWaived, resolveRollingThirtyDayStatus } from "@/lib/paymentStatus";
@@ -552,6 +553,7 @@ export async function PUT(
       return urlsToDelete.filter((url) => url.trim() && url !== nextImageUrl);
     });
 
+    let mediaCleanupSuppressed = 0;
     for (const oldImageUrl of oldMemberImageUrlsToDelete) {
       const publicId = getCloudinaryPublicIdFromImagePath(oldImageUrl);
       if (!publicId) {
@@ -559,10 +561,14 @@ export async function PUT(
       }
 
       try {
-        const result = await cloudinary.uploader.destroy(publicId, {
+        const result = await destroyCloudinaryImage(publicId, {
           resource_type: "image",
           invalidate: true,
         });
+        if (result.suppressed) {
+          mediaCleanupSuppressed++;
+          continue;
+        }
         if (result.result !== "ok" && result.result !== "not found") {
           console.warn("Unexpected Cloudinary destroy result:", result);
         }
@@ -573,7 +579,7 @@ export async function PUT(
 
     publishMemberUpdated(normalizedCardCode, "member-updated");
 
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, ...(!deliveryAllowed("cloudinary") || mediaCleanupSuppressed ? { mediaCleanupSuppressed } : {}) });
   } catch (error) {
     if (error instanceof PlayerFieldError) return NextResponse.json({ error: error.message }, { status: 400 });
     console.error("Member update error:", error);

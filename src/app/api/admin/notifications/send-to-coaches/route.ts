@@ -1,3 +1,4 @@
+import { deliveryAllowed, disabledResponse, disabledErrorResponse } from "@/lib/externalDeliveryPolicy.server";
 import { NextRequest, NextResponse } from "next/server";
 import { uploadMessageImage } from "@/lib/uploadMessageImage";
 import { prisma } from "@/lib/db";
@@ -76,9 +77,12 @@ export async function POST(request: NextRequest) {
 
   let attachment: { imageUrl: string; imagePublicId: string } | undefined;
   if (image) {
+      if (!deliveryAllowed("cloudinary")) return disabledResponse("cloudinary");
     try {
       attachment = await uploadMessageImage(image);
-    } catch {
+    } catch (error) {
+      const disabled = disabledErrorResponse(error);
+      if (disabled) return disabled;
       return NextResponse.json({ error: "Неуспешно качване на снимката. Проверете файла и опитайте отново." }, { status: 400 });
     }
   }

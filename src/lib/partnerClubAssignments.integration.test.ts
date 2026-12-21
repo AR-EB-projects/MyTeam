@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/db", () => ({ prisma: mocks }));
 vi.mock("@/lib/adminAuth", () => ({ verifyAdminToken: vi.fn().mockResolvedValue({ roles: ["admin"] }) }));
-vi.mock("@/lib/cloudinary", () => ({ cloudinary: {} }));
+vi.mock("cloudinary", () => ({ v2: { config: vi.fn(), uploader: {} } }));
 vi.mock("@/lib/memberEvents", () => ({ publishMemberUpdated: vi.fn() }));
 vi.mock("@/lib/irispay", () => ({ isIrisPayEnabledForClub: () => false }));
 

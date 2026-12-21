@@ -1,3 +1,4 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { buildCloudinaryUrlFromUploadPath } from "@/lib/cloudinaryImagePath";
@@ -56,7 +57,7 @@ export async function GET(
           : null
       : card?.player.club?.emblemUrl ?? null;
 
-    if (baseLogoUrl) {
+    if (baseLogoUrl && deliveryAllowed("external-image")) {
       const iconUrl = buildCloudinaryPngSquare(baseLogoUrl, size);
       const upstream = await fetch(iconUrl, { next: { revalidate: 86400 } });
       if (upstream.ok) {

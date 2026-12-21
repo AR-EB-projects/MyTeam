@@ -1,3 +1,4 @@
+import { deliveryAllowed, disabledResponse, disabledErrorResponse } from "@/lib/externalDeliveryPolicy.server";
 import { NextResponse } from "next/server";
 import type {
   UploadApiResponse,
@@ -5,7 +6,7 @@ import type {
   UploadApiOptions,
 } from "cloudinary";
 import { randomUUID } from "crypto";
-import { cloudinary } from "@/lib/cloudinary";
+import { uploadCloudinaryStream } from "@/lib/cloudinary";
 import { transliterateBG } from "@/lib/transliterate";
 
 export const runtime = "nodejs";
@@ -54,7 +55,7 @@ function uploadToCloudinary(
   options: UploadApiOptions,
 ): Promise<UploadApiResponse> {
   return new Promise((resolve, reject) => {
-    const stream = cloudinary.uploader.upload_stream(
+    const stream = uploadCloudinaryStream(
       options,
       (
         error: UploadApiErrorResponse | undefined,
@@ -99,6 +100,7 @@ export async function POST(request: Request) {
       );
     }
 
+    if (!deliveryAllowed("cloudinary")) return disabledResponse("cloudinary");
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
     const uploadResult = await uploadToCloudinary(
@@ -111,6 +113,8 @@ export async function POST(request: Request) {
       public_id: uploadResult.public_id,
     });
   } catch (error) {
+    const disabled = disabledErrorResponse(error);
+    if (disabled) return disabled;
     console.error("Upload error:", error);
     return NextResponse.json({ error: "Upload failed" }, { status: 500 });
   }

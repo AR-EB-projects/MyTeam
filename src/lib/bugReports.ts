@@ -1,5 +1,6 @@
+import { requireDelivery, IntegrationDisabledError } from "@/lib/externalDeliveryPolicy.server";
 import type { BugReportKind, BugReportReporter, BugReportTopic, Prisma } from "@prisma/client";
-import { cloudinary } from "@/lib/cloudinary";
+import { destroyCloudinaryImage } from "@/lib/cloudinary";
 import { prisma } from "@/lib/db";
 import { uploadMessageImage } from "@/lib/uploadMessageImage";
 import {
@@ -116,7 +117,7 @@ export type BugReportReporterContext = {
 async function deleteUploadedImages(publicIds: string[]) {
   for (const publicId of publicIds) {
     try {
-      await cloudinary.uploader.destroy(publicId, { resource_type: "image", invalidate: true });
+      await destroyCloudinaryImage(publicId, { resource_type: "image", invalidate: true });
     } catch (error) {
       console.error("Bug report image cleanup failed:", error instanceof Error ? error.message : "unknown error");
     }
@@ -162,14 +163,16 @@ export async function createBugReport(
     throw new BugReportError(RATE_LIMIT_ERROR, 429);
   }
 
+  if (input.images.length) requireDelivery("cloudinary");
   const uploaded: { imageUrl: string; imagePublicId: string }[] = [];
   try {
     // Upload one at a time. There are at most three files.
     for (const image of input.images) {
       uploaded.push(await uploadMessageImage(image, "bug-reports"));
     }
-  } catch {
+  } catch (error) {
     await deleteUploadedImages(uploaded.map((image) => image.imagePublicId));
+    if (error instanceof IntegrationDisabledError) throw error;
     throw new BugReportError("Неуспешно качване на снимката. Проверете файла и опитайте отново.", 400);
   }
 

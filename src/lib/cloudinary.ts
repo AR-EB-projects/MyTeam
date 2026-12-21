@@ -1,4 +1,5 @@
-import { v2 as cloudinary } from "cloudinary";
+import { requireDelivery, deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
+import { v2 as cloudinary, type UploadApiOptions, type UploadResponseCallback } from "cloudinary";
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -6,4 +7,15 @@ cloudinary.config({
   api_secret: process.env.CLOUDINARY_API_SECRET,
 });
 
-export { cloudinary };
+export function uploadCloudinaryStream(options: UploadApiOptions, callback: UploadResponseCallback) {
+  requireDelivery("cloudinary");
+  return cloudinary.uploader.upload_stream(options, callback);
+}
+
+export async function destroyCloudinaryImage(publicId: string, options: { resource_type: "image"; invalidate: boolean }) {
+  if (!deliveryAllowed("cloudinary")) {
+    console.info("[integrations] cloudinary cleanup suppressed");
+    return { suppressed: true as const };
+  }
+  return cloudinary.uploader.destroy(publicId, options);
+}

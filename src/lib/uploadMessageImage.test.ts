@@ -1,8 +1,10 @@
 import sharp from "sharp";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { uploadMessageImage } from "./uploadMessageImage";
 const upload = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/cloudinary", () => ({ cloudinary: { uploader: { upload_stream: upload } } }));
+vi.mock("cloudinary", () => ({ v2: { config: vi.fn(), uploader: { upload_stream: upload } } }));
+beforeEach(() => vi.stubEnv("APP_ENV", "production"));
+afterEach(() => vi.unstubAllEnvs());
 describe("message image validation", () => {
   it("resizes a valid image and stores it once in the messages folder", async () => {
     let stored: Buffer | undefined;
@@ -21,4 +23,10 @@ describe("message image validation", () => {
     await expect(uploadMessageImage(new File(["not an image"], "photo.png", { type: "image/png" }))).rejects.toThrow();
     expect(upload).not.toHaveBeenCalled();
   });
+});
+
+it("does not construct an upload stream when disabled", async () => {
+  vi.stubEnv("APP_ENV", "ci");
+  await expect(uploadMessageImage(new File(["synthetic"], "photo.png", { type: "image/png" }))).rejects.toMatchObject({ code: "INTEGRATION_DISABLED" });
+  expect(upload).not.toHaveBeenCalled();
 });

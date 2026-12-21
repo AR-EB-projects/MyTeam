@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { POST } from "./route";
 
@@ -21,6 +21,7 @@ function request(body: unknown, authenticated = true) {
 
 describe("player notifications", () => {
   beforeEach(() => {
+    vi.stubEnv("APP_ENV", "production");
     vi.resetAllMocks();
     mocks.upload.mockResolvedValue({ imageUrl: "https://example.com/photo.webp", imagePublicId: "messages/photo" });
     mocks.session.mockResolvedValue({ roles: ["admin"] });
@@ -118,6 +119,7 @@ describe("player notifications", () => {
 
 describe("player broadcast history", () => {
   beforeEach(() => {
+    vi.stubEnv("APP_ENV", "production");
     vi.resetAllMocks();
     mocks.session.mockResolvedValue({ sub: "admin-user", roles: ["admin"] });
     mocks.count.mockResolvedValue(2);
@@ -138,3 +140,5 @@ describe("player broadcast history", () => {
     });
   });
 });
+
+afterEach(() => vi.unstubAllEnvs());

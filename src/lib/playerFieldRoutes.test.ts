@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   playerCreate: vi.fn(), playerFind: vi.fn(), playerCurrent: vi.fn(), playerUpdate: vi.fn(), cardFind: vi.fn(),
 }));
 vi.mock("@/lib/adminAuth", () => ({ verifyAdminToken: mocks.verify }));
-vi.mock("@/lib/cloudinary", () => ({ cloudinary: { uploader: { destroy: vi.fn() } } }));
+vi.mock("cloudinary", () => ({ v2: { config: vi.fn(), uploader: { destroy: vi.fn() } } }));
 vi.mock("@/lib/memberEvents", () => ({ publishMemberUpdated: vi.fn() }));
 vi.mock("@/lib/db", () => {
   const db = {

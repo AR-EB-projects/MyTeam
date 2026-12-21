@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { POST } from "./route";
 
@@ -22,6 +22,7 @@ function request(includeCoachGroupPages = true) {
 
 describe("admin broadcast sender", () => {
   beforeEach(() => {
+    vi.stubEnv("APP_ENV", "production");
     vi.resetAllMocks();
     mocks.session.mockResolvedValue({ roles: ["admin", "coach"] });
     mocks.clubs.mockResolvedValue([{ id: "club", coachGroups: [{ id: "group" }] }]);
@@ -108,6 +109,7 @@ describe("admin broadcast sender", () => {
 
 describe("coach broadcast history", () => {
   beforeEach(() => {
+    vi.stubEnv("APP_ENV", "production");
     vi.resetAllMocks();
     mocks.session.mockResolvedValue({ sub: "admin-user", roles: ["admin"] });
     mocks.clubs.mockResolvedValue([{ id: "club", coachGroups: [{ id: "group" }] }]);
@@ -152,3 +154,5 @@ describe("coach broadcast history", () => {
     expect(sentHistory).not.toHaveBeenCalled();
   });
 });
+
+afterEach(() => vi.unstubAllEnvs());

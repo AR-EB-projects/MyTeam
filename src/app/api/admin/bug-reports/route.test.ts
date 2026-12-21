@@ -22,7 +22,7 @@ vi.mock("@/lib/bugReportAdmin", async (importOriginal) => {
   return { ...actual, listBugReports: mocks.list, listBugReportClubs: mocks.clubs, listAllClubsForBugReports: mocks.allClubs, updateBugReport: mocks.update };
 });
 vi.mock("@/lib/db", () => ({ prisma: { player: { findFirst: mocks.playerFind } } }));
-vi.mock("@/lib/cloudinary", () => ({ cloudinary: { uploader: { destroy: vi.fn() } } }));
+vi.mock("cloudinary", () => ({ v2: { config: vi.fn(), uploader: { destroy: vi.fn() } } }));
 vi.mock("@/lib/uploadMessageImage", () => ({ uploadMessageImage: vi.fn() }));
 
 import { GET } from "./route";

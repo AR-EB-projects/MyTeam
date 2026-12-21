@@ -1,3 +1,4 @@
+import { deliveryAllowed, disabledResponse, disabledErrorResponse } from "@/lib/externalDeliveryPolicy.server";
 import { readNotificationMessage } from "@/lib/notificationMessageRequest";
 import { uploadMessageImage } from "@/lib/uploadMessageImage";
 import { NextRequest, NextResponse } from "next/server";
@@ -98,6 +99,8 @@ export async function POST(request: NextRequest) {
   const targeted = memberIds.length;
   const skipped = targeted - allowedPlayers.length;
 
+  if (image && !deliveryAllowed("cloudinary")) return disabledResponse("cloudinary");
+
   if (allowedPlayers.length === 0) {
     return NextResponse.json({ success: true, targeted, sent: 0, skipped: targeted, failed: 0 });
   }
@@ -105,7 +108,9 @@ export async function POST(request: NextRequest) {
   let attachment: Awaited<ReturnType<typeof uploadMessageImage>> | undefined;
   if (image) {
     try { attachment = await uploadMessageImage(image); }
-    catch {
+    catch (error) {
+      const disabled = disabledErrorResponse(error);
+      if (disabled) return disabled;
       return NextResponse.json({ error: "Неуспешно качване на снимката. Проверете файла и опитайте отново." }, { status: 400 });
     }
   }

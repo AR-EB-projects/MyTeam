@@ -1,3 +1,4 @@
+import { deliveryAllowed, disabledResponse, disabledErrorResponse } from "@/lib/externalDeliveryPolicy.server";
 import { readNotificationMessage } from "@/lib/notificationMessageRequest";
 import { uploadMessageImage } from "@/lib/uploadMessageImage";
 import { NextRequest, NextResponse } from "next/server";
@@ -53,8 +54,11 @@ export async function POST(request: NextRequest) {
     if (!players.length) return NextResponse.json({ error: "Няма състезатели в избрания обхват." }, { status: 404 });
     let attachment: Awaited<ReturnType<typeof uploadMessageImage>> | undefined;
     if (image) {
+      if (!deliveryAllowed("cloudinary")) return disabledResponse("cloudinary");
       try { attachment = await uploadMessageImage(image); }
-      catch {
+      catch (error) {
+        const disabled = disabledErrorResponse(error);
+        if (disabled) return disabled;
         return NextResponse.json({ error: "Неуспешно качване на снимката. Проверете файла и опитайте отново." }, { status: 400 });
       }
     }

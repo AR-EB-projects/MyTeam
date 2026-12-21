@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { POST } from "./route";
 import { subscribeBugReportEvents } from "@/lib/bugReportEvents";
@@ -23,7 +23,7 @@ vi.mock("next/server", async (importOriginal) => ({
 vi.mock("@/lib/bugReportPush", () => ({ notifyPlatformAdminsOfBugReport: mocks.notify }));
 vi.mock("@/lib/adminAuth", () => ({ verifyAdminToken: mocks.session }));
 vi.mock("@/lib/uploadMessageImage", () => ({ uploadMessageImage: mocks.upload }));
-vi.mock("@/lib/cloudinary", () => ({ cloudinary: { uploader: { destroy: mocks.destroy } } }));
+vi.mock("cloudinary", () => ({ v2: { config: vi.fn(), uploader: { destroy: mocks.destroy } } }));
 vi.mock("@/lib/db", () => {
   const prisma: Record<string, unknown> = {
     card: { findFirst: mocks.card },
@@ -67,6 +67,7 @@ const playerFields = {
 
 describe("bug report creation", () => {
   beforeEach(() => {
+    vi.stubEnv("APP_ENV", "production");
     vi.resetAllMocks();
     mocks.card.mockResolvedValue({
       player: { id: "player-1", fullName: "Иван Петров", clubId: CLUB_ID, club: { name: "ФК Тест" } },
@@ -372,3 +373,5 @@ describe("bug report creation", () => {
     expect(mocks.destroy).toHaveBeenCalledWith("bug-reports/1", expect.any(Object));
   });
 });
+
+afterEach(() => vi.unstubAllEnvs());

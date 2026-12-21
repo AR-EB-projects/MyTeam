@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { POST } from "./route";
 
@@ -33,6 +33,7 @@ function request(groupId?: string, message = "Hello") {
 
 describe("member message permissions", () => {
   beforeEach(() => {
+    vi.stubEnv("APP_ENV", "production");
     vi.resetAllMocks();
     mocks.upload.mockResolvedValue({ imageUrl: "https://example.com/photo.webp", imagePublicId: "messages/photo" });
     mocks.verifyAdminToken.mockResolvedValue({ roles: ["coach"] });
@@ -127,6 +128,7 @@ describe("member message permissions", () => {
 
 describe("member message history", () => {
   beforeEach(() => {
+    vi.stubEnv("APP_ENV", "production");
     vi.resetAllMocks();
     mocks.findMany.mockResolvedValue([{ id: memberId, fullName: "Player", cards: [{ cardCode: "ABC" }] }]);
     mocks.buildNotificationPayload.mockReturnValue({ title: "Message", body: "Hello" });
@@ -149,3 +151,5 @@ describe("member message history", () => {
     expect(sentHistory).not.toHaveBeenCalled();
   });
 });
+
+afterEach(() => vi.unstubAllEnvs());

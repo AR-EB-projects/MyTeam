@@ -16,7 +16,7 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 vi.mock("@/lib/adminAuth", () => ({ verifyAdminToken: vi.fn().mockResolvedValue(null) }));
-vi.mock("@/lib/cloudinary", () => ({ cloudinary: { uploader: { destroy: vi.fn() } } }));
+vi.mock("cloudinary", () => ({ v2: { config: vi.fn(), uploader: { destroy: vi.fn() } } }));
 vi.mock("@/lib/memberEvents", () => ({ publishMemberUpdated: vi.fn() }));
 vi.mock("@/lib/irispay", () => ({ isIrisPayEnabledForClub: vi.fn().mockReturnValue(false) }));
 

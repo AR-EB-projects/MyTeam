@@ -20,7 +20,7 @@ vi.mock("@/lib/db", () => {
   prisma.$transaction = (run: (tx: unknown) => unknown) => run(prisma);
   return { prisma };
 });
-vi.mock("@/lib/cloudinary", () => ({ cloudinary: { uploader: { destroy: vi.fn() } } }));
+vi.mock("cloudinary", () => ({ v2: { config: vi.fn(), uploader: { destroy: vi.fn() } } }));
 vi.mock("@/lib/uploadMessageImage", () => ({ uploadMessageImage: vi.fn() }));
 
 import {

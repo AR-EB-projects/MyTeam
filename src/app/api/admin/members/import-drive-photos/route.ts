@@ -4,7 +4,7 @@ import { prisma } from "@/lib/db";
 import { verifyAdminToken } from "@/lib/adminAuth";
 import { getGoogleServiceAccountToken } from "@/lib/googleAuth";
 import { randomUUID } from "crypto";
-import { cloudinary } from "@/lib/cloudinary";
+import { uploadCloudinaryStream, destroyCloudinaryImage } from "@/lib/cloudinary";
 import { transliterateBG } from "@/lib/transliterate";
 import { extractUploadPathFromCloudinaryUrl } from "@/lib/cloudinaryImagePath";
 
@@ -89,7 +89,7 @@ async function fetchDriveFileBuffer(fileId: string, accessToken: string): Promis
 
 async function uploadPlayerImageToCloudinary(buffer: Buffer, playerName: string): Promise<string> {
   const result = await new Promise<{ secure_url: string }>((resolve, reject) => {
-    const stream = cloudinary.uploader.upload_stream(
+    const stream = uploadCloudinaryStream(
       {
         public_id: getPlayerUploadPublicId(playerName),
         format: "webp",
@@ -310,8 +310,8 @@ export async function POST(request: NextRequest) {
           continue;
         }
         try {
-          const result = await cloudinary.uploader.destroy(publicId, { resource_type: "image", invalidate: true });
-          if (result.result !== "ok" && result.result !== "not found") {
+          const result = await destroyCloudinaryImage(publicId, { resource_type: "image", invalidate: true });
+          if (!result.suppressed && result.result !== "ok" && result.result !== "not found") {
             console.warn("Unexpected Cloudinary destroy result during photo import:", result);
           }
         } catch {
