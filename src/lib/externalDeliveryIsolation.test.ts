@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { sendBrevoEmail } from "@/lib/email";
 import { syncBrevoContact } from "@/lib/brevoContacts";
@@ -90,6 +91,8 @@ it.each(combinations)("denies all guarded provider boundaries ($appEnv / $nodeEn
   for (const icon of icons) {
     expect(icon.status).toBe(200);
     expect(icon.headers.get("content-type")).toBe("image/png");
+    expect(icon.headers.get("cache-control")).toBe("public, max-age=86400, stale-while-revalidate=604800");
+    expect(Buffer.from(await icon.arrayBuffer())).toEqual(await readFile("public/myteam-logo.webp"));
   }
   for (const mock of [mocks.fetch, mocks.upload, mocks.destroy, mocks.cloudinaryConfig, mocks.send, mocks.vapid, mocks.findMany, mocks.update]) expect(mock).not.toHaveBeenCalled();
 });

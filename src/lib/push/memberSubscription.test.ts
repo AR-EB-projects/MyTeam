@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { reconcileMemberPushSubscription } from "./memberSubscription";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { reconcileMemberPushSubscription, subscribeMemberBrowser, saveMemberBrowserSubscription } from "./memberSubscription";
 
 const original = { endpoint: "https://push.example/original" };
 const replacement = { endpoint: "https://push.example/replacement" };
@@ -118,4 +118,62 @@ it("does not restore a missing subscription without an explicit allow decision",
   expect(operations.isActive).not.toHaveBeenCalled();
   expect(operations.subscribe).not.toHaveBeenCalled();
   expect(operations.save).not.toHaveBeenCalled();
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+it.each(["allowed", "key", "registration"] as const)("checks the restoration request and browser sequence (%s)", async denial => {
+  const operations: string[] = [];
+  const subscription = { endpoint: replacement.endpoint, toJSON: () => ({ endpoint: replacement.endpoint, keys: { p256dh: "synthetic", auth: "synthetic" } }) };
+  const registry = { pushManager: {
+    getSubscription: async () => { operations.push("read"); return null; },
+    subscribe: async () => { operations.push("subscribe"); return subscription; },
+  } } as unknown as ServiceWorkerRegistration;
+  vi.stubGlobal("window", { atob });
+  const fetch = vi.fn(async (url: string) => {
+    const keyRequest = url === "/api/push/public-key";
+    operations.push(keyRequest ? "key" : "registration");
+    if (denial === (keyRequest ? "key" : "registration")) {
+      return Response.json({ code: "INTEGRATION_DISABLED" }, { status: 503 });
+    }
+    return Response.json(keyRequest ? { publicKey: "AQID" } : { success: true });
+  });
+  vi.stubGlobal("fetch", fetch);
+  const result = await reconcileMemberPushSubscription({
+    read: async () => null,
+    isActive: async () => false,
+    subscribe: () => subscribeMemberBrowser(registry),
+    save: value => saveMemberBrowserSubscription("/api/members/CARD/push-subscriptions", value, original.endpoint),
+  }, "granted", original.endpoint, true, false);
+  expect(operations).toEqual(denial === "key" ? ["key"] : ["key", "read", "subscribe", "registration"]);
+  if (denial === "allowed") {
+    expect(result).toEqual({ endpoint: replacement.endpoint, lostReason: "subscription-missing" });
+  } else {
+    expect(result).toEqual({ endpoint: null, lostReason: null, deliveryDisabled: true });
+  }
+});
+
+it.each(["allowed", "key", "registration"] as const)("checks explicit replacement and late denial (%s)", async denial => {
+  const operations: string[] = [];
+  let existing: { endpoint: string; unsubscribe: () => Promise<void> } | null = { endpoint: original.endpoint, unsubscribe: async () => { operations.push("unsubscribe"); existing = null; } };
+  const subscription = { endpoint: replacement.endpoint, toJSON: () => ({ endpoint: replacement.endpoint }) };
+  const registry = { pushManager: {
+    getSubscription: async () => { operations.push("read"); return existing; },
+    subscribe: async () => { operations.push("subscribe"); return subscription; },
+  } } as unknown as ServiceWorkerRegistration;
+  vi.stubGlobal("window", { atob });
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    const keyRequest = url === "/api/push/public-key";
+    const operation = keyRequest ? "key" : "registration";
+    operations.push(operation);
+    if (denial === operation) return Response.json({ code: "INTEGRATION_DISABLED" }, { status: 503 });
+    return Response.json(keyRequest ? { publicKey: "AQID" } : { success: true });
+  }));
+  const restore = async () => {
+    const newSubscription = await subscribeMemberBrowser(registry, undefined, { replaceExisting: true });
+    await saveMemberBrowserSubscription("/api/members/CARD/push-subscriptions", newSubscription, original.endpoint);
+  };
+  if (denial === "allowed") await restore();
+  else await expect(restore()).rejects.toMatchObject({ name: "Error", message: expect.stringContaining("Push известията са изключени") });
+  expect(operations).toEqual(denial === "key" ? ["key"] : ["key", "read", "unsubscribe", "read", "subscribe", "registration"]);
 });

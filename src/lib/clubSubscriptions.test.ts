@@ -19,8 +19,10 @@ const mocks = vi.hoisted(() => ({
   clubSubscriptionPayment: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
   adminNotification: { create: vi.fn() },
   events: vi.fn(), push: vi.fn(), auth: vi.fn(),
+  adminPushSubscription: { count: vi.fn(), findMany: vi.fn() }, sdkSend: vi.fn(), sdkVapid: vi.fn(),
 }));
 vi.mock("@/lib/db", () => ({ prisma: mocks }));
+vi.mock("web-push", () => ({ default: { sendNotification: mocks.sdkSend, setVapidDetails: mocks.sdkVapid } }));
 vi.mock("@/lib/push/adminService", () => ({ sendPushToClubAdmins: mocks.push }));
 vi.mock("@/lib/adminAuth", () => ({ verifyAdminToken: mocks.auth }));
 vi.mock("@/lib/adminNotificationEvents", () => ({ publishAdminNotificationCreated: mocks.events }));
@@ -449,4 +451,20 @@ it("reports one committed inbox notice and suppressed devices for a blocked fee 
   expect(result).toMatchObject({ ok: true, notification: { historySaved: 1, historyFailed: 0, historySkipped: 0, suppressed: 2, deliveryDisabled: true }, warning: expect.any(String) });
   expect(mocks.adminNotification.create).toHaveBeenCalledOnce();
   expect(state.version).toBe(2);
+});
+
+it("activates billing with the real guarded admin send and an unknown count", async () => {
+  vi.stubEnv("APP_ENV", "ci");
+  const actual = await vi.importActual<typeof import("@/lib/push/adminService")>("@/lib/push/adminService");
+  mocks.push.mockImplementation(actual.sendPushToClubAdmins);
+  mocks.adminPushSubscription.count.mockRejectedValue(new Error("synthetic count failure"));
+  mocks.club.findUniqueOrThrow.mockResolvedValue({ billingStatus: "demo", defaultPaymentAmount: decimal("60"), platformSubscription: null });
+  const response = await activate(request({ firstBillingMonth: "2026-10", subscription: { mode: "trial", trialEndDate: null } }), { params: Promise.resolve({ id: clubId }) });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ notification: { deliveryDisabled: true, total: null, deviceCountErrors: 1, historySaved: 1 } });
+  expect(mocks.adminNotification.create).toHaveBeenCalledOnce();
+  expect(mocks.adminPushSubscription.count).toHaveBeenCalledOnce();
+  expect(mocks.adminPushSubscription.findMany).not.toHaveBeenCalled();
+  expect(mocks.sdkSend).not.toHaveBeenCalled();
+  expect(mocks.sdkVapid).not.toHaveBeenCalled();
 });

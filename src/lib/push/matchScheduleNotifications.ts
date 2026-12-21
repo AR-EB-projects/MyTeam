@@ -8,7 +8,7 @@ import type { PushNotificationPayload } from "@/lib/push/types";
 const MEMBER_PROCESSING_CONCURRENCY = 4;
 
 export interface MatchScheduleNotificationSummary extends PushResult {
-  targetedMembers: number;
+  targetedMembers: number | null;
   historySaved: number;
 }
 
@@ -137,7 +137,12 @@ export async function sendMatchScheduleNotifications(input: {
         take: 1,
       },
     },
+  }).catch(error => {
+    if (deliveryAllowed("web-push")) throw error;
+    console.error("Schedule notification recipient lookup failed:", error);
+    return null;
   });
+  if (!members) return { ...suppressedPushResult(null), targetedMembers: null, historySaved: 0 };
 
   const summary = emptySummary();
   summary.targetedMembers = members.length;

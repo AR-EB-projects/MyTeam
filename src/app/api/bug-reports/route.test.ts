@@ -14,12 +14,14 @@ const mocks = vi.hoisted(() => ({
   destroy: vi.fn(),
   after: vi.fn(),
   notify: vi.fn(),
+  deviceCount: vi.fn(), sdkSend: vi.fn(), sdkVapid: vi.fn(), deviceLookup: vi.fn(),
   lock: vi.fn(),
 }));
 vi.mock("next/server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/server")>()),
   after: mocks.after,
 }));
+vi.mock("web-push", () => ({ default: { sendNotification: mocks.sdkSend, setVapidDetails: mocks.sdkVapid } }));
 vi.mock("@/lib/bugReportPush", () => ({ notifyPlatformAdminsOfBugReport: mocks.notify }));
 vi.mock("@/lib/adminAuth", () => ({ verifyAdminToken: mocks.session }));
 vi.mock("@/lib/uploadMessageImage", () => ({ uploadMessageImage: mocks.upload }));
@@ -30,6 +32,7 @@ vi.mock("@/lib/db", () => {
     club: { findUnique: mocks.club },
     coachGroup: { findFirst: mocks.group },
     bugReport: { count: mocks.count, create: mocks.create },
+    platformAdminPushSubscription: { count: mocks.deviceCount, findMany: mocks.deviceLookup },
     $executeRaw: mocks.lock,
   };
   prisma.$transaction = (run: (tx: unknown) => unknown) => run(prisma);
@@ -82,6 +85,35 @@ describe("bug report creation", () => {
       return { imageUrl: `https://example.com/${index}.webp`, imagePublicId: `bug-reports/${index}` };
     });
     mocks.destroy.mockResolvedValue({ result: "ok" });
+  });
+
+  it("refuses images before upload and leaves the report unsaved", async () => {
+    vi.stubEnv("APP_ENV", "ci");
+    const response = await POST(request({ ...playerFields, images: [image(), image("two.png"), image("three.png")] }));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: "INTEGRATION_DISABLED" });
+    expect(mocks.upload).not.toHaveBeenCalled();
+    expect(mocks.destroy).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
+  });
+
+  it("executes the deferred callback with the actual guard after late denial", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Unexpected synthetic network attempt")));
+    const actual = await vi.importActual<typeof import("@/lib/bugReportPush")>("@/lib/bugReportPush");
+    mocks.notify.mockImplementation(actual.notifyPlatformAdminsOfBugReport);
+    mocks.deviceCount.mockResolvedValue(2);
+    expect((await POST(request(playerFields))).status).toBe(201);
+    expect(mocks.after).toHaveBeenCalledOnce();
+    expect(mocks.deviceCount).not.toHaveBeenCalled();
+    vi.stubEnv("APP_ENV", "ci");
+    const result = await mocks.after.mock.calls[0][0]();
+    expect(result).toMatchObject({ deliveryDisabled: true, suppressed: 2, total: 2, sent: 0 });
+    expect(mocks.deviceCount).toHaveBeenCalledOnce();
+    expect(mocks.deviceLookup).not.toHaveBeenCalled();
+    expect(mocks.sdkSend).not.toHaveBeenCalled();
+    expect(mocks.sdkVapid).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("saves a player report from an active card with club context and no card code", async () => {
@@ -374,4 +406,4 @@ describe("bug report creation", () => {
   });
 });
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });

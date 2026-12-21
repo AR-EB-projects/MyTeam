@@ -1,3 +1,5 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
+import { suppressedPushResult } from "@/lib/push/deliveryResult";
 import { hasTrustedOrigin } from "@/lib/requestOrigin";
 import { denyTrainingWrite } from "@/lib/trainingWriteAccess";
 import { validCompetitionLimit, reconcileCompetition, notifyCompetitionMembers, type CompetitionNotice } from "@/lib/competitionRegistration";
@@ -226,6 +228,7 @@ export async function PATCH(
       });
     } catch (error) {
       console.error("Match schedule update notifications failed:", error);
+      if (!deliveryAllowed("web-push")) notifications = { ...suppressedPushResult(null), targetedMembers: null, historySaved: 0 };
     }
   }
 
