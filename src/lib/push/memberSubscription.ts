@@ -170,3 +170,31 @@ export async function saveMemberBrowserSubscription(
     );
   }
 }
+
+export async function deleteMemberBrowserSubscription(
+  url: string,
+  endpoint: string,
+  memberId: string | undefined,
+  existingSubscription: PushSubscription | null | undefined,
+) {
+  const deleteResponse = await fetch(url, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ endpoint }),
+  });
+
+  const deletePayload = await deleteResponse.json().catch(() => null);
+  if (!deleteResponse.ok || deletePayload?.success === false ||
+      typeof deletePayload?.shouldUnsubscribeBrowser !== "boolean") {
+    throw new Error(
+      typeof deletePayload?.error === "string"
+        ? deletePayload.error
+        : "Failed to disable push notifications.",
+    );
+  }
+
+  if (memberId) rememberMemberPushEndpoint(memberId, null);
+  if (deletePayload.shouldUnsubscribeBrowser === true) {
+    await existingSubscription?.unsubscribe();
+  }
+}

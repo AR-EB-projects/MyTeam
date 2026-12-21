@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { reconcileMemberPushSubscription, subscribeMemberBrowser, saveMemberBrowserSubscription } from "./memberSubscription";
+import { deleteMemberBrowserSubscription, reconcileMemberPushSubscription, subscribeMemberBrowser, saveMemberBrowserSubscription } from "./memberSubscription";
 
 const original = { endpoint: "https://push.example/original" };
 const replacement = { endpoint: "https://push.example/replacement" };
@@ -182,4 +182,52 @@ it("rejects an explicit failure on a successful HTTP response when saving a subs
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ success: false })));
   const subscription = { endpoint: replacement.endpoint, toJSON: () => ({ endpoint: replacement.endpoint }) } as PushSubscription;
   await expect(saveMemberBrowserSubscription("/api/members/CARD/push-subscriptions", subscription)).rejects.toThrow("Failed to enable push notifications.");
+});
+
+describe("member push subscription deletion", () => {
+  const url = "/api/members/CARD/push-subscriptions";
+  const memberId = "synthetic-member";
+
+  function mockDeletion(response: Response) {
+    const fetch = vi.fn(async () => response);
+    const unsubscribe = vi.fn(async () => true);
+    const setItem = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    vi.stubGlobal("localStorage", { setItem });
+    const subscription = { endpoint: original.endpoint, unsubscribe } as unknown as PushSubscription;
+    return {
+      fetch, unsubscribe, setItem,
+      remove: () => deleteMemberBrowserSubscription(url, original.endpoint, memberId, subscription),
+    };
+  }
+
+  it.each(["null", "unreadable", "{}", '{"shouldUnsubscribeBrowser":"true"}'])(
+    "keeps the subscription when the delete response is %s", async body => {
+      const { remove, unsubscribe, setItem } = mockDeletion(new Response(body));
+      await expect(remove()).rejects.toThrow("Failed to disable push notifications.");
+      expect(unsubscribe).not.toHaveBeenCalled();
+      expect(setItem).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])("honors the confirmed browser unsubscribe instruction %s", async shouldUnsubscribeBrowser => {
+    const { remove, fetch, unsubscribe, setItem } = mockDeletion(Response.json({ success: true, shouldUnsubscribeBrowser }));
+    await remove();
+    expect(fetch).toHaveBeenCalledWith(url, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint: original.endpoint }),
+    });
+    expect(setItem).toHaveBeenCalledWith(`member-push:${memberId}`, "");
+    expect(unsubscribe).toHaveBeenCalledTimes(shouldUnsubscribeBrowser ? 1 : 0);
+  });
+
+  it("keeps the subscription when the server reports failure", async () => {
+    const { remove, unsubscribe, setItem } = mockDeletion(Response.json({
+      success: false, error: "Synthetic failure", shouldUnsubscribeBrowser: true,
+    }));
+    await expect(remove()).rejects.toThrow("Synthetic failure");
+    expect(unsubscribe).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+  });
 });

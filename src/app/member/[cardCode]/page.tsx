@@ -20,6 +20,7 @@ import { registerServiceWorker } from "@/lib/push/browser";
 import { reportMemberPushLost } from "@/lib/push/clientDiagnostics";
 import {
   claimMemberPushLossReport,
+  deleteMemberBrowserSubscription,
   type MemberPushLostReason,
   readMemberPushEndpoint,
   reconcileMemberPushSubscription,
@@ -1326,25 +1327,7 @@ export default function MemberCardPage({
           (pushMemberId ? readMemberPushEndpoint(pushMemberId) : null);
 
         if (endpoint) {
-          const deleteResponse = await fetch(memberPushUrl, {
-            method: "DELETE",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ endpoint }),
-          });
-
-          const deletePayload = await deleteResponse.json().catch(() => null);
-          if (!deleteResponse.ok || deletePayload?.success === false) {
-            throw new Error(
-              typeof deletePayload?.error === "string"
-                ? deletePayload.error
-                : "Failed to disable push notifications.",
-            );
-          }
-
-          if (pushMemberId) rememberMemberPushEndpoint(pushMemberId, null);
-          if (deletePayload?.shouldUnsubscribeBrowser !== false) {
-            await existingSubscription?.unsubscribe();
-          }
+          await deleteMemberBrowserSubscription(memberPushUrl, endpoint, pushMemberId, existingSubscription);
         } else if (pushMemberId) {
           rememberMemberPushEndpoint(pushMemberId, null);
         }

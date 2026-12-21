@@ -55,8 +55,9 @@ const blockedOnlyFields = [
   "localFailedMembers", "localFailedGroups", "historySavedClubs",
 ] as const;
 
-export function hasUnmarkedDeliveryFields(result: DeliveryDisplayResult, allowHistorySaved = false) {
-  return result.deliveryDisabled !== true && blockedOnlyFields.some(field =>
+export function hasUnmarkedDeliveryFields(result: unknown, allowHistorySaved = false) {
+  if (result === null || typeof result !== "object") return false;
+  return (result as DeliveryDisplayResult).deliveryDisabled !== true && blockedOnlyFields.some(field =>
     (!allowHistorySaved || field !== "historySaved") && field in result,
   );
 }
@@ -92,8 +93,8 @@ export function parseScheduleSaveResult(value: unknown): ScheduleSaveResult | nu
 
 export function scheduleDeliveryUnknown(result: ScheduleSaveResult | null) {
   const notifications = result?.notifications;
-  return notifications?.success === false ||
-    Boolean(notifications && hasUnmarkedDeliveryFields(notifications, true));
+  return notifications != null && (typeof notifications !== "object" ||
+    notifications.success === false || hasUnmarkedDeliveryFields(notifications, true));
 }
 
 export function scheduleDeliveryBlocked(result: ScheduleSaveResult | null, deliveryDisabled: boolean) {
@@ -113,7 +114,8 @@ export function scheduleSaveMessage(result: ScheduleSaveResult | null, deliveryD
 }
 
 export function subscriptionSaveMessage(result: { warning?: string; notification?: DeliveryDisplayResult }, deliveryDisabled: boolean) {
-  if (result.notification && (result.notification.success === false || hasUnmarkedDeliveryFields(result.notification))) {
+  if (result.notification != null && (typeof result.notification !== "object" ||
+      result.notification.success === false || hasUnmarkedDeliveryFields(result.notification))) {
     return `Промяната е запазена. ${unknownDeliveryMessage}${result.warning ? " " + result.warning : ""}`;
   }
   if (deliveryDisabled !== false || result.notification?.deliveryDisabled) {

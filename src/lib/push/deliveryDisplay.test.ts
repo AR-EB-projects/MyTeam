@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { describeBlockedDelivery, hasDeliverySummary, hasUnmarkedDeliveryFields, parseScheduleSaveResult, scheduleDeliveryBlocked, scheduleSaveMessage, subscriptionSaveMessage } from "./deliveryDisplay";
+import { describeBlockedDelivery, hasDeliverySummary, hasUnmarkedDeliveryFields, parseScheduleSaveResult, scheduleDeliveryBlocked, scheduleSaveMessage, subscriptionSaveMessage, type DeliveryDisplayResult } from "./deliveryDisplay";
 
 it("keeps no-notice subscription success neutral", () => {
   expect(subscriptionSaveMessage({}, true)).toBe("Заявката е обработена.");
@@ -86,4 +86,13 @@ it("reports an unknown notification result for subscription saves", () => {
   expect(subscriptionSaveMessage({ notification: inboxFailure }, false)).toBe("Промяната е запазена. Резултатът за известията е неизвестен.");
   expect(subscriptionSaveMessage({ notification: { success: false, total: 0, sent: 0, failed: 0 } }, false)).toContain("Резултатът за известията е неизвестен.");
   expect(subscriptionSaveMessage({ notification: { total: 0, sent: 0, failed: 0 } }, false)).toBe("Промяната е запазена.");
+});
+
+it("does not inspect fields of a string delivery result", () => {
+  const result = "unreadable" as unknown as DeliveryDisplayResult;
+  expect(hasUnmarkedDeliveryFields(result)).toBe(false);
+  expect(scheduleSaveMessage({ notifications: result, warning: "Synthetic" }, false, "legacy"))
+    .toBe("Графикът е запазен. Резултатът за известията е неизвестен. Внимание: Synthetic");
+  expect(subscriptionSaveMessage({ notification: result, warning: "Synthetic" }, false))
+    .toBe("Промяната е запазена. Резултатът за известията е неизвестен. Synthetic");
 });
