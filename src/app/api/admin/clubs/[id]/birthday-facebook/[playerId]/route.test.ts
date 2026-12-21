@@ -114,3 +114,15 @@ it('still rejects missing origins and cross-site birthday publication', async ()
  expect((await POST(cross,context)).status).toBe(403);
  expect(mocks.publish).not.toHaveBeenCalled();
 });
+
+it("blocks previews and both new and retry claims before reading the provider connection", async () => {
+  vi.stubEnv("APP_ENV", "ci");
+  expect((await GET(request(), context)).status).toBe(503);
+  expect((await POST(request("POST"), context)).status).toBe(503);
+  mocks.find.mockResolvedValue({ id: "synthetic", status: "failed" });
+  expect((await POST(request("POST"), context)).status).toBe(503);
+  expect(mocks.find).not.toHaveBeenCalled();
+  expect(mocks.create).not.toHaveBeenCalled();
+  expect(mocks.claim).not.toHaveBeenCalled();
+  expect(mocks.publish).not.toHaveBeenCalled();
+});

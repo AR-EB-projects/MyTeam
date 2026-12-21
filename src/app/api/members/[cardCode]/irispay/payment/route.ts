@@ -199,6 +199,7 @@ export async function POST(
         },
       });
 
+      if (!deliveryAllowed("irispay")) return disabledResponse("irispay", { paymentCreated: true });
       return NextResponse.json({
         success: true,
         payment: {

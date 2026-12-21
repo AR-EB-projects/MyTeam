@@ -1,3 +1,5 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
+import { suppressedPushResult } from "@/lib/push/deliveryResult";
 import { type PaymentWorkflow } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { publishMemberUpdated } from "@/lib/memberEvents";
@@ -356,10 +358,14 @@ export async function sendMemberPaymentNotification(input: {
     url: `/member/${targetCardCode}`,
   });
 
+  let history: { historySaved: number; historySkipped: number; historyFailed: number } | null = null;
   try {
-    await saveMemberNotificationHistory(player.id, "trainer_message", payload);
-    return await sendPushToMember(player.id, payload);
+    const saved = await saveMemberNotificationHistory(player.id, "trainer_message", payload);
+    history = { historySaved: saved ? 1 : 0, historySkipped: saved ? 0 : 1, historyFailed: 0 };
+    const result = await sendPushToMember(player.id, payload);
+    return result.deliveryDisabled ? { ...result, ...history } : result;
   } catch (pushError) {
+    if (!deliveryAllowed("web-push")) return suppressedPushResult(history ? null : 0, history ?? { historySaved: 0, historySkipped: 0, historyFailed: 1 });
     console.error("Member payment notification error:", pushError);
     return { total: 0, sent: 0, failed: 0, deactivated: 0 };
   }

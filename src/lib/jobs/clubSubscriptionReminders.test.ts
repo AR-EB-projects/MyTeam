@@ -100,7 +100,7 @@ describe("paid reminder delivery", () => {
       runClubSubscriptionReminders(new Date("2026-10-24T10:00:00Z")),
       runClubSubscriptionReminders(new Date("2026-10-24T10:00:00Z")),
     ]);
-    expect(results.map((r) => r.reminders).sort()).toEqual([0, 1]);
+    expect(results.map((r) => "reminders" in r ? r.reminders : null).sort()).toEqual([0, 1]);
     expect(mocks.adminNotification.create).toHaveBeenCalledTimes(1);
     expect(mocks.push).toHaveBeenCalledTimes(1);
   });

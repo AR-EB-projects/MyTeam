@@ -1,4 +1,4 @@
-import { summarizePushResults, suppressedPushResult, type PushResult } from "@/lib/push/deliveryResult";
+import { summarizePushResults, pushHistoryCounts, suppressedPushResult, type PushResult } from "@/lib/push/deliveryResult";
 import { deliveryAllowed, disabledResponse, disabledErrorResponse } from "@/lib/externalDeliveryPolicy.server";
 import { readNotificationMessage } from "@/lib/notificationMessageRequest";
 import { uploadMessageImage } from "@/lib/uploadMessageImage";
@@ -122,7 +122,7 @@ export async function POST(request: NextRequest) {
 
   let totalSent = 0;
   let totalFailed = 0;
-  let localFailedMembers = 0;
+
   const results: PushResult[] = [];
 
   await Promise.all(
@@ -143,12 +143,11 @@ export async function POST(request: NextRequest) {
       try {
         const result = await sendPushToMember(player.id, payload, "trainer_message");
         results.push(result);
-        if (result.deliveryDisabled && ((result.historyFailed ?? 0) > 0 || (result.deviceCountErrors ?? 0) > 0)) localFailedMembers++;
+
         totalSent += result.sent;
         totalFailed += result.failed;
       } catch {
         if (!deliveryAllowed("web-push")) {
-          localFailedMembers++;
           results.push(suppressedPushResult(null));
         } else totalFailed += 1;
       }
@@ -167,7 +166,7 @@ export async function POST(request: NextRequest) {
 
   const summary = summarizePushResults(results);
   if (summary.deliveryDisabled) return NextResponse.json({
-    success: true, targeted, skipped, ...summary, localFailedMembers,
+    success: true, targeted, skipped, ...summary, localFailedMembers: results.filter(result => pushHistoryCounts(result).historyFailed > 0 || (result.deviceCountErrors ?? 0) > 0).length,
     historySkipped: (summary.historySkipped ?? 0) + skipped, senderHistory,
   });
   return NextResponse.json({

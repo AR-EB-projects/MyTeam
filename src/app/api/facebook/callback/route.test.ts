@@ -54,3 +54,15 @@ it("clears temporary credentials after provider failure without leaking its erro
   expect(m.claim).toHaveBeenLastCalledWith({ where: { id: state, status: "exchanging" }, data: { status: "failed", encryptedPages: null } });
   expect(response.headers.get("set-cookie")).toContain("facebook_connect=");
 });
+
+it("refuses a disabled callback directly without redirecting or claiming", async () => {
+  vi.stubEnv("APP_ENV", "ci");
+  vi.stubEnv("FACEBOOK_APP_ID", undefined);
+  const response = await GET(request());
+  expect(response.status).toBe(503);
+  expect(response.headers.get("location")).toBeNull();
+  expect(await response.json()).toMatchObject({ code: "INTEGRATION_DISABLED" });
+  expect(m.find).not.toHaveBeenCalled();
+  expect(m.claim).not.toHaveBeenCalled();
+  expect(m.exchange).not.toHaveBeenCalled();
+});

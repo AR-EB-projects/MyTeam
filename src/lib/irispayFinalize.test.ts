@@ -238,3 +238,12 @@ describe("verifyAndApplyIrisPayment link deactivation", () => {
 });
 
 afterEach(() => vi.unstubAllEnvs());
+
+it("refuses direct finalization before any database or provider operation", async () => {
+  vi.stubEnv("APP_ENV", "staging");
+  await expect(verifyAndApplyIrisPayment({ orderId: "synthetic" })).rejects.toMatchObject({ code: "INTEGRATION_DISABLED" });
+  expect(mocks.prisma.irisPayment.findUnique).not.toHaveBeenCalled();
+  expect(mocks.prisma.$transaction).not.toHaveBeenCalled();
+  expect(mocks.getIrisPaymentStatus).not.toHaveBeenCalled();
+  expect(mocks.deactivateIrisPayment).not.toHaveBeenCalled();
+});

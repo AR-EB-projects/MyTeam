@@ -59,6 +59,7 @@ export async function POST(request: NextRequest) {
     try {
       const saved = await saveAdminNotificationHistory({ clubId, coachGroupId: group.id, type: notificationType, payload });
       if (saved) historySaved++;
+      else if (!deliveryAllowed("web-push")) continue;
       delivered += 1;
       deliveredGroupIds.push(group.id);
     } catch {

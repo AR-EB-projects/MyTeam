@@ -99,3 +99,7 @@ The training plans subscription is separate from the calculator and platform sub
 An active grant permits drawing saves and training document saves and printing. The `admin` role can perform these actions without a grant. Coaches can open saved content, draw, and edit forms without active access. Browser draft recovery remains available. Subscription expiry does not delete saved content. Existing category management and deletion rules remain in effect.
 
 Apply migration `20261117140000_training_plan_subscriptions` before starting this app version. The migration adds empty tables. It does not copy calculator prices, grants, or payments. Training subscription payments do not enable calculator revenue capture.
+
+## Delivery outside production
+
+A committed accounting change and its applicable inbox notice remain in the same transaction. The notice result reports the confirmed local save and suppressed devices. A successful response without a notice shows a neutral acknowledgement in the subscription editor. The six automatic jobs, including subscription reminders, skip all work.

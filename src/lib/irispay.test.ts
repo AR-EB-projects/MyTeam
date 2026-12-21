@@ -6,6 +6,7 @@ import {
   deactivateIrisPayment,
   getIrisPayRepayable,
   getIrisPaymentStatus,
+  getIrisQrImage,
   isReusableIrisCreatePayload,
 } from "./irispay";
 
@@ -230,4 +231,18 @@ describe("IRISPay configuration", () => {
     expect((error as Error).message).not.toContain("merchant/key");
   });
 
+});
+
+it("blocks all four transport operations even when provider settings are present", async () => {
+  vi.stubEnv("APP_ENV", "ci");
+  vi.stubEnv("IRISPAY_MERCHANT_KEY", "synthetic");
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  try {
+    await expect(createIrisPayment({ amount: "20", description: "Synthetic", orderId: "synthetic", hookUrl: "http://localhost", redirectUrl: "http://localhost" })).rejects.toMatchObject({ code: "INTEGRATION_DISABLED" });
+    await expect(getIrisPaymentStatus("synthetic", true)).rejects.toMatchObject({ code: "INTEGRATION_DISABLED" });
+    await expect(getIrisQrImage("synthetic")).rejects.toMatchObject({ code: "INTEGRATION_DISABLED" });
+    await expect(deactivateIrisPayment("synthetic")).rejects.toMatchObject({ code: "INTEGRATION_DISABLED" });
+    expect(fetch).not.toHaveBeenCalled();
+  } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
 });

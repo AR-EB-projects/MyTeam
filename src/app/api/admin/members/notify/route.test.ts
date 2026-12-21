@@ -167,3 +167,25 @@ it("reports a blocked trainer inbox failure and the two suppressed device sends 
     total: 2, suppressed: 2, sent: 0, failed: 0, localFailedMembers: 1, historyFailed: 1, historySaved: 0, senderHistory: "saved",
   });
 });
+
+it("refuses a valid attachment even when every target is filtered", async () => {
+  vi.resetAllMocks();
+  vi.stubEnv("APP_ENV", "ci");
+  mocks.verifyAdminToken.mockResolvedValue({ roles: ["coach"] });
+  mocks.findMany.mockResolvedValue([]);
+  const form = new FormData();
+  form.append("payload", JSON.stringify({ clubId, memberIds: [memberId], message: "Synthetic" }));
+  form.append("image", new File(["synthetic"], "photo.png", { type: "image/png" }));
+  const response = await POST(new NextRequest("http://localhost/api/admin/members/notify", {
+    method: "POST", headers: { cookie: "admin_session=test" }, body: form,
+  }));
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ code: "INTEGRATION_DISABLED" });
+  expect(mocks.upload).not.toHaveBeenCalled();
+  expect(mocks.sendPushToMember).not.toHaveBeenCalled();
+  expect(sentHistory).not.toHaveBeenCalled();
+  const text = await POST(request());
+  expect(await text.json()).toMatchObject({
+    targeted: 1, skipped: 1, total: 0, suppressed: 0, historySaved: 0, historySkipped: 1, localFailedMembers: 0, deliveryDisabled: true,
+  });
+});

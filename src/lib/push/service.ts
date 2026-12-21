@@ -142,7 +142,7 @@ export async function sendPushToMember(
   }
   if (paused) {
     if (!deliveryAllowed("web-push")) return suppressedPushResult(0, { historySkipped: notificationType ? 1 : 0 });
-    return { total: 0, sent: 0, failed: 0, deactivated: 0 };
+    return completePushResult({ total: 0, sent: 0, failed: 0, deactivated: 0 }, 0, { historySkipped: notificationType ? 1 : 0 });
   }
   const history = { historySaved: 0, historySkipped: 0, historyFailed: 0 };
 
@@ -174,7 +174,7 @@ export async function sendPushToMember(
 
   if (!deliveryAllowed("web-push")) return suppressedPushResult(subscriptions.length, history);
   if (subscriptions.length === 0) {
-    return { total: 0, sent: 0, failed: 0, deactivated: 0 };
+    return completePushResult({ total: 0, sent: 0, failed: 0, deactivated: 0 }, 0, history);
   }
 
   ensureWebPushConfigured();

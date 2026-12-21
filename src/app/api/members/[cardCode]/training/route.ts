@@ -1,4 +1,5 @@
-import type { PushResult } from "@/lib/push/deliveryResult";
+import { suppressedPushResult, type PushResult } from "@/lib/push/deliveryResult";
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
 import { TRAINING_SELECTION_WINDOW_DAYS } from "@/lib/trainingScheduleWindow";
 import { trainingRequiresCheckIn } from "@/lib/trainingAttendanceDefaults";
 import { NextRequest, NextResponse } from "next/server";
@@ -1116,22 +1117,28 @@ export async function POST(
     coachGroupId: optOutCoachGroupId,
   });
 
+  const history = { historySaved: 0, historySkipped: 0, historyFailed: 0 };
   try {
-    await saveAdminNotificationHistory({
+    const saved = await saveAdminNotificationHistory({
       clubId: context.clubId,
       playerId: context.playerId,
       coachGroupId: optOutCoachGroupId,
       type: "training_attendance",
       payload: coachPayload,
     });
+    history.historySaved = saved ? 1 : 0;
+    history.historySkipped = saved ? 0 : 1;
   } catch (error) {
+    history.historyFailed = 1;
     console.error("Coach attendance history save error (opt-out):", error);
   }
 
   try {
     coachPush = await sendPushToClubAdmins(context.clubId, coachPayload, optOutCoachGroupId);
+    if (coachPush.deliveryDisabled) Object.assign(coachPush, history);
   } catch (error) {
-    console.error("Coach attendance push send error (opt-out):", error);
+    if (!deliveryAllowed("web-push")) coachPush = suppressedPushResult(null, history);
+    else console.error("Coach attendance push send error (opt-out):", error);
   }
   publishTrainingAttendanceUpdated(context.clubId, trainingDate);
 
@@ -1204,22 +1211,28 @@ export async function DELETE(
     coachGroupId: optInCoachGroupId,
   });
 
+  const history = { historySaved: 0, historySkipped: 0, historyFailed: 0 };
   try {
-    await saveAdminNotificationHistory({
+    const saved = await saveAdminNotificationHistory({
       clubId: context.clubId,
       playerId: context.playerId,
       coachGroupId: optInCoachGroupId,
       type: "training_attendance",
       payload: coachPayload,
     });
+    history.historySaved = saved ? 1 : 0;
+    history.historySkipped = saved ? 0 : 1;
   } catch (error) {
+    history.historyFailed = 1;
     console.error("Coach attendance history save error (opt-in):", error);
   }
 
   try {
     coachPush = await sendPushToClubAdmins(context.clubId, coachPayload, optInCoachGroupId);
+    if (coachPush.deliveryDisabled) Object.assign(coachPush, history);
   } catch (error) {
-    console.error("Coach attendance push send error (opt-in):", error);
+    if (!deliveryAllowed("web-push")) coachPush = suppressedPushResult(null, history);
+    else console.error("Coach attendance push send error (opt-in):", error);
   }
   publishTrainingAttendanceUpdated(context.clubId, trainingDate);
 

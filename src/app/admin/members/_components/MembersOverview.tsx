@@ -653,7 +653,7 @@ export function MembersOverview({
             <span>Наръчник</span>
           </button>
         </div>
-        {(isClubPushSupported || (isClubIPhone && !isClubStandalone)) && clubId && (
+        {(clubDeliveryDisabled || isClubPushSupported || (isClubIPhone && !isClubStandalone)) && clubId && (
           <>
             {clubDeliveryDisabled && <p className="hint-text">Push известията са изключени в тази среда.</p>}
             {isClubPushSubscribed && !clubDeliveryDisabled && (

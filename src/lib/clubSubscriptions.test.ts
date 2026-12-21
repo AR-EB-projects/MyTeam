@@ -1,3 +1,4 @@
+import { subscriptionSaveMessage } from "@/lib/push/deliveryDisplay";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Prisma } from "@prisma/client";
 import { NextRequest } from "next/server";
@@ -33,6 +34,7 @@ let state: { mode: string; trialEndDate: string | null; firstBillingMonth: strin
 let billingStatus: "active" | "demo";
 
 beforeEach(() => {
+  vi.stubEnv("APP_ENV", "production");
   vi.resetAllMocks();
   vi.useFakeTimers(); vi.setSystemTime(new Date("2026-10-24T10:00:00Z"));
   billingStatus = "active";
@@ -72,7 +74,7 @@ beforeEach(() => {
   mocks.player.updateMany.mockResolvedValue({ count: 3 });
   mocks.club.update.mockResolvedValue({ id: clubId, billingStatus: "active" });
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 const pay = (extra = {}) => ({ action: "payment", expectedVersion: state.version, paymentId, months: ["2026-09", "2026-11"], paidOn: "2026-10-24", note: "Bank transfer", expectedTotal: "20.00", ...extra });
 const change = (body: Record<string, unknown>) => changeClubSubscription(clubId, body, "admin");
 
@@ -414,4 +416,37 @@ it("sets up a missing subscription with an explicit version of zero", async () =
   mocks.clubSubscription.findUnique.mockResolvedValueOnce(null);
   await change({ action: "configure", mode: "trial", trialEndDate: null, expectedVersion: 0 });
   expect(mocks.clubSubscription.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ mode: "trial" }) }));
+});
+
+it.each(["contract", "unchanged", "voided-payment"] as const)("keeps a neutral blocked result for %s", async kind => {
+  vi.stubEnv("APP_ENV", "ci");
+  if (kind === "voided-payment") {
+    mocks.push.mockResolvedValue({ total: 2, sent: 0, failed: 0, deactivated: 0, suppressed: 2, deliveryDisabled: true, deviceCountErrors: 0 });
+    await change(pay());
+    await change({ action: "void", expectedVersion: 2, paymentId });
+  }
+  mocks.push.mockClear();
+  mocks.adminNotification.create.mockClear();
+  const version = state.version;
+  const body = kind === "contract" ? { action: "contract", expectedVersion: version }
+    : kind === "unchanged" ? { action: "fee", expectedVersion: version, amount: "10.00", effectiveMonth: "2026-11" }
+    : pay();
+  const response = await POST(request(body), { params: Promise.resolve({ clubId }) });
+  expect(response.status).toBe(200);
+  const result = await response.json();
+  expect(result).toEqual({ ok: true });
+  expect(subscriptionSaveMessage(result, true)).toBe("Заявката е обработена.");
+  expect(mocks.adminNotification.create).not.toHaveBeenCalled();
+  expect(mocks.push).not.toHaveBeenCalled();
+  expect(state.version).toBe(kind === "contract" ? version + 1 : version);
+  if (kind === "voided-payment") expect(state.payments[0].voidedAt).not.toBeNull();
+});
+
+it("reports one committed inbox notice and suppressed devices for a blocked fee change", async () => {
+  vi.stubEnv("APP_ENV", "ci");
+  mocks.push.mockResolvedValue({ total: 2, sent: 0, failed: 0, deactivated: 0, suppressed: 2, deliveryDisabled: true, deviceCountErrors: 0 });
+  const result = await change({ action: "fee", expectedVersion: 1, amount: "15.00", effectiveMonth: "2026-11" });
+  expect(result).toMatchObject({ ok: true, notification: { historySaved: 1, historyFailed: 0, historySkipped: 0, suppressed: 2, deliveryDisabled: true }, warning: expect.any(String) });
+  expect(mocks.adminNotification.create).toHaveBeenCalledOnce();
+  expect(state.version).toBe(2);
 });

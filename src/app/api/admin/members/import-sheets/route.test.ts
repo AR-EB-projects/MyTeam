@@ -60,6 +60,7 @@ function createdGroupIds() {
 }
 
 beforeEach(() => {
+  vi.stubEnv("APP_ENV", "production");
   vi.resetAllMocks();
   mocks.auth.mockResolvedValue({ sub: "admin", roles: ["admin"] });
   mocks.playerFind.mockResolvedValue([]);
@@ -72,7 +73,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ values: sheet }), { status: 200 })));
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe("POST /api/admin/members/import-sheets custom groups", () => {
   it("imports without groups as before when no assignments are sent", async () => {
@@ -230,4 +231,16 @@ describe("POST /api/admin/members/import-sheets custom groups", () => {
     }
     expect(mocks.playerCreate).not.toHaveBeenCalled();
   });
+});
+
+it("blocks both sheet operations after local input checks", async () => {
+  vi.stubEnv("APP_ENV", "ci");
+  const preview = await GET(new NextRequest(`http://localhost/api/admin/members/import-sheets?spreadsheetId=sheet-1&clubId=${clubId}`, {
+    headers: { cookie: "admin_session=test" },
+  }));
+  expect(preview.status).toBe(503);
+  expect((await POST(request({}))).status).toBe(503);
+  expect(mocks.token).not.toHaveBeenCalled();
+  expect(mocks.playerCreate).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
 });

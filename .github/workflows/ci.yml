@@ -20,6 +20,7 @@ concurrency:
 
 env:
   NEXT_TELEMETRY_DISABLED: "1"
+  APP_ENV: "ci"
   NODE_VERSION: "22"
 
 jobs:
@@ -43,6 +44,9 @@ jobs:
       - name: Site URL check (source)
         if: ${{ !cancelled() }}
         run: node scripts/ci/check-site-urls.mjs --source
+      - name: Integration policy source boundary
+        if: ${{ !cancelled() }}
+        run: node scripts/ci/check-integration-boundary.mjs --source
 
   build:
     name: build
@@ -60,7 +64,11 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
       - run: npm ci
+      - name: Negative client import builds
+        run: node scripts/ci/check-integration-boundary.mjs --negative
       - run: npm run build
+      - name: Integration policy client bundle boundary
+        run: node scripts/ci/check-integration-boundary.mjs --build .next
       - name: Site URL check (browser code)
         run: node scripts/ci/check-site-urls.mjs --build .next
 

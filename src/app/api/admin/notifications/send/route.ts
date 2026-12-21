@@ -1,4 +1,4 @@
-import { summarizePushResults } from "@/lib/push/deliveryResult";
+import { summarizePushResults, pushHistoryCounts, withPushHistory } from "@/lib/push/deliveryResult";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { verifyAdminToken } from "@/lib/adminAuth";
@@ -141,14 +141,15 @@ export async function POST(request: NextRequest) {
 
         const sendResult = await sendPushToMember(member.id, pushPayload, type);
 
-        return {
-          memberId: member.id,
-          ...sendResult,
-        };
+        return withPushHistory({ memberId: member.id, ...sendResult }, pushHistoryCounts(sendResult));
       })
     );
 
     const summary = summarizePushResults(results);
+    if (summary.deliveryDisabled) {
+      summary.historySkipped = (summary.historySkipped ?? 0) + memberIds.length - members.length;
+      for (const result of results) Object.assign(result, pushHistoryCounts(result));
+    }
 
     return NextResponse.json({
       success: true,

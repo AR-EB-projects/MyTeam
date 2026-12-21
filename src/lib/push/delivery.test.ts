@@ -119,3 +119,17 @@ describe("suppressed delivery", () => {
     expect(mocks.deactivate).not.toHaveBeenCalled();
   });
 });
+
+it("checks again immediately before each device dispatch", async () => {
+  vi.clearAllMocks();
+  vi.stubEnv("APP_ENV", "production");
+  mocks.subscriptions.mockResolvedValue([
+    { id: "one", endpoint: "https://example.invalid/one", p256dh: "key", auth: "auth", createdAt: new Date() },
+    { id: "two", endpoint: "https://example.invalid/two", p256dh: "key", auth: "auth", createdAt: new Date() },
+  ]);
+  mocks.send.mockImplementation(async () => { vi.stubEnv("APP_ENV", "ci"); return {}; });
+  expect(await sendPushToClubAdmins("club", { title: "Test", body: "Test" })).toMatchObject({
+    total: 2, sent: 1, suppressed: 1, failed: 0, deactivated: 0, deliveryDisabled: true,
+  });
+  expect(mocks.send).toHaveBeenCalledOnce();
+});

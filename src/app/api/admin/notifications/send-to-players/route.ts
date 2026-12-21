@@ -1,4 +1,4 @@
-import { summarizePushResults, suppressedPushResult, type PushResult } from "@/lib/push/deliveryResult";
+import { summarizePushResults, pushHistoryCounts, suppressedPushResult, type PushResult } from "@/lib/push/deliveryResult";
 import { deliveryAllowed, disabledResponse, disabledErrorResponse } from "@/lib/externalDeliveryPolicy.server";
 import { readNotificationMessage } from "@/lib/notificationMessageRequest";
 import { uploadMessageImage } from "@/lib/uploadMessageImage";
@@ -75,10 +75,10 @@ export async function POST(request: NextRequest) {
           if (attachment) Object.assign(payload, { image: attachment.imageUrl, imagePublicId: attachment.imagePublicId });
           const result = await sendPushToMember(player.id, payload, "myteam_message");
           results.push(result);
-          if (result.deliveryDisabled && ((result.historyFailed ?? 0) > 0 || (result.deviceCountErrors ?? 0) > 0)) failedPlayers++;
+
         } catch (error) {
-          failedPlayers += 1;
           if (!deliveryAllowed("web-push")) results.push(suppressedPushResult(null));
+          else failedPlayers += 1;
           console.error("Player notification send error:", error);
         }
       }));
@@ -92,6 +92,7 @@ export async function POST(request: NextRequest) {
       recipients: players.map(player => ({ playerId: player.id, playerName: player.fullName })),
     });
     const summary = summarizePushResults(results);
+    if (summary.deliveryDisabled) failedPlayers += results.filter(result => pushHistoryCounts(result).historyFailed > 0 || (result.deviceCountErrors ?? 0) > 0).length;
     return NextResponse.json({ targetedPlayers: players.length, failedPlayers, summary, ...(summary.deliveryDisabled ? { senderHistory } : {}) });
   } catch (error) {
     console.error("Admin player broadcast error:", error);

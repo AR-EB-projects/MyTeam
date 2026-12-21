@@ -171,7 +171,7 @@ export async function POST(request: NextRequest) {
 
   if (!deliveryAllowed("google") || !deliveryAllowed("cloudinary")) {
     const body = await request.json().catch(() => ({}));
-    if (!String(body.folderId ?? "").trim()) return NextResponse.json({ error: "folderId is required" }, { status: 400 });
+    if (!String(body?.folderId ?? "").trim()) return NextResponse.json({ error: "folderId is required" }, { status: 400 });
     return disabledResponse(!deliveryAllowed("google") ? "google" : "cloudinary");
   }
   let accessToken: string;
@@ -239,7 +239,9 @@ export async function POST(request: NextRequest) {
     const failedFiles: Array<{ fileName: string; reason: string }> = [];
     const updatedPlayers: Array<{ playerId: string; playerName: string; fileName: string }> = [];
 
+    let stoppedByPolicy = false;
     for (const file of driveFiles) {
+      if (!deliveryAllowed("google") || !deliveryAllowed("cloudinary")) { stoppedByPolicy = true; break; }
       const normalizedFileName = normalizePlayerName(file.name);
       if (!normalizedFileName) {
         unmatched += 1;
@@ -277,7 +279,7 @@ export async function POST(request: NextRequest) {
         nextImagePath = await uploadPlayerImageToCloudinary(fileBuffer, cloudinaryName);
       } catch (uploadError) {
         const disabled = disabledErrorResponse(uploadError);
-        if (disabled) return disabled;
+        if (disabled) { stoppedByPolicy = true; break; }
         failedUploads += 1;
         failedFiles.push({
           fileName: file.name,
@@ -291,6 +293,11 @@ export async function POST(request: NextRequest) {
         continue;
       }
 
+      if (!deliveryAllowed("google") || !deliveryAllowed("cloudinary")) {
+        stoppedByPolicy = true;
+        console.info("[integrations] completed upload before import stopped");
+        break;
+      }
       await prisma.$transaction([
         prisma.image.deleteMany({
           where: { playerId: player.id, isAdminView: true },
@@ -327,8 +334,8 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    return NextResponse.json({
-      success: true,
+    const result = {
+      success: !stoppedByPolicy,
       folderId,
       totalFiles: driveFiles.length,
       totalPlayersScanned: players.length,
@@ -344,7 +351,9 @@ export async function POST(request: NextRequest) {
         ambiguousFiles: ambiguousFiles.slice(0, 100),
         failedFiles: failedFiles.slice(0, 100),
       },
-    });
+    };
+    if (stoppedByPolicy) return disabledResponse(!deliveryAllowed("google") ? "google" : "cloudinary", result);
+    return NextResponse.json(result);
   } catch (error) {
     const disabled = disabledErrorResponse(error);
     if (disabled) return disabled;

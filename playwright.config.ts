@@ -1,8 +1,10 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 import webpush from "web-push";
 import { disposableTestDatabaseProblem } from "./scripts/ci/testDatabaseGuard.mjs";
-import { E2E_BASE_URL, E2E_PORT } from "./e2e/fixtures.mjs";
+import { E2E_BASE_URL, E2E_PORT, SYNTHETIC_PROVIDERS } from "./e2e/fixtures.mjs";
 
 // End-to-end tests run the production build (`next start`) against a disposable
 // database with synthetic data (scripts/seed-synthetic.mjs). Run them in a clean
@@ -14,10 +16,20 @@ for (const file of [".env", ".env.local", ".env.production", ".env.production.lo
   if (existsSync(file)) throw new Error(`Remove ${file} or use a clean checkout: the E2E server must not load real credentials.`);
 }
 
+// Each test run gets an independent attempt file with safe aggregate events only.
+if (!process.env.E2E_PROVIDER_ATTEMPTS_FILE) {
+  const directory = mkdtempSync(join(tmpdir(), "myteam-e2e-attempts-"));
+  process.env.E2E_PROVIDER_ATTEMPTS_FILE = join(directory, "attempts");
+  writeFileSync(process.env.E2E_PROVIDER_ATTEMPTS_FILE, "", { mode: 0o600 });
+}
+
 // Synthetic configuration for the server. No external service is configured.
 const vapid = webpush.generateVAPIDKeys();
 const serverEnv = {
   NODE_ENV: "production",
+  APP_ENV: "ci",
+  E2E_PROVIDER_ATTEMPTS_FILE: process.env.E2E_PROVIDER_ATTEMPTS_FILE,
+  ...SYNTHETIC_PROVIDERS,
   NEXT_TELEMETRY_DISABLED: "1",
   DATABASE_URL: databaseUrl!,
   APP_BASE_URL: E2E_BASE_URL,
@@ -41,6 +53,7 @@ export default defineConfig({
   timeout: 30_000,
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
   globalSetup: "./e2e/global-setup.ts",
+  globalTeardown: "./e2e/global-teardown.ts",
   use: {
     baseURL: E2E_BASE_URL,
     serviceWorkers: "block",

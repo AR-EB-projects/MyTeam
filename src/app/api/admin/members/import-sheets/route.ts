@@ -382,6 +382,7 @@ export async function POST(request: NextRequest) {
     const errors: Array<{ row: number; name: string; reason: string }> = [];
 
     for (const row of rows) {
+      if (!deliveryAllowed("google")) return disabledResponse("google", { created, matched, skipped, failed: errors.length, errors });
       if (row.warning && !row.birthDateIso) {
         skipped++;
         errors.push({ row: row.rowIndex, name: row.fullName, reason: row.warning });

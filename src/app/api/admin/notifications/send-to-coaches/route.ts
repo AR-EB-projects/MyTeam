@@ -1,4 +1,4 @@
-import { summarizePushResults, type PushResult } from "@/lib/push/deliveryResult";
+import { summarizePushResults, pushHistoryCounts, withPushHistory, type PushResult } from "@/lib/push/deliveryResult";
 import { deliveryAllowed, disabledResponse, disabledErrorResponse } from "@/lib/externalDeliveryPolicy.server";
 import { NextRequest, NextResponse } from "next/server";
 import { uploadMessageImage } from "@/lib/uploadMessageImage";
@@ -90,6 +90,7 @@ export async function POST(request: NextRequest) {
 
   // Wait for every scope, so that the history records the delivered part when another scope fails.
   const deliveredClubIds = new Set<string>();
+  const savedClubIds = new Set<string>();
   const settledClubs = await Promise.allSettled(
     clubs.map(async (club) => {
       const scopes: Array<{ coachGroupId: string | null; url: string }> = [
@@ -126,8 +127,9 @@ export async function POST(request: NextRequest) {
             coachGroupId: scope.coachGroupId,
             ...attachment,
           });
+            if (saved) savedClubIds.add(club.id);
             if (saved || !sendResult.deliveryDisabled) deliveredClubIds.add(club.id);
-            return sendResult.deliveryDisabled ? { ...sendResult, historySaved: saved ? 1 : 0, historySkipped: saved ? 0 : 1, historyFailed: 0 } : sendResult;
+            return withPushHistory(sendResult, { historySaved: saved ? 1 : 0, historySkipped: saved ? 0 : 1, historyFailed: 0 });
           } catch (error) {
             if (!sendResult.deliveryDisabled) throw error;
             return { ...sendResult, historySaved: 0, historySkipped: 0, historyFailed: 1 };
@@ -140,7 +142,7 @@ export async function POST(request: NextRequest) {
 
       const sendResult = summarizePushResults(scopeResults);
 
-      return { clubId: club.id, ...sendResult };
+      return withPushHistory({ clubId: club.id, ...sendResult }, pushHistoryCounts(sendResult));
     }),
   );
 
@@ -163,5 +165,5 @@ export async function POST(request: NextRequest) {
   const results = settledClubs.map((result) => (result as PromiseFulfilledResult<PushResult & { clubId: string }>).value);
   const summary = summarizePushResults(results);
 
-  return NextResponse.json({ success: true, ...summary, results, ...(summary.deliveryDisabled ? { senderHistory, historySavedClubs: recordedClubIds.length } : {}) });
+  return NextResponse.json({ success: true, ...summary, results, ...(summary.deliveryDisabled ? { senderHistory, historySavedClubs: savedClubIds.size } : {}) });
 }

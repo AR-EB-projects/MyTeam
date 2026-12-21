@@ -1183,7 +1183,7 @@ export default function MemberCardPage({
               });
               if (!response.ok) throw new Error("Failed to check push subscription");
               const payload = await response.json();
-              if (typeof payload?.isActive !== "boolean") {
+              if (typeof payload?.isActive !== "boolean" || (payload.deliveryDisabled !== undefined && payload.deliveryDisabled !== true)) {
                 throw new Error("Invalid push subscription status");
               }
               return { isActive: payload.isActive, deliveryDisabled: payload.deliveryDisabled === true };
@@ -2697,7 +2697,7 @@ export default function MemberCardPage({
               </button>
             ) : null)}
 
-          {canUseNotifications && isIPhoneDevice && !isStandaloneMode && (
+          {canUseNotifications && !pushBlocked && isIPhoneDevice && !isStandaloneMode && (
             <>
               <button
                 className="add-btn add-btn--white-text"
@@ -2755,19 +2755,19 @@ export default function MemberCardPage({
           )}
         </div>
 
-        {canUseNotifications && pushStatus === "error" && (
+        {canUseNotifications && !pushBlocked && pushStatus === "error" && (
           <p className="push-hint" role="status">
             Състоянието на известията не може да се провери.
           </p>
         )}
 
-        {canUseNotifications && pushStatus === "disabled" && !pushLostReason && (
+        {canUseNotifications && !pushBlocked && pushStatus === "disabled" && !pushLostReason && (
           <p className="push-hint">
             Получавайте push известия дори когато браузърът е затворен.
           </p>
         )}
 
-        {canUseNotifications && pushLostReason && (
+        {canUseNotifications && !pushBlocked && pushLostReason && (
           <div className="push-lost-notice" role="status">
             <p className="push-lost-title">Известията на това устройство са спрени</p>
             <p className="push-lost-text">

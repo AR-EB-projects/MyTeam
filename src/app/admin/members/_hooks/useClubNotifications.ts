@@ -465,7 +465,7 @@ export function useClubNotifications({
         const payload = (await response.json()) as { isActive?: unknown; deliveryDisabled?: unknown };
         if (!cancelled) {
           if (payload.deliveryDisabled === true) setLaterDisabled(true);
-          setIsClubPushSubscribed(payload.isActive === true);
+          setIsClubPushSubscribed(payload.isActive === true && (payload.deliveryDisabled === undefined || payload.deliveryDisabled === true));
         }
       } catch (error) {
         console.error("Club push state sync error:", error);

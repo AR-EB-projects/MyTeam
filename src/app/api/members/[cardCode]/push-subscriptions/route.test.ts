@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   existing: vi.fn(),
   save: vi.fn(),
   notify: vi.fn(),
+  deactivate: vi.fn(),
+  hasOther: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({ prisma: {
@@ -14,12 +16,12 @@ vi.mock("@/lib/db", () => ({ prisma: {
 } }));
 vi.mock("@/lib/push/service", () => ({
   savePushSubscription: mocks.save,
-  deactivatePushSubscription: vi.fn(),
-  hasOtherActivePushSubscriptions: vi.fn(),
+  deactivatePushSubscription: mocks.deactivate,
+  hasOtherActivePushSubscriptions: mocks.hasOther,
 }));
 vi.mock("@/lib/push/notifyMemberPushEnabled", () => ({ notifyMemberPushEnabled: mocks.notify }));
 
-import { POST } from "./route";
+import { DELETE, GET, POST } from "./route";
 
 const subscription = { endpoint: "https://push.example/new", keys: { p256dh: "key", auth: "auth" } };
 
@@ -68,3 +70,24 @@ describe("member push subscription save", () => {
 });
 
 afterEach(() => vi.unstubAllEnvs());
+
+it("preserves local status and deletion while blocking registration", async () => {
+  vi.clearAllMocks();
+  vi.stubEnv("APP_ENV", "ci");
+  const base = "http://localhost/api/members/card/push-subscriptions";
+  const context = { params: Promise.resolve({ cardCode: "card" }) };
+  expect((await GET(new NextRequest(base + "?statusOnly=1"), context)).status).toBe(400);
+  expect(mocks.card).not.toHaveBeenCalled();
+  mocks.card.mockResolvedValue({ playerId: "player-1" });
+  mocks.existing.mockResolvedValue({ isActive: true, playerId: "player-1" });
+  const result = await GET(new NextRequest(base + "?endpoint=" + encodeURIComponent(subscription.endpoint)), context);
+  expect(await result.json()).toEqual({ success: true, isActive: true, deliveryDisabled: true });
+  expect(result.headers.get("cache-control")).toBe("no-store");
+  expect((await post({ subscription })).status).toBe(503);
+  expect(mocks.save).not.toHaveBeenCalled();
+  expect(mocks.notify).not.toHaveBeenCalled();
+  mocks.hasOther.mockResolvedValue(false);
+  const removed = await DELETE(new NextRequest(base, { method: "DELETE", body: JSON.stringify({ endpoint: subscription.endpoint }) }), context);
+  expect(await removed.json()).toEqual({ success: true, shouldUnsubscribeBrowser: true });
+  expect(mocks.deactivate).toHaveBeenCalledWith(subscription.endpoint, "player-1");
+});

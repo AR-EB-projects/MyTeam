@@ -73,3 +73,15 @@ describe("bug report push subscription API", () => {
 });
 
 afterEach(() => vi.unstubAllEnvs());
+
+it("blocks registration while preserving active status and authorized deletion", async () => {
+  vi.stubEnv("APP_ENV", "ci");
+  expect((await GET(new NextRequest(BASE + "?statusOnly=1", { headers: { cookie: "admin_session=t" } }))).status).toBe(400);
+  const response = await GET(new NextRequest(`${BASE}?endpoint=${encodeURIComponent(ENDPOINT)}`, { headers: { cookie: "admin_session=t" } }));
+  expect(await response.json()).toEqual({ isActive: true, deliveryDisabled: true });
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect((await POST(send("POST", { subscription }))).status).toBe(503);
+  expect(mocks.save).not.toHaveBeenCalled();
+  expect((await DELETE(send("DELETE", { endpoint: ENDPOINT }))).status).toBe(200);
+  expect(mocks.deactivate).toHaveBeenCalledWith(ENDPOINT);
+});

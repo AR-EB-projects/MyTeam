@@ -63,7 +63,7 @@ export function BugReportPushToggle({ deliveryDisabled }: { deliveryDisabled: bo
         const body = (await response.json().catch(() => null)) as { isActive?: unknown; deliveryDisabled?: unknown } | null;
         if (!controller.signal.aborted) {
           if (response.ok && body?.deliveryDisabled === true) setLaterDisabled(true);
-          setState(response.ok && body?.isActive === true ? "on" : "off");
+          setState(response.ok && body?.isActive === true && (body.deliveryDisabled === undefined || body.deliveryDisabled === true) ? "on" : "off");
         }
       } catch {
         if (!controller.signal.aborted) setState("off");

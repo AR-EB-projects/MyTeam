@@ -16,9 +16,29 @@ export interface PushResult {
   historyFailed?: number;
 }
 
+type HistoryCounts = Pick<PushResult, "historySaved" | "historySkipped" | "historyFailed">;
+const localHistory = new WeakMap<PushResult, HistoryCounts>();
+
+// Keep confirmed local outcomes available to server aggregate results. Production
+// responses keep their original fields, including when a later scope is denied.
+export function withPushHistory<T extends PushResult>(result: T, history: HistoryCounts): T {
+  localHistory.set(result, history);
+  if (result.deliveryDisabled) Object.assign(result, history);
+  return result;
+}
+
+export function pushHistoryCounts(result: PushResult): Required<HistoryCounts> {
+  const local = localHistory.get(result);
+  return {
+    historySaved: result.historySaved ?? local?.historySaved ?? 0,
+    historySkipped: result.historySkipped ?? local?.historySkipped ?? 0,
+    historyFailed: result.historyFailed ?? local?.historyFailed ?? 0,
+  };
+}
+
 export const emptyPushResult = (): PushResult => ({ total: 0, sent: 0, failed: 0, deactivated: 0 });
 
-export function suppressedPushResult(total: number | null, history: Pick<PushResult, "historySaved" | "historySkipped" | "historyFailed"> = {}) {
+export function suppressedPushResult(total: number | null, history: HistoryCounts = {}) {
   const result: PushResult = {
     total, sent: 0, failed: 0, deactivated: 0,
     suppressed: total, deliveryDisabled: true, deviceCountErrors: total === null ? 1 : 0,
@@ -28,7 +48,7 @@ export function suppressedPushResult(total: number | null, history: Pick<PushRes
   return result;
 }
 
-export async function countSuppressedPush(count: () => Promise<number>, history: Pick<PushResult, "historySaved" | "historySkipped" | "historyFailed"> = {}) {
+export async function countSuppressedPush(count: () => Promise<number>, history: HistoryCounts = {}) {
   try {
     return suppressedPushResult(await count(), history);
   } catch {
@@ -43,8 +63,8 @@ export async function dispatchPush(subscription: webpush.PushSubscription, body:
   return true;
 }
 
-export function completePushResult(result: PushResult, suppressed: number, history: Pick<PushResult, "historySaved" | "historySkipped" | "historyFailed"> = {}): PushResult {
-  if (suppressed === 0 && deliveryAllowed("web-push")) return result;
+export function completePushResult(result: PushResult, suppressed: number, history: HistoryCounts = {}): PushResult {
+  if (suppressed === 0 && deliveryAllowed("web-push")) return withPushHistory(result, history);
   console.info("[integrations] web-push suppressed", { suppressed });
   return { ...result, suppressed, deliveryDisabled: true, deviceCountErrors: 0, historySaved: 0, historySkipped: 0, historyFailed: 0, ...history };
 }
@@ -62,15 +82,16 @@ export function summarizePushResults(results: PushResult[], disabled = !delivery
     knownTotal += result.knownTotal ?? result.total ?? 0;
     knownSuppressed += result.knownSuppressed ?? result.suppressed ?? 0;
     deviceCountErrors += result.deviceCountErrors ?? 0;
-    historySaved += result.historySaved ?? 0;
-    historySkipped += result.historySkipped ?? 0;
-    historyFailed += result.historyFailed ?? 0;
+    const history = pushHistoryCounts(result);
+    historySaved += history.historySaved;
+    historySkipped += history.historySkipped;
+    historyFailed += history.historyFailed;
     sum.sent += result.sent;
     sum.failed += result.failed;
     sum.deactivated += result.deactivated;
   }
   sum.total = deviceCountErrors ? null : knownTotal;
-  if (!disabled) return sum;
+  if (!disabled) return withPushHistory(sum, { historySaved, historySkipped, historyFailed });
   return {
     ...sum, deliveryDisabled: true, suppressed: deviceCountErrors ? null : knownSuppressed,
     deviceCountErrors, historySaved, historySkipped, historyFailed,

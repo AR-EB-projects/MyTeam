@@ -211,6 +211,7 @@ export function MemberProfileEditorDialog({
               </label>
               <label style={{ display: "grid", gap: "6px" }}>
                 <span className="pm-info-lbl">Нова снимка</span>
+                {mediaUploadDisabled && <span className="pm-info-lbl">Качването на снимки е изключено в тази среда.</span>}
                 <input
                   type="file" disabled={mediaUploadDisabled}
                   accept="image/*"

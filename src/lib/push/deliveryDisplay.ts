@@ -44,7 +44,10 @@ export function describeBlockedDelivery(result: DeliveryDisplayResult) {
 export type ScheduleSaveResult = { error?: string; warning?: string; deliveryDisabled?: boolean; notifications?: DeliveryDisplayResult | null };
 
 export function parseScheduleSaveResult(value: unknown): ScheduleSaveResult | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as ScheduleSaveResult : null;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const result = value as ScheduleSaveResult;
+  if (result.notifications != null && (typeof result.notifications !== "object" || Array.isArray(result.notifications))) return null;
+  return result;
 }
 
 export function scheduleSaveMessage(result: ScheduleSaveResult | null, deliveryDisabled: boolean, original: string) {

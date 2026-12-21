@@ -52,3 +52,21 @@ it("rejects partial permission grants and hides provider errors", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ error: { message: "SECRET" } }, { status: 400 })));
   await expect(exchangeFacebookCode("CODE")).rejects.toThrow("Facebook authorization failed");
 });
+
+it("blocks the token exchange before settings and before a later pagination request", async () => {
+  vi.stubEnv("APP_ENV", "ci");
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  await expect(exchangeFacebookCode("synthetic")).rejects.toMatchObject({ code: "INTEGRATION_DISABLED" });
+  expect(fetch).not.toHaveBeenCalled();
+  vi.stubEnv("APP_ENV", "production");
+  fetch.mockResolvedValueOnce(Response.json({ access_token: "synthetic" }))
+    .mockResolvedValueOnce(Response.json({ access_token: "synthetic" }))
+    .mockResolvedValueOnce(Response.json({ data: ["pages_show_list", "pages_read_engagement", "pages_manage_posts"].map(permission => ({ permission, status: "granted" })) }))
+    .mockImplementationOnce(async () => {
+      vi.stubEnv("APP_ENV", "ci");
+      return Response.json({ data: [], paging: { next: "https://example.invalid", cursors: { after: "synthetic" } } });
+    });
+  await expect(exchangeFacebookCode("synthetic")).rejects.toMatchObject({ code: "INTEGRATION_DISABLED" });
+  expect(fetch).toHaveBeenCalledTimes(4);
+});

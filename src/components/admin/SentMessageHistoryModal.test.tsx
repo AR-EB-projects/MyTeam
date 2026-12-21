@@ -26,7 +26,7 @@ describe("SentMessageCard", () => {
     const html = renderToStaticMarkup(<SentMessageCard message={base} view="admin" />);
     expect(html).toContain("До състезатели");
     expect(html).toContain("Клуб: </span>ФК Левски");
-    expect(html).toContain("Получатели (14): </span>Иван, Мария +12");
+    expect(html).toContain("Записани целеви получатели (14): </span>Иван, Мария +12");
     expect(html).toContain("26.11.2026 18:05");
   });
 
