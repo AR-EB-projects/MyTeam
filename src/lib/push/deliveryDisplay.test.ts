@@ -28,3 +28,20 @@ it("accepts known and unknown confirmed totals", () => {
   expect(hasDeliverySummary({ total: 0, sent: 0, failed: 0 })).toBe(true);
   expect(hasDeliverySummary({ total: null, suppressed: null, sent: 0, failed: 0, deliveryDisabled: true, historySaved: 1, historySkipped: 0, historyFailed: 0, deviceCountErrors: 1 })).toBe(true);
 });
+
+it.each([
+  { total: 2, sent: 0, failed: 0 },
+  { total: 1, sent: -1, failed: 2 },
+  { total: 0.5, sent: 0.5, failed: 0 },
+  { total: 2, sent: 0, failed: 0, suppressed: 1, deliveryDisabled: true, historySaved: 0, historySkipped: 0, historyFailed: 1, deviceCountErrors: 0 },
+  { total: 2, sent: 0, failed: 0, suppressed: null, deliveryDisabled: true, historySaved: 0, historySkipped: 0, historyFailed: 1, deviceCountErrors: 1 },
+  { total: null, sent: 0, failed: 0, suppressed: null, knownTotal: 2, knownSuppressed: 1, deliveryDisabled: true, historySaved: 0, historySkipped: 0, historyFailed: 1, deviceCountErrors: 1 },
+])("rejects inconsistent delivery counts", value => {
+  expect(hasDeliverySummary(value)).toBe(false);
+});
+
+it("accepts a consistent production result and a partially suppressed result", () => {
+  expect(hasDeliverySummary({ total: 2, sent: 1, failed: 1 })).toBe(true);
+  expect(hasDeliverySummary({ total: 4, sent: 1, failed: 1, suppressed: 2, deliveryDisabled: true, historySaved: 1, historySkipped: 0, historyFailed: 0, deviceCountErrors: 0 })).toBe(true);
+  expect(hasDeliverySummary({ total: null, sent: 1, failed: 0, suppressed: null, knownTotal: 2, knownSuppressed: 1, deliveryDisabled: true, historySaved: 1, historySkipped: 0, historyFailed: 0, deviceCountErrors: 1 })).toBe(true);
+});

@@ -43,15 +43,28 @@ export function describeBlockedDelivery(result: DeliveryDisplayResult) {
 
 export const unknownDeliveryMessage = "Резултатът за известията е неизвестен.";
 
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 export function hasDeliverySummary(result: unknown): result is DeliveryDisplayResult {
   if (!result || typeof result !== "object") return false;
   const summary = result as DeliveryDisplayResult;
-  if (typeof summary.sent !== "number" || typeof summary.failed !== "number") return false;
-  if (summary.deliveryDisabled !== true) return typeof summary.total === "number" && summary.suppressed === undefined;
-  return (typeof summary.total === "number" || summary.total === null) &&
-    (typeof summary.suppressed === "number" || summary.suppressed === null) &&
-    typeof summary.historySaved === "number" && typeof summary.historySkipped === "number" &&
-    typeof summary.historyFailed === "number" && typeof summary.deviceCountErrors === "number";
+  const { total, sent, failed, suppressed, deliveryDisabled } = summary;
+  if (!isCount(sent) || !isCount(failed)) return false;
+  if (deliveryDisabled !== true) {
+    return (deliveryDisabled === undefined || deliveryDisabled === false) &&
+      suppressed === undefined && isCount(total) && total === sent + failed;
+  }
+  if (!isCount(summary.historySaved) || !isCount(summary.historySkipped) ||
+      !isCount(summary.historyFailed) || !isCount(summary.deviceCountErrors)) return false;
+  if (total === null) {
+    if (suppressed !== null) return false;
+    if (summary.knownTotal === undefined && summary.knownSuppressed === undefined) return true;
+    return isCount(summary.knownTotal) && isCount(summary.knownSuppressed) &&
+      summary.knownTotal === sent + failed + summary.knownSuppressed;
+  }
+  return isCount(total) && isCount(suppressed) && total === sent + failed + suppressed;
 }
 
 export type ScheduleSaveResult = { error?: string; warning?: string; deliveryDisabled?: boolean; notifications?: DeliveryDisplayResult | null };
