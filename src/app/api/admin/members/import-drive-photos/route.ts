@@ -1,3 +1,4 @@
+import { deliveryAllowed, disabledResponse, disabledErrorResponse, requireDelivery } from "@/lib/externalDeliveryPolicy.server";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { verifyAdminToken } from "@/lib/adminAuth";
@@ -63,6 +64,7 @@ function getPlayerUploadPublicId(name: string): string {
 async function fetchDriveFileBuffer(fileId: string, accessToken: string): Promise<Buffer> {
   const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`;
 
+  requireDelivery("google");
   const response = await fetch(url, {
     method: "GET",
     headers: { Authorization: `Bearer ${accessToken}` },
@@ -136,6 +138,7 @@ async function fetchDriveFilesFromFolder(folderId: string, accessToken: string):
       params.set("pageToken", pageToken);
     }
 
+    requireDelivery("google");
     const response = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
       method: "GET",
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -166,10 +169,17 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  if (!deliveryAllowed("google") || !deliveryAllowed("cloudinary")) {
+    const body = await request.json().catch(() => ({}));
+    if (!String(body.folderId ?? "").trim()) return NextResponse.json({ error: "folderId is required" }, { status: 400 });
+    return disabledResponse(!deliveryAllowed("google") ? "google" : "cloudinary");
+  }
   let accessToken: string;
   try {
     accessToken = await getGoogleServiceAccountToken();
   } catch (err) {
+    const disabled = disabledErrorResponse(err);
+    if (disabled) return disabled;
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Google credentials error" },
       { status: 503 },
@@ -266,6 +276,8 @@ export async function POST(request: NextRequest) {
         const cloudinaryName = player.fullName.trim() || file.name;
         nextImagePath = await uploadPlayerImageToCloudinary(fileBuffer, cloudinaryName);
       } catch (uploadError) {
+        const disabled = disabledErrorResponse(uploadError);
+        if (disabled) return disabled;
         failedUploads += 1;
         failedFiles.push({
           fileName: file.name,
@@ -334,6 +346,8 @@ export async function POST(request: NextRequest) {
       },
     });
   } catch (error) {
+    const disabled = disabledErrorResponse(error);
+    if (disabled) return disabled;
     console.error("Drive photo import error:", error);
     return NextResponse.json(
       { error: "Failed to import photos from Google Drive" },

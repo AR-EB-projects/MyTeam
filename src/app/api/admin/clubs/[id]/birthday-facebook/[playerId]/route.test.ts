@@ -19,7 +19,7 @@ function request(method = "GET", body: unknown = payload, options: { cookie?: bo
     ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
   });
 }
-beforeEach(() => {
+beforeEach(() => { vi.stubEnv("APP_ENV", "production");
   vi.resetAllMocks();
   vi.stubEnv("FACEBOOK_PAGES", JSON.stringify({ [clubId]: { pageId: "123", pageName: "Club Page", accessToken: "SECRET" } }));
   mocks.auth.mockResolvedValue({ sub: "coach", roles: ["coach"], defaultClubId: null });

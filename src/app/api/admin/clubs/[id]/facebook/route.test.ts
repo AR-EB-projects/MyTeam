@@ -11,7 +11,7 @@ const context = { params: Promise.resolve({ id: club }) };
 function request(action?: string, pageId?: string, origin = "https://myteam.example") {
   return new NextRequest(`https://myteam.example/api/admin/clubs/${club}/facebook`, { method: action ? "POST" : "GET", headers: { cookie: `admin_session=SESSION; facebook_connect=${state}`, origin, "Content-Type": "application/json" }, ...(action ? { body: JSON.stringify({ action, pageId }) } : {}) });
 }
-beforeEach(() => {
+beforeEach(() => { vi.stubEnv("APP_ENV", "production");
   vi.resetAllMocks();
   vi.stubEnv("FACEBOOK_APP_ID", "123"); vi.stubEnv("FACEBOOK_APP_SECRET", "APP_SECRET"); vi.stubEnv("FACEBOOK_APP_URL", "https://myteam.example"); vi.stubEnv("FACEBOOK_TOKEN_ENCRYPTION_KEY", "ab".repeat(32)); vi.stubEnv("FACEBOOK_PAGES", "");
   m.auth.mockResolvedValue({ sub: "coach", roles: ["coach"], defaultClubId: club }); m.club.mockResolvedValue({ id: club }); m.connection.mockResolvedValue(null); m.find.mockResolvedValue(null); m.remove.mockResolvedValue({ count: 0 }); m.claim.mockResolvedValue({ count: 1 }); m.save.mockResolvedValue({});

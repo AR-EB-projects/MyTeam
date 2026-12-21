@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { exchangeFacebookCode, facebookSettings, resolveFacebookPageConfig, seal, unseal } from "./connection";
 const mocks = vi.hoisted(() => ({ find: vi.fn() }));
 vi.mock("@/lib/db", () => ({ prisma: { facebookPageConnection: { findUnique: mocks.find } } }));
-beforeEach(() => {
+beforeEach(() => { vi.stubEnv("APP_ENV", "production");
   vi.resetAllMocks();
   vi.stubEnv("FACEBOOK_APP_ID", "123"); vi.stubEnv("FACEBOOK_APP_SECRET", "APP_SECRET");
   vi.stubEnv("FACEBOOK_APP_URL", "https://myteam.example"); vi.stubEnv("FACEBOOK_TOKEN_ENCRYPTION_KEY", "ab".repeat(32));

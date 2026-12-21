@@ -1,3 +1,4 @@
+import { requireDelivery } from "@/lib/externalDeliveryPolicy.server";
 import { applyCloudinaryTransformToUrl, buildCloudinaryUrlFromUploadPath } from "@/lib/cloudinaryImagePath";
 
 export interface FacebookPageConfig {
@@ -52,6 +53,7 @@ export class FacebookPublishError extends Error {
 
 /** Exactly one external request. Network failures may have published: never retry them automatically. */
 export async function publishBirthdayPhoto(config: FacebookPageConfig, message: string, photoUrl: string): Promise<string> {
+  requireDelivery("facebook");
   try {
     const response = await fetch(`https://graph.facebook.com/${config.apiVersion}/${config.pageId}/photos`, {
       method: "POST",

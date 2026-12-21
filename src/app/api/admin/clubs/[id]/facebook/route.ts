@@ -1,3 +1,5 @@
+import { hasTrustedOrigin } from "@/lib/requestOrigin";
+import { deliveryAllowed, disabledResponse, disabledErrorResponse, requireDelivery } from "@/lib/externalDeliveryPolicy.server";
 import { randomBytes } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
@@ -22,6 +24,7 @@ export async function GET(request: NextRequest, context: Context) {
     const { id } = await context.params;
     const auth = await authorizeFacebookClub(request, id);
     if (auth instanceof NextResponse) return auth;
+    if (!deliveryAllowed("facebook")) return json({ ready: false, connectionUrl: null, page: null, choices: [], choosing: false, disabled: true });
     const config = await resolveFacebookPageConfig(id);
     const pending = await choices(request, id, auth.token);
     let ready = true;
@@ -33,6 +36,21 @@ export async function GET(request: NextRequest, context: Context) {
 
 export async function POST(request: NextRequest, context: Context) {
   try {
+    if (!deliveryAllowed("facebook")) {
+      if (!hasTrustedOrigin(request, true) || request.headers.get("sec-fetch-site") === "cross-site") {
+        return json({ error: "Заявката трябва да бъде изпратена от страницата на MyTeam." }, 403);
+      }
+      const { id } = await context.params;
+      const auth = await authorizeFacebookClub(request, id);
+      if (auth instanceof NextResponse) return auth;
+      const body = await request.json().catch(() => null);
+      if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "Invalid request" }, 400);
+      if (!["start", "select", "disconnect"].includes(body.action)) return json({ error: "Invalid action" }, 400);
+      if (body.action === "select" && (typeof body.pageId !== "string" || !/^\d+$/.test(body.pageId))) {
+        return json({ error: "Invalid request" }, 400);
+      }
+      return disabledResponse("facebook");
+    }
     const settings = facebookSettings();
     const { id: clubId } = await context.params;
     if (request.headers.get("origin") !== settings.origin) return json({
@@ -45,11 +63,14 @@ export async function POST(request: NextRequest, context: Context) {
     if (auth instanceof NextResponse) return auth;
     let body: { action?: string; pageId?: string };
     try { body = await request.json(); if (!body || typeof body !== "object") throw new Error(); } catch { return json({ error: "Invalid request" }, 400); }
+    requireDelivery("facebook");
     if (body.action === "start") {
       // Expired candidates contain tokens: remove them on subsequent connection starts.
       await prisma.facebookConnectAttempt.deleteMany({ where: { OR: [{ expiresAt: { lt: new Date() } }, { clubId, sessionHash: sessionHash(auth.token) }] } });
+      requireDelivery("facebook");
       const state = randomBytes(32).toString("hex");
       await prisma.facebookConnectAttempt.create({ data: { id: state, clubId, sessionHash: sessionHash(auth.token), expiresAt: new Date(Date.now() + 10 * 60 * 1000) } });
+      requireDelivery("facebook");
       const url = new URL(`https://www.facebook.com/${settings.version}/dialog/oauth`);
       url.search = new URLSearchParams({ client_id: settings.appId, redirect_uri: settings.redirectUri, state, response_type: "code", scope: "pages_show_list,pages_read_engagement,pages_manage_posts", auth_type: "rerequest" }).toString();
       const response = json({ url: url.toString() });
@@ -60,6 +81,7 @@ export async function POST(request: NextRequest, context: Context) {
       const pending = await choices(request, clubId, auth.token);
       const page = pending?.pages.find(p => p.id === body.pageId);
       if (!pending || !page) return json({ error: "Изборът е изтекъл. Свържете се отново." }, 409);
+      requireDelivery("facebook");
       await prisma.$transaction(async tx => {
         const claim = await tx.facebookConnectAttempt.updateMany({ where: { id: pending.attempt.id, status: "choosing", expiresAt: { gt: new Date() } }, data: { status: "used", encryptedPages: null } });
         if (!claim.count) throw new Error("Connection already consumed");
@@ -82,5 +104,5 @@ export async function POST(request: NextRequest, context: Context) {
       return response;
     }
     return json({ error: "Invalid action" }, 400);
-  } catch { return json({ error: "Facebook връзката не бе променена. Проверете настройките и опитайте отново." }, 500); }
+  } catch (error) { return disabledErrorResponse(error) ?? json({ error: "Facebook връзката не бе променена. Проверете настройките и опитайте отново." }, 500); }
 }

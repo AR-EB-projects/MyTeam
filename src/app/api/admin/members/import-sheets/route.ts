@@ -1,3 +1,4 @@
+import { deliveryAllowed, disabledResponse, disabledErrorResponse, requireDelivery } from "@/lib/externalDeliveryPolicy.server";
 import { reconcileImportedParentPhone } from "@/lib/importParentPhone";
 import { normalizePhone, isValidPhone } from "@/lib/phone";
 import { canAccessTrainingClub } from "@/lib/exercise/access";
@@ -123,6 +124,7 @@ function parseSheetRows(values: string[][]): { rows: ParsedPlayerRow[]; headers?
 async function fetchSheetValues(spreadsheetId: string): Promise<string[][]> {
   const accessToken = await getGoogleServiceAccountToken();
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/A1:Z`;
+  requireDelivery("google");
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
     cache: "no-store",
@@ -230,6 +232,7 @@ export async function GET(request: NextRequest) {
     if (club) clubBillingInfo = club;
   }
 
+  if (!deliveryAllowed("google")) return disabledResponse("google");
   try {
     const values = await fetchSheetValues(spreadsheetId);
     const { rows, headers, phoneColumn, error } = parseSheetRows(values);
@@ -247,6 +250,8 @@ export async function GET(request: NextRequest) {
         : {}),
     });
   } catch (err) {
+    const disabled = disabledErrorResponse(err);
+    if (disabled) return disabled;
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to read sheet" },
       { status: 502 },
@@ -355,8 +360,10 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  if (!deliveryAllowed("google")) return disabledResponse("google");
   try {
     const values = await fetchSheetValues(spreadsheetId);
+    requireDelivery("google");
     const { rows, error } = parseSheetRows(values);
     if (error) return NextResponse.json({ error }, { status: 422 });
 
@@ -408,6 +415,8 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ created, matched, skipped, failed: errors.length, errors });
   } catch (err) {
+    const disabled = disabledErrorResponse(err);
+    if (disabled) return disabled;
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Import failed" },
       { status: 502 },

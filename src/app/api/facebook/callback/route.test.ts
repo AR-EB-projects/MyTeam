@@ -11,7 +11,7 @@ const club = "10000000-0000-4000-8000-000000000001";
 function request(query = `state=${state}&code=CODE`, cookie = state) {
   return new NextRequest(`https://myteam.example/api/facebook/callback?${query}`, { headers: { cookie: `admin_session=SESSION; facebook_connect=${cookie}` } });
 }
-beforeEach(() => {
+beforeEach(() => { vi.stubEnv("APP_ENV", "production");
   vi.resetAllMocks();
   vi.stubEnv("FACEBOOK_APP_ID", "123"); vi.stubEnv("FACEBOOK_APP_SECRET", "APP_SECRET"); vi.stubEnv("FACEBOOK_APP_URL", "https://myteam.example"); vi.stubEnv("FACEBOOK_TOKEN_ENCRYPTION_KEY", "ab".repeat(32));
   m.auth.mockResolvedValue({ sub: "coach", roles: ["coach"], defaultClubId: club }); m.club.mockResolvedValue({ id: club });

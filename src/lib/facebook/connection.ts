@@ -1,3 +1,4 @@
+import { requireDelivery } from "@/lib/externalDeliveryPolicy.server";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { prisma } from "@/lib/db";
 import { getFacebookPageConfig, type FacebookPageConfig } from "./birthday";
@@ -49,6 +50,7 @@ export async function resolveFacebookPageConfig(clubId: string): Promise<Faceboo
 }
 
 async function graph(path: string, token?: string, parameters?: URLSearchParams): Promise<Record<string, unknown>> {
+  requireDelivery("facebook");
   const { version } = facebookSettings();
   const url = new URL(`https://graph.facebook.com/${version}/${path}`);
   const response = await fetch(url, {
@@ -63,6 +65,7 @@ async function graph(path: string, token?: string, parameters?: URLSearchParams)
 }
 
 export async function exchangeFacebookCode(code: string): Promise<PageChoice[]> {
+  requireDelivery("facebook");
   const settings = facebookSettings();
   const result = await graph("oauth/access_token", undefined, new URLSearchParams({ client_id: settings.appId, client_secret: settings.appSecret, redirect_uri: settings.redirectUri, code }));
   if (typeof result.access_token !== "string") throw new Error("Missing Facebook token");
