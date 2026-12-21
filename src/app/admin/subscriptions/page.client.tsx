@@ -78,10 +78,10 @@ export default function SubscriptionsPageClient({ deliveryDisabled }: { delivery
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...body, expectedVersion: club.subscription?.version ?? 0 }),
       });
-      const result = await response.json() as { error?: string; warning?: string; notification?: DeliveryDisplayResult };
-      if (!response.ok) {
+      const result = await response.json().catch(() => null) as { ok?: boolean; error?: string; warning?: string; notification?: DeliveryDisplayResult } | null;
+      if (!response.ok || result?.ok !== true) {
         if (response.status === 409) await load();
-        throw new Error(result.error ?? "Промяната не е запазена.");
+        throw new Error(result?.error ?? "Промяната не е запазена.");
       }
       setMessage(subscriptionSaveMessage(result, deliveryDisabled));
       setEditor(null);

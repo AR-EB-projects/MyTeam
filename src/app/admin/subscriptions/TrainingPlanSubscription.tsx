@@ -31,8 +31,8 @@ async function json<T>(url: string, body?: Record<string, unknown>): Promise<T> 
   } : {
     cache: 'no-store'
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error ?? 'Промяната не е запазена.');
+  const result = body ? await response.json().catch(() => null) : await response.json();
+  if (!response.ok || (body && result?.ok !== true)) throw new Error(result?.error ?? 'Промяната не е запазена.');
   return result;
 }
 export function SharedTrainingPlanPrices({
