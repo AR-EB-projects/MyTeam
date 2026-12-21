@@ -17,7 +17,7 @@ import type { ClubRow } from "./_types/club";
 import PlayerNotificationForm from "./PlayerNotificationForm";
 import "./page.css";
 
-export default function AdminPlayersPage() {
+export default function AdminPlayersPage({ deliveryDisabled }: { deliveryDisabled: boolean }) {
   const router = useRouter();
   const [clubs, setClubs] = useState<ClubRow[]>([]);
   const [clubsSearch, setClubsSearch] = useState("");
@@ -247,7 +247,7 @@ export default function AdminPlayersPage() {
           Сигнали от потребители
         </button>
 
-        <BugReportPushToggle />
+        <BugReportPushToggle deliveryDisabled={deliveryDisabled} />
 
         {/* <DemoNotificationPanel clubs={clubs} clubsLoading={clubsLoading} /> */}
 

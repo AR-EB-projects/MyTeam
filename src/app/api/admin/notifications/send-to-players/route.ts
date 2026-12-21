@@ -1,3 +1,4 @@
+import { summarizePushResults, suppressedPushResult, type PushResult } from "@/lib/push/deliveryResult";
 import { deliveryAllowed, disabledResponse, disabledErrorResponse } from "@/lib/externalDeliveryPolicy.server";
 import { readNotificationMessage } from "@/lib/notificationMessageRequest";
 import { uploadMessageImage } from "@/lib/uploadMessageImage";
@@ -63,7 +64,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const summary = { total: 0, sent: 0, failed: 0, deactivated: 0 };
+    const results: PushResult[] = [];
     let failedPlayers = 0;
     // Bound concurrency when broadcasting across every club.
     for (let offset = 0; offset < players.length; offset += 20) {
@@ -73,17 +74,16 @@ export async function POST(request: NextRequest) {
             url: player.cards[0] ? `/member/${player.cards[0].cardCode}` : "/" });
           if (attachment) Object.assign(payload, { image: attachment.imageUrl, imagePublicId: attachment.imagePublicId });
           const result = await sendPushToMember(player.id, payload, "myteam_message");
-          summary.total += result.total;
-          summary.sent += result.sent;
-          summary.failed += result.failed;
-          summary.deactivated += result.deactivated;
+          results.push(result);
+          if (result.deliveryDisabled && ((result.historyFailed ?? 0) > 0 || (result.deviceCountErrors ?? 0) > 0)) failedPlayers++;
         } catch (error) {
           failedPlayers += 1;
+          if (!deliveryAllowed("web-push")) results.push(suppressedPushResult(null));
           console.error("Player notification send error:", error);
         }
       }));
     }
-    await recordSentMessage({
+    const senderHistory = await recordSentMessage({
       senderUserId: session.sub,
       audience: "players",
       body: message.trim(),
@@ -91,7 +91,8 @@ export async function POST(request: NextRequest) {
       clubIds: players.map(player => player.clubId),
       recipients: players.map(player => ({ playerId: player.id, playerName: player.fullName })),
     });
-    return NextResponse.json({ targetedPlayers: players.length, failedPlayers, summary });
+    const summary = summarizePushResults(results);
+    return NextResponse.json({ targetedPlayers: players.length, failedPlayers, summary, ...(summary.deliveryDisabled ? { senderHistory } : {}) });
   } catch (error) {
     console.error("Admin player broadcast error:", error);
     return NextResponse.json({ error: "Неуспешно изпращане на известия." }, { status: 500 });

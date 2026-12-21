@@ -1,3 +1,4 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
 import { TRAINING_SELECTION_WINDOW_DAYS } from "@/lib/trainingScheduleWindow";
 import { denyTrainingWrite } from "@/lib/trainingWriteAccess";
 import { NextRequest, NextResponse } from "next/server";
@@ -701,6 +702,7 @@ export async function PUT(
       trainingFieldSelections,
       trainingWindowDays: TRAINING_SELECTION_WINDOW_DAYS,
       notifications,
+      ...(!deliveryAllowed("web-push") ? { deliveryDisabled: true } : {}),
     });
   }
 
@@ -723,6 +725,7 @@ export async function PUT(
   );
 
   return NextResponse.json({
+    ...(!deliveryAllowed("web-push") ? { deliveryDisabled: true } : {}),
     ...updated,
     teamGroup,
     trainingDates,

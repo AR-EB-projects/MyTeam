@@ -1,5 +1,7 @@
 ﻿"use client";
 
+import { describeBlockedDelivery } from "@/lib/push/deliveryDisplay";
+
 import { TimeInput } from "@/components/TimeInput";
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
@@ -138,7 +140,7 @@ export default function AdminNotificationsPage() {
         );
       }
 
-      setSuccessMessage("Известието е изпратено.");
+      setSuccessMessage(payload.summary?.deliveryDisabled ? describeBlockedDelivery(payload.summary) : "Известието е изпратено.");
     } catch (error) {
       console.error("Manual notification send error:", error);
       setErrorMessage(

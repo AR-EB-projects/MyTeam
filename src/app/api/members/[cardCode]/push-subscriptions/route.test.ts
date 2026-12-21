@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 const mocks = vi.hoisted(() => ({
@@ -35,6 +35,7 @@ function post(body: unknown) {
 
 describe("member push subscription save", () => {
   beforeEach(() => {
+    vi.stubEnv("APP_ENV", "production");
     vi.clearAllMocks();
     mocks.card.mockResolvedValue({ playerId: "player-1" });
     mocks.existing.mockResolvedValue(null);
@@ -65,3 +66,5 @@ describe("member push subscription save", () => {
     expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ replacesEndpoint: null }));
   });
 });
+
+afterEach(() => vi.unstubAllEnvs());

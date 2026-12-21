@@ -1,3 +1,4 @@
+import { summarizePushResults, type PushResult } from "@/lib/push/deliveryResult";
 import { prisma } from "@/lib/db";
 import { saveMemberNotificationHistory } from "@/lib/push/history";
 import { sendPushToMember } from "@/lib/push/service";
@@ -42,12 +43,7 @@ export interface DailyBirthdayResult {
   targetMembers: number;
   alreadySentToday: number;
   agesUpdated: number;
-  pushSummary: {
-    total: number;
-    sent: number;
-    failed: number;
-    deactivated: number;
-  };
+  pushSummary: PushResult;
 }
 
 export async function runDailyBirthdayNotifications(
@@ -135,10 +131,7 @@ export async function runDailyBirthdayNotifications(
   const alreadySentIds = new Set(alreadySentRows.map((r) => r.playerId));
   const targetPlayers = birthdayPlayers.filter((p) => !alreadySentIds.has(p.id));
 
-  let totalPush = 0;
-  let sentPush = 0;
-  let failedPush = 0;
-  let deactivatedPush = 0;
+  const results: PushResult[] = [];
 
   for (let i = 0; i < targetPlayers.length; i += MEMBER_PROCESSING_CONCURRENCY) {
     const batch = targetPlayers.slice(i, i + MEMBER_PROCESSING_CONCURRENCY);
@@ -151,12 +144,8 @@ export async function runDailyBirthdayNotifications(
         });
 
         const pushResult = await sendPushToMember(player.id, payload);
-        await saveMemberNotificationHistory(player.id, NOTIFICATION_TYPE, payload);
-
-        totalPush += pushResult.total;
-        sentPush += pushResult.sent;
-        failedPush += pushResult.failed;
-        deactivatedPush += pushResult.deactivated;
+        const saved = await saveMemberNotificationHistory(player.id, NOTIFICATION_TYPE, payload);
+        results.push({ ...pushResult, ...(pushResult.deliveryDisabled ? { historySaved: saved ? 1 : 0, historySkipped: saved ? 0 : 1, historyFailed: 0 } : {}) });
       }),
     );
   }
@@ -171,11 +160,6 @@ export async function runDailyBirthdayNotifications(
     targetMembers: targetPlayers.length,
     alreadySentToday: alreadySentIds.size,
     agesUpdated,
-    pushSummary: {
-      total: totalPush,
-      sent: sentPush,
-      failed: failedPush,
-      deactivated: deactivatedPush,
-    },
+    pushSummary: summarizePushResults(results),
   };
 }

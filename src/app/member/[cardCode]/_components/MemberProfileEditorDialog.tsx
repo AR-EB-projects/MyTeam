@@ -35,6 +35,7 @@ type Props = {
   member: MemberProfile;
   setEditImageFile: React.Dispatch<React.SetStateAction<File | null>>;
   editImagePreviewUrl: string;
+  mediaUploadDisabled: boolean;
   editError: string;
   handleSavePublicEdit: () => Promise<void>;
 };
@@ -48,6 +49,7 @@ export function MemberProfileEditorDialog({
   member,
   setEditImageFile,
   editImagePreviewUrl,
+  mediaUploadDisabled,
   editError,
   handleSavePublicEdit,
 }: Props) {
@@ -210,7 +212,7 @@ export function MemberProfileEditorDialog({
               <label style={{ display: "grid", gap: "6px" }}>
                 <span className="pm-info-lbl">Нова снимка</span>
                 <input
-                  type="file"
+                  type="file" disabled={mediaUploadDisabled}
                   accept="image/*"
                   onChange={(e) =>
                     setEditImageFile(e.target.files?.[0] ?? null)

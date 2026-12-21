@@ -80,7 +80,7 @@ export function SentMessageCard({ message, view }: { message: SentMessageItem; v
         ) : null
       ) : (
         <p className={styles.meta}>
-          <span className={styles.metaLabel}>Получатели ({message.recipientCount}): </span>{recipientSummary(message)}
+          <span className={styles.metaLabel}>Записани целеви получатели ({message.recipientCount}): </span>{recipientSummary(message)}
         </p>
       )}
     </li>

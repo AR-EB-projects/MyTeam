@@ -1,3 +1,4 @@
+import { summarizePushResults, type PushResult } from "@/lib/push/deliveryResult";
 import { deliveryAllowed, disabledResponse, disabledErrorResponse } from "@/lib/externalDeliveryPolicy.server";
 import { NextRequest, NextResponse } from "next/server";
 import { uploadMessageImage } from "@/lib/uploadMessageImage";
@@ -117,39 +118,36 @@ export async function POST(request: NextRequest) {
             scope.coachGroupId,
           );
           if (sendResult.sent > 0) deliveredClubIds.add(club.id);
-          await saveAdminNotificationHistory({
+          try {
+            const saved = await saveAdminNotificationHistory({
             clubId: club.id,
             type: "myteam_message",
             payload: pushPayload,
             coachGroupId: scope.coachGroupId,
             ...attachment,
           });
-          deliveredClubIds.add(club.id);
-          return sendResult;
+            if (saved || !sendResult.deliveryDisabled) deliveredClubIds.add(club.id);
+            return sendResult.deliveryDisabled ? { ...sendResult, historySaved: saved ? 1 : 0, historySkipped: saved ? 0 : 1, historyFailed: 0 } : sendResult;
+          } catch (error) {
+            if (!sendResult.deliveryDisabled) throw error;
+            return { ...sendResult, historySaved: 0, historySkipped: 0, historyFailed: 1 };
+          }
         }),
       );
       const failedScope = settledScopes.find((result) => result.status === "rejected");
       if (failedScope) throw failedScope.reason;
       const scopeResults = settledScopes.map((result) => (result as PromiseFulfilledResult<Awaited<ReturnType<typeof sendPushToClubAdmins>>>).value);
 
-      const sendResult = scopeResults.reduce(
-        (acc, result) => {
-          acc.total += result.total;
-          acc.sent += result.sent;
-          acc.failed += result.failed;
-          acc.deactivated += result.deactivated;
-          return acc;
-        },
-        { total: 0, sent: 0, failed: 0, deactivated: 0 },
-      );
+      const sendResult = summarizePushResults(scopeResults);
 
       return { clubId: club.id, ...sendResult };
     }),
   );
 
   const recordedClubIds = clubs.map((club) => club.id).filter((id) => deliveredClubIds.has(id));
+  let senderHistory = "skipped";
   if (recordedClubIds.length) {
-    await recordSentMessage({
+    senderHistory = await recordSentMessage({
       senderUserId: session.sub,
       audience: "coaches",
       body: message,
@@ -162,12 +160,8 @@ export async function POST(request: NextRequest) {
   // Keep the previous error behavior: a failed scope fails the request.
   const failedClub = settledClubs.find((result) => result.status === "rejected");
   if (failedClub) throw failedClub.reason;
-  const results = settledClubs.map((result) => (result as PromiseFulfilledResult<{ clubId: string; total: number; sent: number; failed: number; deactivated: number }>).value);
+  const results = settledClubs.map((result) => (result as PromiseFulfilledResult<PushResult & { clubId: string }>).value);
+  const summary = summarizePushResults(results);
 
-  const summary = results.reduce(
-    (acc, r) => { acc.total += r.total; acc.sent += r.sent; acc.failed += r.failed; acc.deactivated += r.deactivated; return acc; },
-    { total: 0, sent: 0, failed: 0, deactivated: 0 },
-  );
-
-  return NextResponse.json({ success: true, ...summary, results });
+  return NextResponse.json({ success: true, ...summary, results, ...(summary.deliveryDisabled ? { senderHistory, historySavedClubs: recordedClubIds.length } : {}) });
 }

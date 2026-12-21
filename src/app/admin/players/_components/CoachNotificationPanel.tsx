@@ -1,5 +1,7 @@
 "use client";
 
+import { describeBlockedDelivery, type DeliveryDisplayResult } from "@/lib/push/deliveryDisplay";
+
 import { useBrowserDialogs } from "@/components/admin/BrowserDialogProvider";
 import { useEffect, useRef, useState } from "react";
 import type { ClubRow } from "../_types/club";
@@ -55,7 +57,7 @@ export function CoachNotificationPanel({
         method: "POST",
         body: form,
       });
-      const data = (await response.json().catch(() => ({}))) as {
+      const data = (await response.json().catch(() => ({}))) as DeliveryDisplayResult & {
         sent?: number;
         total?: number;
         error?: string;
@@ -66,7 +68,7 @@ export function CoachNotificationPanel({
         );
       }
       await dialogs.alert(
-        `Съобщението е изпратено: ${data.sent ?? 0}/${data.total ?? 0}`,
+        data.deliveryDisabled ? describeBlockedDelivery(data) : `Съобщението е изпратено: ${data.sent ?? 0}/${data.total ?? 0}`,
       );
       setCoachMessage("");
       setCoachImage(null);

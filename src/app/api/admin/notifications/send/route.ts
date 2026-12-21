@@ -1,3 +1,4 @@
+import { summarizePushResults } from "@/lib/push/deliveryResult";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { verifyAdminToken } from "@/lib/adminAuth";
@@ -147,16 +148,7 @@ export async function POST(request: NextRequest) {
       })
     );
 
-    const summary = results.reduce(
-      (acc, item) => {
-        acc.total += item.total;
-        acc.sent += item.sent;
-        acc.failed += item.failed;
-        acc.deactivated += item.deactivated;
-        return acc;
-      },
-      { total: 0, sent: 0, failed: 0, deactivated: 0 }
-    );
+    const summary = summarizePushResults(results);
 
     return NextResponse.json({
       success: true,

@@ -1,5 +1,7 @@
 "use client";
 
+import { describeBlockedDelivery, type DeliveryDisplayResult } from "@/lib/push/deliveryDisplay";
+
 import { useState, useMemo, useEffect } from "react";
 import {
   type Member,
@@ -128,9 +130,9 @@ export function useMemberNotifications({
       );
       if (notifyImage) form.append("image", notifyImage);
       const res = await fetch("/api/admin/members/notify", { method: "POST", body: form });
-      const data = (await res.json()) as { success?: boolean; sent?: number; error?: string };
+      const data = (await res.json()) as DeliveryDisplayResult & { success?: boolean; sent?: number; error?: string };
       if (!res.ok) throw new Error(data.error ?? "Грешка");
-      setNotifySuccess(`Изпратено до ${data.sent ?? 0} членове.`);
+      setNotifySuccess(data.deliveryDisabled ? describeBlockedDelivery(data) + ` Грешки при членове: ${data.localFailedMembers ?? 0}.` : `Изпратено до ${data.sent ?? 0} членове.`);
       setNotifySelectedIds(new Set());
       setNotifyMessage("");
       setNotifyImage(null);

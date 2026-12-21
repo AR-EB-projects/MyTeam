@@ -1,3 +1,4 @@
+import { parseScheduleSaveResult, scheduleSaveMessage } from "@/lib/push/deliveryDisplay";
 import type { TrainingScheduleGroup } from "../_types/members-page-types";
 import type * as React from "react";
 import { buildCoachWizardSchedule, type CoachWizardSelection } from "@/lib/coachTrainingWizard";
@@ -21,6 +22,7 @@ import { type TrainingAttendanceState } from "../_hooks/useTrainingAttendanceSta
 import { schedule2CustomSessionsUrl, type Schedule2TrainingTarget } from "../_utils/training-session-scope";
 
 type Options = {
+  deliveryDisabled: boolean;
   schedulerCalendarMonthsTrimmed: { key: string }[];
   setSchedulerCalendarVisibleMonthIdx: React.Dispatch<React.SetStateAction<number>>;
   setSchedule2Error: React.Dispatch<React.SetStateAction<string>>;
@@ -155,6 +157,7 @@ type Options = {
 };
 
 export function createTrainingScheduleActions({
+  deliveryDisabled,
   trainingDaysForm,
   trainingGroups,
   trainingAttendanceState,
@@ -731,10 +734,7 @@ export function createTrainingScheduleActions({
         teamGroup: selectedTeamGroup,
       }),
     });
-    const schedulerPayload = (await response.json().catch(() => ({}))) as {
-      error?: string;
-      warning?: string;
-    };
+    const schedulerPayload = parseScheduleSaveResult(await response.json().catch(() => null));
     if (!response.ok) {
       throw new Error(schedulerPayload?.error || "Неуспешно запазване на тренировъчните дни.");
     }
@@ -795,9 +795,7 @@ export function createTrainingScheduleActions({
         ? `Промените по графика са изпратени успешно за ${_mergedDates.length} дни.`
         : "Промените по графика са изпратени успешно.";
     setTrainingDaysSuccessMessage(
-      schedulerPayload.warning
-        ? `${schedulerBaseMsg} Внимание: ${schedulerPayload.warning}`
-        : schedulerBaseMsg,
+      scheduleSaveMessage(schedulerPayload, deliveryDisabled, schedulerBaseMsg),
     );
     setTrainingDaysSuccessOpen(true);
     const refreshedGroups = await loadTrainingScheduleGroups();
@@ -999,12 +997,9 @@ export function createTrainingScheduleActions({
             }),
           },
         );
-        const groupPayload = (await groupResponse.json().catch(() => ({}))) as {
-          error?: string;
-          warning?: string;
-        };
+        const groupPayload = parseScheduleSaveResult(await groupResponse.json().catch(() => null));
         if (!groupResponse.ok) {
-          throw new Error(groupPayload.error || "Неуспешно запазване на тренировъчните дни.");
+          throw new Error(groupPayload?.error || "Неуспешно запазване на тренировъчните дни.");
         }
 
         if (clubId && nextTrainingDates.length > 0) {
@@ -1087,7 +1082,7 @@ export function createTrainingScheduleActions({
             ? `Промените по графика са изпратени успешно за ${nextTrainingDates.length} дни.`
             : "Промените по графика са изпратени успешно.";
         setTrainingDaysSuccessMessage(
-          groupPayload.warning ? `${baseMsg} Внимание: ${groupPayload.warning}` : baseMsg,
+          scheduleSaveMessage(groupPayload, deliveryDisabled, baseMsg),
         );
         setTrainingDaysSuccessOpen(true);
         return;

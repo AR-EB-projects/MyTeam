@@ -1,3 +1,4 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
 import { TRAINING_SELECTION_WINDOW_DAYS } from "@/lib/trainingScheduleWindow";
 import { denyTrainingWrite } from "@/lib/trainingWriteAccess";
 import { NextRequest, NextResponse } from "next/server";
@@ -489,7 +490,7 @@ export async function PATCH(
       });
     }
 
-    return NextResponse.json({ ...serializeGroup(updated), notifications });
+    return NextResponse.json({ ...serializeGroup(updated), notifications, ...(!deliveryAllowed("web-push") ? { deliveryDisabled: true } : {}) });
   } catch (error) {
     console.error("Custom training groups PATCH error:", error);
     return NextResponse.json({ error: error instanceof Error ? error.message : "Internal Server Error" }, { status: 500 });

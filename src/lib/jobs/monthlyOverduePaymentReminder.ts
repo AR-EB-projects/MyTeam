@@ -1,3 +1,4 @@
+import { summarizePushResults, type PushResult } from "@/lib/push/deliveryResult";
 import { prisma } from "@/lib/db";
 import { saveMemberNotificationHistory } from "@/lib/push/history";
 import { sendPushToMember } from "@/lib/push/service";
@@ -71,12 +72,7 @@ export interface MonthlyOverduePaymentReminderResult {
     paidToWarning: number;
     warningToOverdue: number;
   };
-  pushSummary: {
-    total: number;
-    sent: number;
-    failed: number;
-    deactivated: number;
-  };
+  pushSummary: PushResult;
 }
 
 async function acquireMonthlyJobLock(jobName: string, year: number, month: number) {
@@ -416,13 +412,7 @@ export async function runMonthlyOverduePaymentReminder(
     warningToOverdue: 0,
   };
 
-  const results: Array<{
-    historySaved: number;
-    total: number;
-    sent: number;
-    failed: number;
-    deactivated: number;
-  }> = [];
+  const results: Array<PushResult & { historySaved: number }> = [];
 
   for (const club of eligibleClubs) {
     const dateParts = getDatePartsInTimeZone(now, schedulerTimeZone);
@@ -503,15 +493,13 @@ export async function runMonthlyOverduePaymentReminder(
           });
 
           const pushResult = await sendPushToMember(member.id, payload);
-          await saveMemberNotificationHistory(member.id, REMINDER_TYPE, payload);
-          const historySaved = 1;
+          const saved = await saveMemberNotificationHistory(member.id, REMINDER_TYPE, payload);
+          const historySaved = pushResult.deliveryDisabled ? (saved ? 1 : 0) : 1;
 
           return {
+            ...pushResult,
             historySaved,
-            total: pushResult.total,
-            sent: pushResult.sent,
-            failed: pushResult.failed,
-            deactivated: pushResult.deactivated,
+            ...(pushResult.deliveryDisabled ? { historySkipped: saved ? 0 : 1, historyFailed: 0 } : {}),
           };
         }),
       );
@@ -521,16 +509,7 @@ export async function runMonthlyOverduePaymentReminder(
 
   const historySaved = results.reduce((sum, item) => sum + item.historySaved, 0);
 
-  const pushSummary = results.reduce(
-      (acc, item) => {
-        acc.total += item.total;
-        acc.sent += item.sent;
-        acc.failed += item.failed;
-        acc.deactivated += item.deactivated;
-        return acc;
-      },
-      { total: 0, sent: 0, failed: 0, deactivated: 0 }
-  );
+  const pushSummary = summarizePushResults(results);
 
   return {
     success: true,

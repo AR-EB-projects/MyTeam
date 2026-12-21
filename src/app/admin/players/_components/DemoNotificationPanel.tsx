@@ -1,5 +1,7 @@
 "use client";
 
+import { describeBlockedDelivery, type DeliveryDisplayResult } from "@/lib/push/deliveryDisplay";
+
 import { useBrowserDialogs } from "@/components/admin/BrowserDialogProvider";
 import { useEffect, useRef, useState } from "react";
 import type { ClubRow } from "../_types/club";
@@ -125,11 +127,11 @@ export function DemoNotificationPanel({
       }
 
       const payload = (await response.json()) as {
-        summary?: { sent?: number; total?: number };
+        summary?: DeliveryDisplayResult;
       };
       const sent = payload.summary?.sent ?? 0;
       const total = payload.summary?.total ?? 0;
-      await dialogs.alert(`Известия изпратени: ${sent}/${total}`);
+      await dialogs.alert(payload.summary?.deliveryDisabled ? describeBlockedDelivery(payload.summary) : `Известия изпратени: ${sent}/${total}`);
     } catch (error) {
       console.error("Demo notification send error:", error);
       await dialogs.alert(

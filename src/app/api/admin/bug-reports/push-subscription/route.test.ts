@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 const mocks = vi.hoisted(() => ({ session: vi.fn(), save: vi.fn(), deactivate: vi.fn(), isActive: vi.fn() }));
@@ -22,6 +22,7 @@ function send(method: "POST" | "DELETE", body: unknown, origin: string | null = 
 }
 
 beforeEach(() => {
+    vi.stubEnv("APP_ENV", "production");
   vi.resetAllMocks();
   vi.stubEnv("APP_BASE_URL", "");
   mocks.session.mockResolvedValue({ sub: "admin-1", roles: ["admin"] });
@@ -70,3 +71,5 @@ describe("bug report push subscription API", () => {
     expect((await DELETE(send("DELETE", { endpoint: ENDPOINT }, "https://evil.example"))).status).toBe(403);
   });
 });
+
+afterEach(() => vi.unstubAllEnvs());

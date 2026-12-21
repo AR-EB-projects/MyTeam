@@ -34,8 +34,8 @@ function isForeignKeyError(error: unknown) {
  * The message is already delivered, so a failure is logged and does not stop the request.
  * A player can be deleted during delivery. That recipient keeps the name snapshot without the player link.
  */
-export async function recordSentMessage(input: RecordSentMessageInput): Promise<void> {
-  if (!input.senderUserId) return;
+export async function recordSentMessage(input: RecordSentMessageInput): Promise<"saved" | "skipped" | "failed"> {
+  if (!input.senderUserId) return "skipped";
   const senderUserId = input.senderUserId;
   const recipients = input.recipients ?? [];
   for (let attempt = 1; attempt <= RECORD_ATTEMPTS; attempt += 1) {
@@ -69,14 +69,15 @@ export async function recordSentMessage(input: RecordSentMessageInput): Promise<
           });
         }
       });
-      return;
+      return "saved";
     } catch (error) {
       // A deletion that commits between the check and the insert fails the foreign key. The next attempt checks again.
       if (isForeignKeyError(error) && attempt < RECORD_ATTEMPTS) continue;
       console.error("Sent message history save error:", error);
-      return;
+      return "failed";
     }
   }
+  return "failed";
 }
 
 /** Admins filter by club. Coaches filter by coach group. A user with both roles uses the admin view. */

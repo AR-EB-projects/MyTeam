@@ -1,3 +1,4 @@
+import type { PushResult } from "@/lib/push/deliveryResult";
 import { TRAINING_SELECTION_WINDOW_DAYS } from "@/lib/trainingScheduleWindow";
 import { trainingRequiresCheckIn } from "@/lib/trainingAttendanceDefaults";
 import { NextRequest, NextResponse } from "next/server";
@@ -1104,7 +1105,7 @@ export async function POST(
     weekday: optOutWeekday,
   });
 
-  let coachPush = { total: 0, sent: 0, failed: 0, deactivated: 0 };
+  let coachPush: PushResult = { total: 0, sent: 0, failed: 0, deactivated: 0 };
   const coachPayload = buildCoachAttendancePayload({
     clubId: context.clubId,
     playerName: context.playerName,
@@ -1194,7 +1195,7 @@ export async function DELETE(
     weekday: optInWeekday,
   });
 
-  let coachPush = { total: 0, sent: 0, failed: 0, deactivated: 0 };
+  let coachPush: PushResult = { total: 0, sent: 0, failed: 0, deactivated: 0 };
   const coachPayload = buildCoachAttendancePayload({
     clubId: context.clubId,
     playerName: context.playerName,

@@ -1,3 +1,4 @@
+import type { PushResult } from "@/lib/push/deliveryResult";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { verifyAdminToken } from "@/lib/adminAuth";
@@ -237,7 +238,7 @@ export async function POST(
       },
     });
 
-    let pushResult = { total: 0, sent: 0, failed: 0, deactivated: 0 };
+    let pushResult: PushResult = { total: 0, sent: 0, failed: 0, deactivated: 0 };
     if (player) {
       const targetCardCode = player.cards[0]?.cardCode ?? normalizedCardCode;
       const firstPaidDate = monthsToCreate[0];
@@ -420,7 +421,7 @@ export async function DELETE(
       };
     });
 
-    let pushResult = { total: 0, sent: 0, failed: 0, deactivated: 0 };
+    let pushResult: PushResult = { total: 0, sent: 0, failed: 0, deactivated: 0 };
     if (result.deletedCount > 0) {
       const targetCardCode = card.player.cards[0]?.cardCode ?? normalizedCardCode;
       const monthLabels = result.removedMonths.map(formatPaidMonthLabel);

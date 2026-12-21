@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   findMany: vi.fn(),
+  count: vi.fn(),
   update: vi.fn(),
   upsert: vi.fn(),
   sendNotification: vi.fn(),
@@ -10,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("web-push", () => ({ default: { sendNotification: mocks.sendNotification, setVapidDetails: mocks.setVapidDetails } }));
 vi.mock("@/lib/push/vapid", () => ({ getVapidConfig: () => ({ subject: "mailto:test@example.com", publicKey: "pub", privateKey: "priv" }) }));
 vi.mock("@/lib/db", () => ({
-  prisma: { platformAdminPushSubscription: { findMany: mocks.findMany, update: mocks.update, upsert: mocks.upsert } },
+  prisma: { platformAdminPushSubscription: { findMany: mocks.findMany, count: mocks.count, update: mocks.update, upsert: mocks.upsert } },
 }));
 
 import {
@@ -73,4 +74,16 @@ describe("platform admin push", () => {
       update: expect.objectContaining({ isActive: true, userId: "admin-1" }),
     }));
   });
+});
+
+it("suppresses platform admin pushes without loading endpoints", async () => {
+  vi.stubEnv("APP_ENV", "staging");
+  mocks.count.mockResolvedValue(3);
+  expect(await sendPushToPlatformAdmins({ title: "Synthetic", body: "Synthetic" })).toMatchObject({
+    total: 3, suppressed: 3, failed: 0, sent: 0, deliveryDisabled: true, deviceCountErrors: 0,
+  });
+  expect(mocks.findMany).not.toHaveBeenCalled();
+  expect(mocks.sendNotification).not.toHaveBeenCalled();
+  expect(mocks.setVapidDetails).not.toHaveBeenCalled();
+  expect(mocks.update).not.toHaveBeenCalled();
 });

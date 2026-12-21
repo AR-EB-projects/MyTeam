@@ -1,3 +1,4 @@
+import { PushDeliveryDisabledError, throwIfPushDisabled } from "./deliveryDisplay";
 import { getCompatiblePushSubscription } from "./browser";
 
 /**
@@ -18,19 +19,27 @@ export type MemberPushLostReason =
 export interface MemberPushReconcileResult {
   endpoint: string | null;
   lostReason: MemberPushLostReason | null;
+  deliveryDisabled?: true;
+  storedActive?: boolean;
 }
 
 export async function reconcileMemberPushSubscription<T extends { endpoint: string }>(
   operations: {
     read: () => Promise<T | null>;
-    isActive: (endpoint: string) => Promise<boolean>;
+    isActive: (endpoint: string) => Promise<boolean | { isActive: boolean; deliveryDisabled?: boolean }>;
     subscribe: () => Promise<T>;
     save: (subscription: T) => Promise<void>;
   },
   permission: NotificationPermission,
   previousEndpoint: string | null,
   canRestore = true,
+  deliveryDisabled?: boolean,
 ): Promise<MemberPushReconcileResult> {
+  if (deliveryDisabled !== false) {
+    const current = await operations.read();
+    const status = current ? await operations.isActive(current.endpoint) : false;
+    return { endpoint: null, lostReason: null, deliveryDisabled: true, storedActive: typeof status === "boolean" ? status : status.isActive };
+  }
   if (permission !== "granted") {
     return {
       endpoint: null,
@@ -41,8 +50,12 @@ export async function reconcileMemberPushSubscription<T extends { endpoint: stri
   }
 
   const current = await operations.read();
-  if (current && await operations.isActive(current.endpoint)) {
-    return { endpoint: current.endpoint, lostReason: null };
+  if (current) {
+    const status = await operations.isActive(current.endpoint);
+    if (typeof status === "object" && status.deliveryDisabled) {
+      return { endpoint: null, lostReason: null, deliveryDisabled: true, storedActive: status.isActive };
+    }
+    if (typeof status === "boolean" ? status : status.isActive) return { endpoint: current.endpoint, lostReason: null };
   }
 
   if (!previousEndpoint) {
@@ -58,9 +71,14 @@ export async function reconcileMemberPushSubscription<T extends { endpoint: stri
     return { endpoint: null, lostReason };
   }
 
-  const replacement = current ?? await operations.subscribe();
-  await operations.save(replacement);
-  return { endpoint: replacement.endpoint, lostReason };
+  try {
+    const replacement = current ?? await operations.subscribe();
+    await operations.save(replacement);
+    return { endpoint: replacement.endpoint, lostReason };
+  } catch (error) {
+    if (error instanceof PushDeliveryDisabledError) return { endpoint: null, lostReason: null, deliveryDisabled: true };
+    throw error;
+  }
 }
 
 export function readMemberPushEndpoint(memberId: string): string | null {
@@ -112,6 +130,7 @@ export async function subscribeMemberBrowser(
   const response = await fetch("/api/push/public-key", { cache: "no-store", signal });
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
+    throwIfPushDisabled(payload);
     throw new Error(
       typeof payload.error === "string" ? payload.error : "Missing VAPID server configuration.",
     );
@@ -145,6 +164,7 @@ export async function saveMemberBrowserSubscription(
 
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
+    throwIfPushDisabled(payload);
     throw new Error(
       typeof payload.error === "string" ? payload.error : "Failed to enable push notifications.",
     );

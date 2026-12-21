@@ -1,3 +1,4 @@
+import { disabledResponse } from "@/lib/externalDeliveryPolicy.server";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { saveMemberNotificationHistory } from "@/lib/push/history";
@@ -44,6 +45,7 @@ export async function POST(
     });
 
     const result = await sendPushToMember(card.player.id, payload);
+    if (result.deliveryDisabled && result.sent === 0) return disabledResponse("web-push", { success: false, ...result });
     if (result.sent > 0) {
       await saveMemberNotificationHistory(card.player.id, "trainer_message", payload);
     }

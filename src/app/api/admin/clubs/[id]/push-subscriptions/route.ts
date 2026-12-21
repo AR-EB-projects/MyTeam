@@ -1,3 +1,4 @@
+import { deliveryAllowed, disabledResponse } from "@/lib/externalDeliveryPolicy.server";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { verifyAdminToken } from "@/lib/adminAuth";
@@ -48,6 +49,7 @@ export async function GET(
 
   try {
     const isActive = await isAdminPushSubscriptionActive(clubId, endpoint, coachGroupId);
+    if (!deliveryAllowed("web-push")) return NextResponse.json({ success: true, isActive, deliveryDisabled: true }, { headers: { "Cache-Control": "no-store" } });
     return NextResponse.json({ success: true, isActive });
   } catch (error) {
     console.error("Admin push subscription GET error:", error);
@@ -102,6 +104,7 @@ export async function POST(
     }
   }
 
+  if (!deliveryAllowed("web-push")) return disabledResponse("web-push");
   try {
     const userAgent = request.headers.get("user-agent");
     const device = inferDeviceLabel(userAgent);

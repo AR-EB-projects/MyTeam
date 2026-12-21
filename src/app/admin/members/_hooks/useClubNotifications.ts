@@ -2,10 +2,12 @@
 
 import { useState, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { PushDeliveryDisabledError, throwIfPushDisabled } from "@/lib/push/deliveryDisplay";
 import { getCompatiblePushSubscription } from "@/lib/push/browser";
 import { type CoachGroup, type MemberNotification } from "../_types/members-page-types";
 
 type ClubNotificationsOptions = {
+  deliveryDisabled: boolean;
   clubId: string;
   coachGroupId: string;
   coachGroups: CoachGroup[];
@@ -14,12 +16,15 @@ type ClubNotificationsOptions = {
 };
 
 export function useClubNotifications({
+  deliveryDisabled,
   clubId,
   coachGroupId,
   coachGroups,
   searchParams,
   router,
 }: ClubNotificationsOptions) {
+  const [laterDisabled, setLaterDisabled] = useState(false);
+  const clubDeliveryDisabled = deliveryDisabled !== false || laterDisabled;
   const [isClubPushSupported, setIsClubPushSupported] = useState(true);
 
   const [isClubPushSubscribed, setIsClubPushSubscribed] = useState(false);
@@ -187,6 +192,7 @@ export function useClubNotifications({
   }, [clubId]);
 
   const handleEnableClubNotifications = async () => {
+    if (clubDeliveryDisabled) return;
     setClubPushStatusMessage("");
     setClubPushErrorMessage("");
 
@@ -212,6 +218,7 @@ export function useClubNotifications({
         const payload = await publicKeyResponse
           .json()
           .catch(() => ({ error: "Missing VAPID configuration" }));
+        throwIfPushDisabled(payload);
         throw new Error(String(payload.error ?? "Failed to get VAPID public key"));
       }
       const { publicKey } = (await publicKeyResponse.json()) as { publicKey: string };
@@ -230,6 +237,7 @@ export function useClubNotifications({
 
       if (!saveResponse.ok) {
         const payload = await saveResponse.json().catch(() => ({ error: "Failed to save subscription" }));
+        throwIfPushDisabled(payload);
         throw new Error(String(payload.error ?? "Failed to save subscription"));
       }
 
@@ -239,6 +247,7 @@ export function useClubNotifications({
         : "този отбор";
       setClubPushStatusMessage(`Известията за треньори са активирани за ${scopeLabel}.`);
     } catch (error) {
+      if (error instanceof PushDeliveryDisabledError) setLaterDisabled(true);
       console.error("Enable club notifications error:", error);
       setClubPushErrorMessage(error instanceof Error ? error.message : "Неуспешно активиране на известията.");
     } finally {
@@ -256,9 +265,9 @@ export function useClubNotifications({
 
     setClubPushBusy(true);
     try {
-      await navigator.serviceWorker.register("/sw.js");
-      const registration = await navigator.serviceWorker.ready;
-      const subscription = await registration.pushManager.getSubscription();
+      if (!clubDeliveryDisabled) await navigator.serviceWorker.register("/sw.js");
+      const registration = clubDeliveryDisabled ? await navigator.serviceWorker.getRegistration() : await navigator.serviceWorker.ready;
+      const subscription = await registration?.pushManager.getSubscription();
 
       if (!subscription) {
         setIsClubPushSubscribed(false);
@@ -425,9 +434,9 @@ export function useClubNotifications({
       }
 
       try {
-        await navigator.serviceWorker.register("/sw.js");
-        const registration = await navigator.serviceWorker.ready;
-        const subscription = await registration.pushManager.getSubscription();
+        if (!clubDeliveryDisabled) await navigator.serviceWorker.register("/sw.js");
+        const registration = clubDeliveryDisabled ? await navigator.serviceWorker.getRegistration() : await navigator.serviceWorker.ready;
+        const subscription = await registration?.pushManager.getSubscription();
 
         if (!subscription) {
           if (!cancelled) {
@@ -453,9 +462,10 @@ export function useClubNotifications({
           return;
         }
 
-        const payload = (await response.json()) as { isActive?: unknown };
+        const payload = (await response.json()) as { isActive?: unknown; deliveryDisabled?: unknown };
         if (!cancelled) {
-          setIsClubPushSubscribed(Boolean(payload.isActive));
+          if (payload.deliveryDisabled === true) setLaterDisabled(true);
+          setIsClubPushSubscribed(payload.isActive === true);
         }
       } catch (error) {
         console.error("Club push state sync error:", error);
@@ -470,9 +480,10 @@ export function useClubNotifications({
     return () => {
       cancelled = true;
     };
-  }, [clubPushScopeKey]);
+  }, [clubPushScopeKey, deliveryDisabled]);
 
   return {
+    clubDeliveryDisabled,
     isClubPushSupported,
     isClubPushSubscribed,
     clubPushBusy,

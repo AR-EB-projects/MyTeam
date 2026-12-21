@@ -1,5 +1,7 @@
 "use client";
 
+import { describeBlockedDelivery } from "@/lib/push/deliveryDisplay";
+
 import { useEffect, useRef, useState } from "react";
 import { NotificationImageAttachment } from "@/components/NotificationImageAttachment";
 import { Bell, ChevronDown, Search } from "lucide-react";
@@ -46,7 +48,8 @@ export default function PlayerNotificationForm({ clubs, loading }: {
         const response = await fetch("/api/admin/notifications/send-to-players", { method: "POST", body: form });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "Неуспешно изпращане.");
-        setStatus(`Обработени състезатели: ${data.targetedPlayers}. Push известия: ${data.summary.sent}/${data.summary.total}. Неуспешни известия: ${data.summary.failed}. Грешки при състезатели: ${data.failedPlayers}.`);
+        if (data.summary.deliveryDisabled) setStatus(describeBlockedDelivery({ ...data.summary, senderHistory: data.senderHistory }) + ` Грешки при състезатели: ${data.failedPlayers}.`);
+        else setStatus(`Обработени състезатели: ${data.targetedPlayers}. Push известия: ${data.summary.sent}/${data.summary.total}. Неуспешни известия: ${data.summary.failed}. Грешки при състезатели: ${data.failedPlayers}.`);
         if (!data.failedPlayers && !data.summary.failed) { setMessage(""); setImage(null); }
       } catch (error) {
         setStatus(error instanceof Error ? error.message : "Неуспешно изпращане.");

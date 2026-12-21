@@ -1,3 +1,5 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
+import { DeliveryDecisionProvider } from "@/lib/push/DeliveryDecisionContext";
 import type { Metadata } from "next";
 import { prisma } from "@/lib/db";
 
@@ -84,10 +86,12 @@ export async function generateMetadata(
   };
 }
 
+export const dynamic = "force-dynamic";
+
 export default function MemberLayout({
                                        children,
                                      }: {
   children: React.ReactNode;
 }) {
-  return children;
+  return <DeliveryDecisionProvider deliveryDisabled={!deliveryAllowed("web-push")}>{children}</DeliveryDecisionProvider>;
 }

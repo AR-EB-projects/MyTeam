@@ -153,3 +153,17 @@ describe("member message history", () => {
 });
 
 afterEach(() => vi.unstubAllEnvs());
+
+it("reports a blocked trainer inbox failure and the two suppressed device sends separately", async () => {
+  vi.resetAllMocks();
+  vi.stubEnv("APP_ENV", "ci");
+  mocks.verifyAdminToken.mockResolvedValue({ roles: ["coach"], sub: "synthetic" });
+  mocks.findMany.mockResolvedValue([{ id: memberId, fullName: "Synthetic", cards: [] }]);
+  mocks.buildNotificationPayload.mockReturnValue({ title: "Test", body: "Test" });
+  mocks.sendPushToMember.mockResolvedValue({ total: 2, sent: 0, failed: 0, deactivated: 0, suppressed: 2, deliveryDisabled: true, deviceCountErrors: 0, historySaved: 0, historySkipped: 0, historyFailed: 1 });
+  sentHistory.mockResolvedValue("saved");
+  const response = await POST(request());
+  expect(await response.json()).toMatchObject({
+    total: 2, suppressed: 2, sent: 0, failed: 0, localFailedMembers: 1, historyFailed: 1, historySaved: 0, senderHistory: "saved",
+  });
+});
