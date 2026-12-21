@@ -139,7 +139,7 @@ export async function sendMatchScheduleNotifications(input: {
     },
   }).catch(error => {
     if (deliveryAllowed("web-push")) throw error;
-    console.error("Schedule notification recipient lookup failed:", error);
+    console.error("[integrations] match schedule notification recipient lookup failed", { deviceCountErrors: 1 });
     return null;
   });
   if (!members) return { ...suppressedPushResult(null), targetedMembers: null, historySaved: 0 };
