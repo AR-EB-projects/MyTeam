@@ -1,3 +1,4 @@
+import type { PushResult } from "@/lib/push/deliveryResult";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { verifyAdminToken } from "@/lib/adminAuth";
@@ -206,7 +207,7 @@ export async function POST(
       url: memberUrl,
     });
 
-    let pushResult = { total: 0, sent: 0, failed: 0, deactivated: 0 };
+    let pushResult: PushResult = { total: 0, sent: 0, failed: 0, deactivated: 0 };
     try {
       pushResult = await sendPushToMember(player.id, pushPayload);
       if (pushResult.sent > 0) {

@@ -94,7 +94,7 @@ import { createTrainingNoteActions } from "./_actions/createTrainingNoteActions"
 import { createReminderSettingsActions } from "./_actions/createReminderSettingsActions";
 import { permanentDeleteResult } from "@/lib/permanentDeleteResult";
 
-function AdminMembersPageContent({ canUseSchedule2 }: { canUseSchedule2: boolean }) {
+function AdminMembersPageContent({ canUseSchedule2, deliveryDisabled }: { canUseSchedule2: boolean; deliveryDisabled: boolean }) {
   const dialogs = useBrowserDialogs();
   const router = useRouter();
 
@@ -344,6 +344,7 @@ function AdminMembersPageContent({ canUseSchedule2 }: { canUseSchedule2: boolean
   } = clubSettings;
 
   const clubNotificationsController = useClubNotifications({
+    deliveryDisabled,
     clubId,
     coachGroupId,
     coachGroups,
@@ -1175,6 +1176,7 @@ function AdminMembersPageContent({ canUseSchedule2 }: { canUseSchedule2: boolean
   }, [trainingAttendanceOpen, clubId, trainingAttendanceView, schedule2Open, schedule2Week, canUseSchedule2]);
 
   const trainingScheduleActions = createTrainingScheduleActions({
+    deliveryDisabled,
     schedulerCalendarMonthsTrimmed,
     setSchedulerCalendarVisibleMonthIdx,
     setSchedule2Error: trainingAttendanceState.setSchedule2Error,
@@ -1319,6 +1321,7 @@ function AdminMembersPageContent({ canUseSchedule2 }: { canUseSchedule2: boolean
   };
 
   const clubMatchActions = createClubMatchActions({
+    deliveryDisabled,
     schedule2EventTarget,
     schedule2EventGroup,
     matchEditorState,
@@ -1944,7 +1947,7 @@ function AdminMembersPageContent({ canUseSchedule2 }: { canUseSchedule2: boolean
         groupOptions={groupOptions}
       />
       {sentHistoryOpen && (isAdmin || isCoach) && (
-        <SentMessageHistoryModal view={isAdmin ? "admin" : "coach"} onClose={() => setSentHistoryOpen(false)} />
+        <SentMessageHistoryModal deliveryDisabled={deliveryDisabled} view={isAdmin ? "admin" : "coach"} onClose={() => setSentHistoryOpen(false)} />
       )}
       {activeDevicesOpen && (isAdmin || isCoach) && clubId && (
         <ActiveDevicesModal key={`${clubId}:${isAdmin}`} clubId={clubId} isAdmin={isAdmin} onClose={() => setActiveDevicesOpen(false)} />
@@ -1954,10 +1957,10 @@ function AdminMembersPageContent({ canUseSchedule2 }: { canUseSchedule2: boolean
   );
 }
 
-export default function AdminMembersPage({ canUseSchedule2 = false }: { canUseSchedule2?: boolean }) {
+export default function AdminMembersPage({ canUseSchedule2 = false, deliveryDisabled }: { canUseSchedule2?: boolean; deliveryDisabled: boolean }) {
   return (
     <Suspense fallback={<main className="amp-page" />}>
-      <AdminMembersPageContent canUseSchedule2={canUseSchedule2} />
+      <AdminMembersPageContent canUseSchedule2={canUseSchedule2} deliveryDisabled={deliveryDisabled} />
     </Suspense>
   );
 }

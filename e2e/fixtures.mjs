@@ -3,6 +3,13 @@
 
 export const E2E_PORT = 3100;
 export const E2E_BASE_URL = `http://localhost:${E2E_PORT}`;
+export const SYNTHETIC_PROVIDERS = {
+  BREVO_API_KEY: "synthetic",
+  BREVO_SENDER_EMAIL: "sender@example.invalid",
+  BREVO_NOTIFY_TO: "recipient@example.invalid",
+  BREVO_SYNC_CONTACTS: "true",
+  N8N_WEBHOOK_URL: "https://example.invalid/webhook",
+};
 
 // Test-only passwords. They protect nothing but the disposable CI database.
 export const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD || "e2e-admin-password";

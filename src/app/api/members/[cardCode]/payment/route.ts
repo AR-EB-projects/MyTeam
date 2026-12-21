@@ -1,3 +1,5 @@
+import { suppressedPushResult, type PushResult } from "@/lib/push/deliveryResult";
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { verifyAdminToken } from "@/lib/adminAuth";
@@ -237,7 +239,7 @@ export async function POST(
       },
     });
 
-    let pushResult = { total: 0, sent: 0, failed: 0, deactivated: 0 };
+    let pushResult: PushResult = { total: 0, sent: 0, failed: 0, deactivated: 0 };
     if (player) {
       const targetCardCode = player.cards[0]?.cardCode ?? normalizedCardCode;
       const firstPaidDate = monthsToCreate[0];
@@ -253,12 +255,16 @@ export async function POST(
         url: `/member/${targetCardCode}`,
       });
 
+      let history: { historySaved: number; historySkipped: number; historyFailed: number } | null = null;
       try {
-        await saveMemberNotificationHistory(player.id, "trainer_message", payload);
+        const saved = await saveMemberNotificationHistory(player.id, "trainer_message", payload);
+        history = { historySaved: saved ? 1 : 0, historySkipped: saved ? 0 : 1, historyFailed: 0 };
         pushResult = await sendPushToMember(player.id, payload);
+        if (pushResult.deliveryDisabled) Object.assign(pushResult, history);
       } catch (pushError) {
-        // Payment should remain successful even if notification delivery fails.
-        console.error("Member payment notification error:", pushError);
+        if (!deliveryAllowed("web-push")) {
+          pushResult = suppressedPushResult(history ? null : 0, history ?? { historySaved: 0, historySkipped: 0, historyFailed: 1 });
+        } else console.error("Member payment notification error:", pushError);
       }
     }
 
@@ -420,7 +426,7 @@ export async function DELETE(
       };
     });
 
-    let pushResult = { total: 0, sent: 0, failed: 0, deactivated: 0 };
+    let pushResult: PushResult = { total: 0, sent: 0, failed: 0, deactivated: 0 };
     if (result.deletedCount > 0) {
       const targetCardCode = card.player.cards[0]?.cardCode ?? normalizedCardCode;
       const monthLabels = result.removedMonths.map(formatPaidMonthLabel);
@@ -439,12 +445,16 @@ export async function DELETE(
         url: `/member/${targetCardCode}`,
       });
 
+      let history: { historySaved: number; historySkipped: number; historyFailed: number } | null = null;
       try {
-        await saveMemberNotificationHistory(card.player.id, "trainer_message", payload);
+        const saved = await saveMemberNotificationHistory(card.player.id, "trainer_message", payload);
+        history = { historySaved: saved ? 1 : 0, historySkipped: saved ? 0 : 1, historyFailed: 0 };
         pushResult = await sendPushToMember(card.player.id, payload);
+        if (pushResult.deliveryDisabled) Object.assign(pushResult, history);
       } catch (pushError) {
-        // Payment deletion should remain successful even if notification delivery fails.
-        console.error("Member payment deletion notification error:", pushError);
+        if (!deliveryAllowed("web-push")) {
+          pushResult = suppressedPushResult(history ? null : 0, history ?? { historySaved: 0, historySkipped: 0, historyFailed: 1 });
+        } else console.error("Member payment deletion notification error:", pushError);
       }
     }
 

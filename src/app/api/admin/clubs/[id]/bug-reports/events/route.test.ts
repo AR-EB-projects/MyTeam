@@ -10,7 +10,7 @@ vi.mock("@/lib/adminAuth", () => ({ verifyAdminToken: mocks.session }));
 vi.mock("@/lib/db", () => ({
   prisma: { club: { findUnique: mocks.clubFind }, coachGroup: { findFirst: mocks.groupFind } },
 }));
-vi.mock("@/lib/cloudinary", () => ({ cloudinary: { uploader: { destroy: vi.fn() } } }));
+vi.mock("cloudinary", () => ({ v2: { config: vi.fn(), uploader: { destroy: vi.fn() } } }));
 vi.mock("@/lib/uploadMessageImage", () => ({ uploadMessageImage: vi.fn() }));
 
 import { publishBugReportChanged } from "@/lib/bugReportEvents";

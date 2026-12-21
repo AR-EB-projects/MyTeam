@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { POST } from "./route";
 
@@ -21,6 +21,7 @@ function request(overrides: Record<string, unknown> = {}) {
 }
 describe("coach page messages", () => {
   beforeEach(() => {
+    vi.stubEnv("APP_ENV", "production");
     vi.resetAllMocks();
     mocks.session.mockResolvedValue({ roles: ["coach"] });
     mocks.groups.mockResolvedValue([{ id: groupId }]);
@@ -101,6 +102,7 @@ describe("coach page messages", () => {
 
 describe("coach page message history", () => {
   beforeEach(() => {
+    vi.stubEnv("APP_ENV", "production");
     vi.resetAllMocks();
     mocks.session.mockResolvedValue({ sub: "coach-user", roles: ["coach"] });
     mocks.groups.mockResolvedValue([{ id: groupId }]);
@@ -122,4 +124,21 @@ describe("coach page message history", () => {
     await POST(request());
     expect(sentHistory).not.toHaveBeenCalled();
   });
+});
+
+afterEach(() => vi.unstubAllEnvs());
+
+it("reports a blocked group history failure without an intended device send", async () => {
+  vi.resetAllMocks();
+  vi.stubEnv("APP_ENV", "ci");
+  mocks.session.mockResolvedValue({ roles: ["coach"] });
+  mocks.groups.mockResolvedValue([{ id: groupId }]);
+  mocks.template.mockReturnValue({ title: "Test", body: "Test" });
+  mocks.history.mockRejectedValue(new Error("synthetic write failure"));
+  const response = await POST(request());
+  expect(await response.json()).toMatchObject({
+    success: false, delivered: 0, total: 0, sent: 0, failed: 0, suppressed: 0,
+    historySaved: 0, historyFailed: 1, localFailedGroups: 1, senderHistory: "skipped",
+  });
+  expect(mocks.push).not.toHaveBeenCalled();
 });

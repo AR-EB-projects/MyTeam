@@ -159,3 +159,7 @@ The club logic is in `src/lib/clubBugReports.ts`. The admin logic is in `src/lib
 
 - Coach logins are not bound to one club. A coach can open the reports of each club page
   that the coach can open. This is the same rule as the other club pages.
+
+## Delivery outside production
+
+Text reports can save in the local database. A report with images gives HTTP 503 and keeps the selected images in the form. External image cleanup and Web Push are suppressed. Authorized local subscription reads and deletions remain available.

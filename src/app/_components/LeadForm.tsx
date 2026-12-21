@@ -50,11 +50,12 @@ export function LeadForm({ onSuccess }: { onSuccess: () => void }) {
         })
       });
 
-      if (response.ok) {
+      const result = await response.json().catch(() => null);
+      if (response.ok && result?.success !== false) {
         onSuccess();
         setForm({ club: "", name: "", email: "", phone: "", kids: "" });
       } else {
-        setError("Възникна грешка. Моля опитайте отново по-късно.");
+        setError(result?.code === "INTEGRATION_DISABLED" ? result.error : "Възникна грешка. Моля опитайте отново по-късно.");
       }
     } catch (err) {
       setError("Проблем с връзката. Моля проверете интернета си.");

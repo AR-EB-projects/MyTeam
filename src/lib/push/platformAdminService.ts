@@ -1,3 +1,5 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
+import { countSuppressedPush, suppressedPushResult, dispatchPush, completePushResult, type PushResult } from "@/lib/push/deliveryResult";
 import webpush from "web-push";
 import { prisma } from "@/lib/db";
 import { subscriptionKeyId } from "@/lib/push/subscriptionKeyId";
@@ -63,14 +65,17 @@ export async function isPlatformAdminPushSubscriptionActive(endpoint: string) {
   return Boolean(row?.isActive);
 }
 
-export type PlatformAdminPushResult = { total: number; sent: number; failed: number; deactivated: number };
+export type PlatformAdminPushResult = PushResult;
 
 /** Sends to each active device. One failed device does not stop the others. */
 export async function sendPushToPlatformAdmins(payload: PushNotificationPayload): Promise<PlatformAdminPushResult> {
+  const where = { isActive: true };
+  if (!deliveryAllowed("web-push")) return countSuppressedPush(() => prisma.platformAdminPushSubscription.count({ where }));
   const subscriptions = await prisma.platformAdminPushSubscription.findMany({
-    where: { isActive: true },
+    where,
     select: { id: true, endpoint: true, p256dh: true, auth: true, createdAt: true },
   });
+  if (!deliveryAllowed("web-push")) return suppressedPushResult(subscriptions.length);
   if (subscriptions.length === 0) return { total: 0, sent: 0, failed: 0, deactivated: 0 };
 
   ensureWebPushConfigured();
@@ -78,15 +83,17 @@ export async function sendPushToPlatformAdmins(payload: PushNotificationPayload)
   let sent = 0;
   let failed = 0;
   let deactivated = 0;
+  let suppressed = 0;
 
   await Promise.all(
     subscriptions.map(async (subscription) => {
       try {
-        await webpush.sendNotification(
+        const delivered = await dispatchPush(
           { endpoint: subscription.endpoint, keys: { p256dh: subscription.p256dh, auth: subscription.auth } },
           body,
         );
-        sent += 1;
+        if (delivered) sent += 1;
+        else suppressed += 1;
       } catch (error) {
         failed += 1;
         const statusCode = pushErrorStatusCode(error);
@@ -103,5 +110,5 @@ export async function sendPushToPlatformAdmins(payload: PushNotificationPayload)
     }),
   );
 
-  return { total: subscriptions.length, sent, failed, deactivated };
+  return completePushResult({ total: subscriptions.length, sent, failed, deactivated }, suppressed);
 }

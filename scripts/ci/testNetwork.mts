@@ -9,7 +9,14 @@ export function isLocalHost(hostname: string | null | undefined): boolean {
   return !hostname || LOCAL_HOSTS.has(hostname.replace(/:\d+$/, "").toLowerCase()) || LOCAL_HOSTS.has(hostname.toLowerCase());
 }
 
+let observeBlockedAttempt: (() => void) | undefined;
+
+export function observeTestNetworkAttempts(observer: () => void) {
+  observeBlockedAttempt = observer;
+}
+
 function blocked(target: string): never {
+  observeBlockedAttempt?.();
   throw new Error(`Network access to "${target}" is blocked in tests. Mock the call in the test.`);
 }
 

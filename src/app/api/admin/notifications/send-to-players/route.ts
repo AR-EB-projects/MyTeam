@@ -1,3 +1,5 @@
+import { summarizePushResults, pushHistoryCounts, suppressedPushResult, type PushResult } from "@/lib/push/deliveryResult";
+import { deliveryAllowed, disabledResponse, disabledErrorResponse } from "@/lib/externalDeliveryPolicy.server";
 import { readNotificationMessage } from "@/lib/notificationMessageRequest";
 import { uploadMessageImage } from "@/lib/uploadMessageImage";
 import { NextRequest, NextResponse } from "next/server";
@@ -53,13 +55,16 @@ export async function POST(request: NextRequest) {
     if (!players.length) return NextResponse.json({ error: "Няма състезатели в избрания обхват." }, { status: 404 });
     let attachment: Awaited<ReturnType<typeof uploadMessageImage>> | undefined;
     if (image) {
+      if (!deliveryAllowed("cloudinary")) return disabledResponse("cloudinary");
       try { attachment = await uploadMessageImage(image); }
-      catch {
+      catch (error) {
+        const disabled = disabledErrorResponse(error);
+        if (disabled) return disabled;
         return NextResponse.json({ error: "Неуспешно качване на снимката. Проверете файла и опитайте отново." }, { status: 400 });
       }
     }
 
-    const summary = { total: 0, sent: 0, failed: 0, deactivated: 0 };
+    const results: PushResult[] = [];
     let failedPlayers = 0;
     // Bound concurrency when broadcasting across every club.
     for (let offset = 0; offset < players.length; offset += 20) {
@@ -69,17 +74,16 @@ export async function POST(request: NextRequest) {
             url: player.cards[0] ? `/member/${player.cards[0].cardCode}` : "/" });
           if (attachment) Object.assign(payload, { image: attachment.imageUrl, imagePublicId: attachment.imagePublicId });
           const result = await sendPushToMember(player.id, payload, "myteam_message");
-          summary.total += result.total;
-          summary.sent += result.sent;
-          summary.failed += result.failed;
-          summary.deactivated += result.deactivated;
+          results.push(result);
+
         } catch (error) {
-          failedPlayers += 1;
+          if (!deliveryAllowed("web-push")) results.push(suppressedPushResult(null));
+          else failedPlayers += 1;
           console.error("Player notification send error:", error);
         }
       }));
     }
-    await recordSentMessage({
+    const senderHistory = await recordSentMessage({
       senderUserId: session.sub,
       audience: "players",
       body: message.trim(),
@@ -87,7 +91,9 @@ export async function POST(request: NextRequest) {
       clubIds: players.map(player => player.clubId),
       recipients: players.map(player => ({ playerId: player.id, playerName: player.fullName })),
     });
-    return NextResponse.json({ targetedPlayers: players.length, failedPlayers, summary });
+    const summary = summarizePushResults(results);
+    if (summary.deliveryDisabled) failedPlayers += results.filter(result => pushHistoryCounts(result).historyFailed > 0 || (result.deviceCountErrors ?? 0) > 0).length;
+    return NextResponse.json({ targetedPlayers: players.length, failedPlayers, summary, ...(summary.deliveryDisabled ? { senderHistory } : {}) });
   } catch (error) {
     console.error("Admin player broadcast error:", error);
     return NextResponse.json({ error: "Неуспешно изпращане на известия." }, { status: 500 });

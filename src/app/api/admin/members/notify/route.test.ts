@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { POST } from "./route";
 
@@ -33,6 +33,7 @@ function request(groupId?: string, message = "Hello") {
 
 describe("member message permissions", () => {
   beforeEach(() => {
+    vi.stubEnv("APP_ENV", "production");
     vi.resetAllMocks();
     mocks.upload.mockResolvedValue({ imageUrl: "https://example.com/photo.webp", imagePublicId: "messages/photo" });
     mocks.verifyAdminToken.mockResolvedValue({ roles: ["coach"] });
@@ -127,6 +128,7 @@ describe("member message permissions", () => {
 
 describe("member message history", () => {
   beforeEach(() => {
+    vi.stubEnv("APP_ENV", "production");
     vi.resetAllMocks();
     mocks.findMany.mockResolvedValue([{ id: memberId, fullName: "Player", cards: [{ cardCode: "ABC" }] }]);
     mocks.buildNotificationPayload.mockReturnValue({ title: "Message", body: "Hello" });
@@ -147,5 +149,43 @@ describe("member message history", () => {
     mocks.findMany.mockResolvedValue([]);
     expect((await POST(request())).status).toBe(200);
     expect(sentHistory).not.toHaveBeenCalled();
+  });
+});
+
+afterEach(() => vi.unstubAllEnvs());
+
+it("reports a blocked trainer inbox failure and the two suppressed device sends separately", async () => {
+  vi.resetAllMocks();
+  vi.stubEnv("APP_ENV", "ci");
+  mocks.verifyAdminToken.mockResolvedValue({ roles: ["coach"], sub: "synthetic" });
+  mocks.findMany.mockResolvedValue([{ id: memberId, fullName: "Synthetic", cards: [] }]);
+  mocks.buildNotificationPayload.mockReturnValue({ title: "Test", body: "Test" });
+  mocks.sendPushToMember.mockResolvedValue({ total: 2, sent: 0, failed: 0, deactivated: 0, suppressed: 2, deliveryDisabled: true, deviceCountErrors: 0, historySaved: 0, historySkipped: 0, historyFailed: 1 });
+  sentHistory.mockResolvedValue("saved");
+  const response = await POST(request());
+  expect(await response.json()).toMatchObject({
+    total: 2, suppressed: 2, sent: 0, failed: 0, localFailedMembers: 1, historyFailed: 1, historySaved: 0, senderHistory: "saved",
+  });
+});
+
+it("refuses a valid attachment even when every target is filtered", async () => {
+  vi.resetAllMocks();
+  vi.stubEnv("APP_ENV", "ci");
+  mocks.verifyAdminToken.mockResolvedValue({ roles: ["coach"] });
+  mocks.findMany.mockResolvedValue([]);
+  const form = new FormData();
+  form.append("payload", JSON.stringify({ clubId, memberIds: [memberId], message: "Synthetic" }));
+  form.append("image", new File(["synthetic"], "photo.png", { type: "image/png" }));
+  const response = await POST(new NextRequest("http://localhost/api/admin/members/notify", {
+    method: "POST", headers: { cookie: "admin_session=test" }, body: form,
+  }));
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ code: "INTEGRATION_DISABLED" });
+  expect(mocks.upload).not.toHaveBeenCalled();
+  expect(mocks.sendPushToMember).not.toHaveBeenCalled();
+  expect(sentHistory).not.toHaveBeenCalled();
+  const text = await POST(request());
+  expect(await text.json()).toMatchObject({
+    targeted: 1, skipped: 1, total: 0, suppressed: 0, historySaved: 0, historySkipped: 1, localFailedMembers: 0, deliveryDisabled: true,
   });
 });

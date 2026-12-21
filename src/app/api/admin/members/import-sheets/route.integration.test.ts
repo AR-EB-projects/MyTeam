@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { PGlite, type Transaction } from "@electric-sql/pglite";
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { POST } from "./route";
 
@@ -137,6 +137,7 @@ beforeAll(async () => {
 afterAll(async () => { await db.close(); });
 
 beforeEach(async () => {
+  vi.stubEnv("APP_ENV", "production");
   vi.clearAllMocks();
   mocks.failMembershipUpdate.value = false;
   await db.exec("TRUNCATE attendance_memberships,training_session_players,club_custom_training_group_players,training_sessions,limited_training_events,training_opt_outs,players,clubs CASCADE");
@@ -202,3 +203,5 @@ it("rolls back the player, group link, membership and roster when the import tra
     expect((await db.query(`SELECT count(*)::int AS n FROM ${table}`)).rows).toEqual([{ n: 0 }]);
   }
 });
+
+afterEach(() => vi.unstubAllEnvs());

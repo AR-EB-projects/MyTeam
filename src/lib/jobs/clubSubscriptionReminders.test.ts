@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Prisma } from "@prisma/client";
 import { runClubSubscriptionReminders } from "./clubSubscriptionReminders";
 const mocks = vi.hoisted(() => ({
@@ -12,6 +12,7 @@ vi.mock("@/lib/adminNotificationEvents", () => ({ publishAdminNotificationCreate
 let reminders: { key: string }[];
 const clubId = "00000000-0000-0000-0000-000000000001";
 beforeEach(() => {
+  vi.stubEnv("APP_ENV", "production");
   vi.resetAllMocks(); reminders = [];
   mocks.club.findMany.mockResolvedValue([{ id: clubId }]);
   mocks.club.findUnique.mockResolvedValue({ billingStatus: "active" });
@@ -99,7 +100,7 @@ describe("paid reminder delivery", () => {
       runClubSubscriptionReminders(new Date("2026-10-24T10:00:00Z")),
       runClubSubscriptionReminders(new Date("2026-10-24T10:00:00Z")),
     ]);
-    expect(results.map((r) => r.reminders).sort()).toEqual([0, 1]);
+    expect(results.map((r) => "reminders" in r ? r.reminders : null).sort()).toEqual([0, 1]);
     expect(mocks.adminNotification.create).toHaveBeenCalledTimes(1);
     expect(mocks.push).toHaveBeenCalledTimes(1);
   });
@@ -113,3 +114,5 @@ describe("paid reminder delivery", () => {
     expect(mocks.adminNotification.create).toHaveBeenCalledTimes(1);
   });
 });
+
+afterEach(() => vi.unstubAllEnvs());

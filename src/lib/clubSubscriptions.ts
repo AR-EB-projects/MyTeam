@@ -1,3 +1,5 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
+import { suppressedPushResult } from "@/lib/push/deliveryResult";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { publishAdminNotificationCreated } from "@/lib/adminNotificationEvents";
@@ -239,8 +241,11 @@ export async function deliverSubscriptionNotification(clubId: string, notificati
   catch (error) { console.error("Club subscription notification event failed:", error); }
   try {
     const result = await sendPushToClubAdmins(clubId, notification, null);
+    if (result.deliveryDisabled) return { ok: true, notification: { ...result, historySaved: 1, historySkipped: 0, historyFailed: 0 },
+      warning: "Промяната и съобщението са запазени. Външното изпращане е изключено в тази среда." };
     return { ok: true, notification: result, warning: result.failed ? "Промяната и съобщението са запазени, но част от push известията не са доставени." : undefined };
   } catch (error) {
+    if (!deliveryAllowed("web-push")) return { ok: true, notification: suppressedPushResult(null, { historySaved: 1 }), warning: "Промяната и съобщението са запазени. Външното изпращане е изключено в тази среда." };
     console.error("Club subscription push failed:", error);
     return { ok: true, warning: "Промяната и съобщението са запазени, но push известието не е доставено." };
   }

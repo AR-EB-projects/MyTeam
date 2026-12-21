@@ -1,3 +1,4 @@
+import { deliveryAllowed, disabledResponse, disabledErrorResponse, requireDelivery } from "@/lib/externalDeliveryPolicy.server";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { authorizeFacebookClub } from "@/lib/facebook/authorization";
@@ -6,6 +7,7 @@ import { CONNECTION_PATH, FACEBOOK_COOKIE, exchangeFacebookCode, facebookSetting
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export async function GET(request: NextRequest) {
+  if (!deliveryAllowed("facebook")) return disabledResponse("facebook");
   let clubId = "";
   let attemptId: string | undefined;
   try {
@@ -19,17 +21,21 @@ export async function GET(request: NextRequest) {
     if (auth instanceof NextResponse || sessionHash(auth.token) !== attempt.sessionHash) throw new Error("Invalid session");
     clubId = attempt.clubId;
     attemptId = state;
+    requireDelivery("facebook");
     const claim = await prisma.facebookConnectAttempt.updateMany({ where: { id: state, status: "pending", expiresAt: { gt: new Date() } }, data: { status: "exchanging" } });
     if (!claim.count) throw new Error("Used state");
     const code = request.nextUrl.searchParams.get("code");
     if (!code || code.length > 4096 || request.nextUrl.searchParams.has("error")) throw new Error("Authorization cancelled");
     const pages = await exchangeFacebookCode(code);
+    requireDelivery("facebook");
     const saved = await prisma.facebookConnectAttempt.updateMany({ where: { id: state, status: "exchanging", expiresAt: { gt: new Date() } }, data: { status: "choosing", encryptedPages: seal(JSON.stringify(pages), `attempt:${state}`) } });
     if (!saved.count) throw new Error("Expired connection");
     const url = new URL(CONNECTION_PATH, settings.origin);
     url.searchParams.set("clubId", clubId);
     return NextResponse.redirect(url, { headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
-  } catch {
+  } catch (error) {
+    const disabled = disabledErrorResponse(error);
+    if (disabled) return disabled;
     if (attemptId) {
       try { await prisma.facebookConnectAttempt.updateMany({ where: { id: attemptId, status: "exchanging" }, data: { status: "failed", encryptedPages: null } }); } catch { /* Do not log provider secrets. */ }
     }

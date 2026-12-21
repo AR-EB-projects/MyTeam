@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { birthdayGreeting, birthdayPhotoUrl, getFacebookPageConfig, publishBirthdayPhoto } from "./birthday";
 const config = { pageId: "123", pageName: "Клуб", accessToken: "secret-page-token", apiVersion: "v26.0" };
-beforeEach(() => { vi.stubEnv("FACEBOOK_PAGES", JSON.stringify({ club: config })); vi.stubEnv("FACEBOOK_GRAPH_API_VERSION", "v26.0"); vi.stubEnv("CLOUDINARY_CLOUD_NAME", "test-cloud"); });
+beforeEach(() => { vi.stubEnv("APP_ENV", "production"); vi.stubEnv("FACEBOOK_PAGES", JSON.stringify({ club: config })); vi.stubEnv("FACEBOOK_GRAPH_API_VERSION", "v26.0"); vi.stubEnv("CLOUDINARY_CLOUD_NAME", "test-cloud"); });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 it("keeps configuration scoped to each club and rejects malformed credentials", () => {
   expect(getFacebookPageConfig("club")).toEqual(config);
@@ -38,4 +38,12 @@ it("never retries ambiguous network or server failures", async () => {
   fetchMock.mockResolvedValue(new Response(JSON.stringify({ error: { code: 2 } }), { status: 500 }));
   await expect(publishBirthdayPhoto(config, "hello", "https://example.com/photo.jpg")).rejects.toMatchObject({ outcome: "unknown" });
   expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it("blocks publishing before a transport attempt", async () => {
+  vi.stubEnv("APP_ENV", "ci");
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  await expect(publishBirthdayPhoto(config, "Synthetic", "https://example.invalid/photo")).rejects.toMatchObject({ code: "INTEGRATION_DISABLED" });
+  expect(fetch).not.toHaveBeenCalled();
 });

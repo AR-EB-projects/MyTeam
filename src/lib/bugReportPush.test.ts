@@ -11,7 +11,7 @@ vi.mock("@/lib/push/platformAdminService", () => ({ sendPushToPlatformAdmins: mo
 vi.mock("@/lib/push/service", () => ({ sendPushToMember: mocks.sendMember }));
 vi.mock("@/lib/push/adminService", () => ({ sendPushToClubAdmins: mocks.sendClub }));
 vi.mock("@/lib/push/adminHistory", () => ({ saveAdminNotificationHistory: mocks.saveHistory }));
-vi.mock("@/lib/cloudinary", () => ({ cloudinary: { uploader: { destroy: vi.fn() } } }));
+vi.mock("cloudinary", () => ({ v2: { config: vi.fn(), uploader: { destroy: vi.fn() } } }));
 vi.mock("@/lib/uploadMessageImage", () => ({ uploadMessageImage: vi.fn() }));
 vi.mock("@/lib/db", () => ({ prisma: { bugReport: { findUnique: mocks.findReport } } }));
 

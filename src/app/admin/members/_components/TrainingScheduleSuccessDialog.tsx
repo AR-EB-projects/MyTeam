@@ -6,12 +6,12 @@ import { type TrainingDaysForm } from "../_hooks/useTrainingDaysForm";
 type TrainingScheduleSuccessDialogProps = {
   trainingDaysForm: Pick<
     TrainingDaysForm,
-    "trainingDaysSuccessOpen" | "setTrainingDaysSuccessOpen" | "trainingDaysSuccessMessage"
+    "trainingDaysSuccessOpen" | "setTrainingDaysSuccessOpen" | "trainingDaysSuccessMessage" | "trainingDaysSuccessBlocked"
   >;
 };
 
 export function TrainingScheduleSuccessDialog({ trainingDaysForm }: TrainingScheduleSuccessDialogProps) {
-  const { trainingDaysSuccessOpen, setTrainingDaysSuccessOpen, trainingDaysSuccessMessage } =
+  const { trainingDaysSuccessOpen, setTrainingDaysSuccessOpen, trainingDaysSuccessMessage, trainingDaysSuccessBlocked } =
     trainingDaysForm;
   return (
     <>
@@ -20,7 +20,7 @@ export function TrainingScheduleSuccessDialog({ trainingDaysForm }: TrainingSche
           <div className="amp-modal amp-modal--confirm" onClick={(e) => e.stopPropagation()}>
             <div className="amp-modal-tint" aria-hidden="true" />
             <h2 className="amp-modal-title">
-              <span className="amp-modal-title-gradient">Изпратено</span>
+              <span className="amp-modal-title-gradient">{trainingDaysSuccessBlocked ? "Запазено" : "Изпратено"}</span>
               <button
                 className="amp-modal-close"
                 onClick={() => setTrainingDaysSuccessOpen(false)}

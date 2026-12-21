@@ -87,7 +87,7 @@ describe("recordSentMessage", () => {
   it("does not throw when the history cannot be saved", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     db.prisma.$transaction.mockRejectedValue(new Error("database unavailable"));
-    await expect(recordSentMessage({ senderUserId: "user", audience: "coaches", body: "Hello" })).resolves.toBeUndefined();
+    await expect(recordSentMessage({ senderUserId: "user", audience: "coaches", body: "Hello" })).resolves.toBe("failed");
     expect(error).toHaveBeenCalled();
   });
 });

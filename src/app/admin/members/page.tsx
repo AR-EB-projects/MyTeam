@@ -1,3 +1,4 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
 import type { Metadata } from "next";
 import { canUseSchedule2 as canUseSchedule2ForClub } from "@/lib/schedule2Access";
 import { after } from "next/server";
@@ -118,5 +119,5 @@ export default async function AdminMembersPage(
       }
     }
   }
-  return <AdminMembersPageClient canUseSchedule2={canUseSchedule2} />;
+  return <AdminMembersPageClient canUseSchedule2={canUseSchedule2} deliveryDisabled={!deliveryAllowed("web-push")} />;
 }

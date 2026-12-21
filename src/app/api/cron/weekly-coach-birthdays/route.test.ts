@@ -3,7 +3,8 @@ import { NextRequest } from "next/server";
 import { GET, POST } from "./route";
 const run = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/jobs/weeklyCoachBirthdays", () => ({ runWeeklyCoachBirthdays: run }));
-beforeEach(() => { vi.resetAllMocks(); vi.stubEnv("CRON_SECRET", "test-cron-secret"); });
+beforeEach(() => {
+  vi.stubEnv("APP_ENV", "production"); vi.resetAllMocks(); vi.stubEnv("CRON_SECRET", "test-cron-secret"); });
 afterEach(() => vi.unstubAllEnvs());
 it("rejects unauthenticated calls without running the job", async () => {
   expect((await GET(new NextRequest("http://localhost/api/cron/weekly-coach-birthdays"))).status).toBe(401);

@@ -1,3 +1,4 @@
+import { skippedNotificationJob } from "@/lib/jobs/deliveryPolicy";
 import { prisma } from "@/lib/db";
 import { localToday } from "@/lib/clubSubscriptionDomain";
 import { publishAdminNotificationCreated } from "@/lib/adminNotificationEvents";
@@ -17,10 +18,14 @@ export function nextBirthdayWeek(now: Date) {
 }
 
 export async function runWeeklyCoachBirthdays(now = new Date()) {
+  const skipped = skippedNotificationJob();
+  if (skipped) return skipped;
   return runBirthdayDigests(now, false);
 }
 
 export async function runDailyCoachBirthdays(now = new Date()) {
+  const skipped = skippedNotificationJob();
+  if (skipped) return skipped;
   return runBirthdayDigests(now, true);
 }
 

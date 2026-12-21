@@ -1,3 +1,4 @@
+import { deliveryAllowed, disabledResponse, disabledErrorResponse, requireDelivery } from "@/lib/externalDeliveryPolicy.server";
 import { hasTrustedOrigin } from "@/lib/requestOrigin";
 import { resolveFacebookPageConfig } from "@/lib/facebook/connection";
 import { NextRequest, NextResponse } from "next/server";
@@ -38,6 +39,7 @@ export async function GET(request: NextRequest, context: Context) {
     if (auth instanceof NextResponse) return auth;
     const date = request.nextUrl.searchParams.get("birthdayDate");
     if (!validBirthday(date, auth.player.birthDate)) return NextResponse.json({ error: "Невалидна дата на рождения ден." }, { status: 400 });
+    if (!deliveryAllowed("facebook")) return disabledResponse("facebook");
     const config = await resolveFacebookPageConfig(auth.clubId);
     const post = await prisma.facebookBirthdayPost.findUnique({ where: { clubId_playerId_birthdayYear: { clubId: auth.clubId, playerId: auth.playerId, birthdayYear: Number(date.slice(0, 4)) } }, select: { status: true, facebookPostId: true } });
     return NextResponse.json({
@@ -65,6 +67,7 @@ export async function POST(request: NextRequest, context: Context) {
     } catch { return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 }); }
     const message = typeof body.message === "string" ? body.message.trim() : "";
     if (!message || message.length > 5000 || !validBirthday(body.birthdayDate, auth.player.birthDate)) return NextResponse.json({ error: "Въведете поздравление до 5000 знака и валидна дата." }, { status: 400 });
+    if (!deliveryAllowed("facebook")) return disabledResponse("facebook");
     const config = await resolveFacebookPageConfig(auth.clubId);
     if (!config) return NextResponse.json({ error: "Facebook страницата на клуба още не е свързана." }, { status: 409 });
     const photoUrl = birthdayPhotoUrl(auth.player.images);
@@ -73,6 +76,7 @@ export async function POST(request: NextRequest, context: Context) {
     const key = { clubId: auth.clubId, playerId: auth.playerId, birthdayYear: Number(body.birthdayDate.slice(0, 4)) };
     const data = { ...key, message, photoUrl, pageId: config.pageId, createdBy: auth.session.sub, status: "publishing" };
     const previous = await prisma.facebookBirthdayPost.findUnique({ where: { clubId_playerId_birthdayYear: key } });
+    requireDelivery("facebook");
     let postId: string;
     if (previous) {
       if (previous.status !== "failed") return NextResponse.json({ error: previous.status === "published" ? "Поздравлението вече е публикувано." : "Има заявка с непотвърден резултат. Проверете Facebook страницата с администратора.", status: previous.status, facebookPostId: previous.facebookPostId }, { status: 409 });
@@ -90,6 +94,8 @@ export async function POST(request: NextRequest, context: Context) {
     try {
       facebookPostId = await publishBirthdayPhoto(config, message, photoUrl);
     } catch (error) {
+      const disabled = disabledErrorResponse(error);
+      if (disabled) return disabled;
       const outcome = error instanceof FacebookPublishError ? error.outcome : "unknown";
       await prisma.facebookBirthdayPost.update({ where: { id: postId }, data: { status: outcome } });
       return NextResponse.json({ error: error instanceof FacebookPublishError ? error.message : "Проверете Facebook страницата, преди да опитате отново.", status: outcome }, { status: 502 });
@@ -97,7 +103,9 @@ export async function POST(request: NextRequest, context: Context) {
     // If this write fails, keep the claim in 'publishing' to prevent duplicate external posts.
     await prisma.facebookBirthdayPost.update({ where: { id: postId }, data: { status: "published", facebookPostId } });
     return NextResponse.json({ status: "published", facebookPostId });
-  } catch {
+  } catch (error) {
+    const disabled = disabledErrorResponse(error);
+    if (disabled) return disabled;
     return NextResponse.json({ error: "Резултатът не може да бъде потвърден. Проверете Facebook страницата с администратора.", status: "unknown" }, { status: 500 });
   }
 }

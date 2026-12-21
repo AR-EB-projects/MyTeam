@@ -1,3 +1,4 @@
+import { deliveryAllowed, disabledResponse, disabledErrorResponse } from "@/lib/externalDeliveryPolicy.server";
 import { NextRequest, NextResponse } from "next/server";
 import { verifyAdminToken } from "@/lib/adminAuth";
 import { getGoogleServiceAccountToken } from "@/lib/googleAuth";
@@ -29,10 +30,13 @@ export async function GET(request: NextRequest) {
       ? `trashed=false and ${fileTypeFilter} and ('root' in parents or sharedWithMe=true)`
       : `'${folderId}' in parents and trashed=false and ${fileTypeFilter}`;
 
+  if (!deliveryAllowed("google")) return disabledResponse("google");
   let accessToken: string;
   try {
     accessToken = await getGoogleServiceAccountToken();
   } catch (err) {
+    const disabled = disabledErrorResponse(err);
+    if (disabled) return disabled;
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Google credentials error" },
       { status: 503 },
@@ -49,6 +53,7 @@ export async function GET(request: NextRequest) {
     corpora: "allDrives",
   });
 
+  if (!deliveryAllowed("google")) return disabledResponse("google");
   const res = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
     headers: { Authorization: `Bearer ${accessToken}` },
     cache: "no-store",

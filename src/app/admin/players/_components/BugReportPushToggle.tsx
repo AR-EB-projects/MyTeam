@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { PushDeliveryDisabledError, throwIfPushDisabled } from "@/lib/push/deliveryDisplay";
 import {
   detectIPhoneSafari,
   getCompatiblePushSubscription,
@@ -32,7 +33,9 @@ async function errorText(response: Response, fallback: string) {
  * Turns on or off a push on this device for each new problem report.
  * Turning it off keeps the browser subscription, because other features use it too.
  */
-export function BugReportPushToggle() {
+export function BugReportPushToggle({ deliveryDisabled }: { deliveryDisabled: boolean }) {
+  const [laterDisabled, setLaterDisabled] = useState(false);
+  const blocked = deliveryDisabled !== false || laterDisabled;
   const [state, setState] = useState<State>("checking");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -47,8 +50,8 @@ export function BugReportPushToggle() {
     const controller = new AbortController();
     void (async () => {
       try {
-        const registration = await registerServiceWorker();
-        const subscription = await registration.pushManager.getSubscription();
+        const registration = blocked ? await navigator.serviceWorker.getRegistration() : await registerServiceWorker();
+        const subscription = await registration?.pushManager.getSubscription();
         if (!subscription || Notification.permission !== "granted") {
           if (!controller.signal.aborted) setState("off");
           return;
@@ -57,16 +60,20 @@ export function BugReportPushToggle() {
           cache: "no-store",
           signal: controller.signal,
         });
-        const body = (await response.json().catch(() => null)) as { isActive?: unknown } | null;
-        if (!controller.signal.aborted) setState(response.ok && body?.isActive === true ? "on" : "off");
+        const body = (await response.json().catch(() => null)) as { isActive?: unknown; deliveryDisabled?: unknown } | null;
+        if (!controller.signal.aborted) {
+          if (response.ok && body?.deliveryDisabled === true) setLaterDisabled(true);
+          setState(response.ok && body?.isActive === true && (body.deliveryDisabled === undefined || body.deliveryDisabled === true) ? "on" : "off");
+        }
       } catch {
         if (!controller.signal.aborted) setState("off");
       }
     })();
     return () => controller.abort();
-  }, []);
+  }, [deliveryDisabled]);
 
   const enable = async () => {
+    if (blocked) return;
     if (detectIPhoneSafari() && !isStandaloneMode()) {
       setError("На iPhone известията работят само след „Добави към началния екран“ и отваряне на приложението от иконата.");
       return;
@@ -78,7 +85,10 @@ export function BugReportPushToggle() {
     }
     const registration = await registerServiceWorker();
     const keyResponse = await fetch("/api/push/public-key", { cache: "no-store" });
-    if (!keyResponse.ok) throw new Error("Известията не са настроени на сървъра.");
+    if (!keyResponse.ok) {
+      throwIfPushDisabled(await keyResponse.json().catch(() => null));
+      throw new Error("Известията не са настроени на сървъра.");
+    }
     const { publicKey } = (await keyResponse.json()) as { publicKey: string };
     const subscription = await getCompatiblePushSubscription(registration, publicKey);
     const response = await fetch(API, {
@@ -86,14 +96,17 @@ export function BugReportPushToggle() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ subscription: subscription.toJSON() }),
     });
-    if (!response.ok) throw new Error(await errorText(response, "Известията не бяха включени. Опитайте отново."));
+    if (!response.ok) {
+      throwIfPushDisabled(await response.clone().json().catch(() => null));
+      throw new Error(await errorText(response, "Известията не бяха включени. Опитайте отново."));
+    }
     setState("on");
     setMessage("Известията са включени. Ще получите известие за всеки нов сигнал на това устройство.");
   };
 
   const disable = async () => {
-    const registration = await registerServiceWorker();
-    const subscription = await registration.pushManager.getSubscription();
+    const registration = blocked ? await navigator.serviceWorker.getRegistration() : await registerServiceWorker();
+    const subscription = await registration?.pushManager.getSubscription();
     if (subscription) {
       const response = await fetch(API, {
         method: "DELETE",
@@ -114,13 +127,14 @@ export function BugReportPushToggle() {
     try {
       await (state === "on" ? disable() : enable());
     } catch (err) {
+      if (err instanceof PushDeliveryDisabledError) setLaterDisabled(true);
       setError(err instanceof Error && err.message ? err.message : "Нещо се обърка. Опитайте отново.");
     } finally {
       setBusy(false);
     }
   };
 
-  const on = state === "on";
+  const on = state === "on" && !blocked;
   const label =
     state === "unsupported"
       ? "Известия за сигнали: не се поддържат"
@@ -139,12 +153,13 @@ export function BugReportPushToggle() {
         className={`mp-reports-btn mp-push-toggle-btn${on ? " mp-push-toggle-btn--on" : ""}`}
         aria-pressed={state === "on" || state === "off" ? on : undefined}
         aria-busy={state === "checking" || busy}
-        disabled={busy || state === "checking" || state === "unsupported"}
+        disabled={busy || state === "checking" || state === "unsupported" || (blocked && state !== "on")}
         onClick={() => void toggle()}
       >
         <BellIcon filled={on} />
-        {state === "checking" ? "Известия за сигнали" : label}
+        {blocked ? state === "on" ? "Премахни регистрацията за сигнали" : "Известията за сигнали са изключени" : state === "checking" ? "Известия за сигнали" : label}
       </button>
+      {blocked && <p className="mp-push-toggle-note">Push известията са изключени в тази среда.</p>}
       {state === "unsupported" && (
         <p className="mp-push-toggle-note">Този браузър не поддържа известия или страницата не е отворена през HTTPS.</p>
       )}

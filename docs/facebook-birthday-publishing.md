@@ -45,3 +45,7 @@ If a request is stuck, the administrator must inspect the club's Page first. If 
 Publishing uses the existing admin/coach session model. Club and player ownership are checked; group-page requests also require that the player belongs to that group. Existing coach accounts without a default club have the application's existing club-wide access; this change does not add per-coach group assignments. POST requests must originate from the app.
 
 The app does not automatically post on birthdays or when sending the weekly digest. Every publish requires the coach's explicit button click. Changing a published caption or replacing an uncertain post must be handled on the Facebook Page and reconciled with the ledger.
+
+## Delivery outside production
+
+The server permits Facebook requests only when its runtime environment is exactly production. In a disabled environment, the connection page reports that it is unavailable. The connection actions, OAuth callback, preview, and publish actions give HTTP 503 after the applicable local checks. The callback gives HTTP 503 directly. It does not redirect to another origin.

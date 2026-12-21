@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/db", () => ({ prisma: {} }));
-vi.mock("@/lib/cloudinary", () => ({ cloudinary: {} }));
+vi.mock("cloudinary", () => ({ v2: { config: vi.fn(), uploader: {} } }));
 import { sanitizeBugReportPageUrl } from "./bugReports";
 
 describe("bug report page address", () => {

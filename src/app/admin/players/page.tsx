@@ -1,3 +1,4 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
 import type { Metadata } from "next";
 import AdminPlayersPageClient from "./page.client";
 
@@ -36,6 +37,8 @@ export const metadata: Metadata = {
   },
 };
 
+export const dynamic = "force-dynamic";
+
 export default function AdminPlayersPage() {
-  return <AdminPlayersPageClient />;
+  return <AdminPlayersPageClient deliveryDisabled={!deliveryAllowed("web-push")} />;
 }

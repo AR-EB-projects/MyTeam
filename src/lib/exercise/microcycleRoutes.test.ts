@@ -1,9 +1,11 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
-const mocks = vi.hoisted(() => ({ findMany: vi.fn(), saveCycle: vi.fn(), removeCycle: vi.fn(), after: vi.fn(), notify: vi.fn() }));
+const mocks = vi.hoisted(() => ({ findMany: vi.fn(), saveCycle: vi.fn(), removeCycle: vi.fn(), after: vi.fn(), notify: vi.fn(), groups: vi.fn(), history: vi.fn(), deviceCount: vi.fn(), deviceLookup: vi.fn(), sdkSend: vi.fn(), sdkVapid: vi.fn() }));
 vi.mock("next/server", async (original) => ({ ...await original(), after: mocks.after }));
+vi.mock("web-push", () => ({ default: { sendNotification: mocks.sdkSend, setVapidDetails: mocks.sdkVapid } }));
+vi.mock("@/lib/push/adminHistory", () => ({ saveAdminNotificationHistory: mocks.history }));
 vi.mock("@/lib/push/microcycleNotifications", () => ({ notifyNewMicrocycle: mocks.notify }));
-vi.mock("@/lib/db", () => ({ prisma: { trainingMicrocycleGroup: { findMany: mocks.findMany }, $transaction: (work: (tx: unknown) => unknown) => work("tx") } }));
+vi.mock("@/lib/db", () => ({ prisma: { trainingMicrocycleGroup: { findMany: mocks.findMany }, clubCustomTrainingGroup: { findMany: mocks.groups }, adminPushSubscription: { count: mocks.deviceCount, findMany: mocks.deviceLookup }, $transaction: (work: (tx: unknown) => unknown) => work("tx") } }));
 vi.mock("@/lib/exercise/access", () => ({ authorizeTraining: vi.fn().mockResolvedValue({ roles: ["admin"] }), findTrainingPlanCoachGroup: vi.fn(), UUID_RE: /./ }));
 vi.mock("@/lib/exercise/microcycleGroups", () => ({ microcycleGroups: vi.fn().mockResolvedValue({ club: { name: "Club" }, groups: [{ key: "custom:a", name: "А" }, { key: "custom:b", name: "Б" }] }) }));
 vi.mock("@/lib/exercise/microcycleStore", async (original) => ({ ...await original(), saveCycle: mocks.saveCycle, removeCycle: mocks.removeCycle }));
@@ -11,6 +13,7 @@ import { DELETE, GET, POST } from "@/app/api/admin/clubs/[id]/training-plans/mic
 import { emptyCycle } from "@/lib/exercise/microcycle";
 import { CycleConflict, RemovedLinks } from "@/lib/exercise/microcycleStore";
 beforeEach(() => vi.clearAllMocks());
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 const context = { params: Promise.resolve({ id: "club" }) };
 const get = (week: string) => GET(new NextRequest(`http://localhost/api?week=${week}`), context);
 const none = (key: string) => ({ key, cycleId: null });
@@ -99,4 +102,26 @@ it("notifies the coaches only of the groups that get their first microcycle", as
   mocks.saveCycle.mockRejectedValueOnce(new CycleConflict());
   expect((await send("POST", { revision: 0, cycleId: undefined })).status).toBe(409);
   expect(mocks.after).not.toHaveBeenCalled();
+});
+
+it("executes the deferred microcycle callback with the actual guard after late denial", async () => {
+  vi.stubEnv("APP_ENV", "production");
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Unexpected synthetic network attempt")));
+  const actual = await vi.importActual<typeof import("@/lib/push/microcycleNotifications")>("@/lib/push/microcycleNotifications");
+  mocks.notify.mockImplementation(actual.notifyNewMicrocycle);
+  mocks.saveCycle.mockResolvedValue({ id: "c", revision: 1, content: emptyCycle() });
+  mocks.groups.mockResolvedValue([{ id: "a", name: "Synthetic", coachGroupId: "coach" }]);
+  mocks.deviceCount.mockResolvedValue(2);
+  mocks.history.mockResolvedValue({ id: "synthetic" });
+  expect((await send("POST", { revision: 0, cycleId: undefined })).status).toBe(201);
+  expect(mocks.after).toHaveBeenCalledOnce();
+  expect(mocks.history).not.toHaveBeenCalled();
+  vi.stubEnv("APP_ENV", "ci");
+  await mocks.after.mock.calls[0][0]();
+  expect(mocks.history).toHaveBeenCalledOnce();
+  expect(mocks.deviceCount).toHaveBeenCalledOnce();
+  expect(mocks.deviceLookup).not.toHaveBeenCalled();
+  expect(mocks.sdkSend).not.toHaveBeenCalled();
+  expect(mocks.sdkVapid).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
 });

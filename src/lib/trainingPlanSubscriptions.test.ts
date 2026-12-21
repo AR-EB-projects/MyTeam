@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+import { POST } from '@/app/api/admin/subscriptions/[clubId]/training-plans/route';
 import { Prisma } from '@prisma/client';
 const mocks=vi.hoisted(()=>({
  $transaction:vi.fn(),$queryRaw:vi.fn(),$executeRaw:vi.fn(),
@@ -6,8 +8,10 @@ const mocks=vi.hoisted(()=>({
  clubTrainingPlanSubscription:{findUnique:vi.fn(),upsert:vi.fn(),update:vi.fn()},
  clubTrainingPlanPrice:{upsert:vi.fn()},clubTrainingPlanGrant:{create:vi.fn(),updateMany:vi.fn()},
  clubTrainingPlanPayment:{findUnique:vi.fn(),create:vi.fn(),update:vi.fn()},
- notice:vi.fn(),deliver:vi.fn(),
+ notice:vi.fn(),deliver:vi.fn(),adminNotification:{create:vi.fn()},adminPushSubscription:{count:vi.fn(),findMany:vi.fn()},sdkSend:vi.fn(),sdkVapid:vi.fn(),
 }));
+vi.mock('web-push',()=>({default:{sendNotification:mocks.sdkSend,setVapidDetails:mocks.sdkVapid}}));
+vi.mock('./adminAuth',()=>({verifyAdminToken:async()=>({roles:['admin'],sub:'admin'})}));
 vi.mock('./db',()=>({prisma:mocks}));
 vi.mock('./clubSubscriptions',()=>({saveSubscriptionNotification:mocks.notice,deliverSubscriptionNotification:mocks.deliver}));
 import { changeTrainingPlanPrices, changeTrainingPlanSubscription } from './trainingPlanSubscriptions';
@@ -27,7 +31,7 @@ beforeEach(()=>{
  mocks.clubTrainingPlanPayment.create.mockImplementation(async({data})=>{state.payments.push({...data,total:decimal(data.total),voidedAt:null});state.grants.push(...data.grants.create.map((g:typeof state.grants[number])=>({...g,id:'grant',paymentId:data.id,revokedAt:null,amount:decimal(String(g.amount))})));});
  mocks.deliver.mockResolvedValue({ok:true});
 });
-afterEach(()=>vi.useRealTimers());
+afterEach(()=>{vi.useRealTimers();vi.unstubAllEnvs();});
 const pay=(extra={})=>({action:'payment',expectedVersion:state.version,paymentId,months:['2026-10'],expectedTotal:'10.00',paidOn:'2026-10-31',note:'bank',...extra});
 const change=(body:Record<string,unknown>)=>changeTrainingPlanSubscription(club,body,'admin');
 describe('trainingPlan billing mutations',()=>{
@@ -159,4 +163,34 @@ it('locks price revisions before the club and rejects a missing club', async () 
  expect(mocks.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(mocks.$queryRaw.mock.invocationCallOrder[0]);
  mocks.$queryRaw.mockResolvedValue([]);
  await expect(change(pay())).rejects.toMatchObject({status:404});
+});
+
+it("returns the actual blocked notice and neutral acknowledgement after a void through the route", async () => {
+  vi.stubEnv("APP_ENV", "ci");
+  const actual = await vi.importActual<typeof import("./clubSubscriptions")>("./clubSubscriptions");
+  mocks.notice.mockImplementation(actual.saveSubscriptionNotification);
+  mocks.deliver.mockImplementation(actual.deliverSubscriptionNotification);
+  mocks.adminNotification.create.mockResolvedValue({ id: "synthetic" });
+  mocks.adminPushSubscription.count.mockRejectedValue(new Error("synthetic count failure"));
+  const input = pay();
+  const post = () => POST(new NextRequest("http://localhost/api/admin/subscriptions/test", {
+    method: "POST", headers: { cookie: "admin_session=test", "Content-Type": "application/json" }, body: JSON.stringify(input),
+  }), { params: Promise.resolve({ clubId: club }) });
+  const response = await post();
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ notification: { deliveryDisabled: true, total: null, deviceCountErrors: 1, historySaved: 1 } });
+  state.payments[0].voidedAt = new Date();
+  const repeated = await post();
+  expect(repeated.status).toBe(200);
+  expect(await repeated.json()).toEqual({ ok: true });
+  expect(state.payments[0].voidedAt).not.toBeNull();
+  expect(mocks.adminNotification.create).toHaveBeenCalledOnce();
+  expect(mocks.adminPushSubscription.count).toHaveBeenCalledOnce();
+  mocks.$transaction.mockRejectedValueOnce(new Error("synthetic transaction failure"));
+  expect((await post()).status).toBe(500);
+  expect(mocks.adminNotification.create).toHaveBeenCalledOnce();
+  expect(mocks.adminPushSubscription.count).toHaveBeenCalledOnce();
+  expect(mocks.adminPushSubscription.findMany).not.toHaveBeenCalled();
+  expect(mocks.sdkSend).not.toHaveBeenCalled();
+  expect(mocks.sdkVapid).not.toHaveBeenCalled();
 });

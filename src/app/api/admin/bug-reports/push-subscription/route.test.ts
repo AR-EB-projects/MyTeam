@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 const mocks = vi.hoisted(() => ({ session: vi.fn(), save: vi.fn(), deactivate: vi.fn(), isActive: vi.fn() }));
@@ -22,6 +22,7 @@ function send(method: "POST" | "DELETE", body: unknown, origin: string | null = 
 }
 
 beforeEach(() => {
+    vi.stubEnv("APP_ENV", "production");
   vi.resetAllMocks();
   vi.stubEnv("APP_BASE_URL", "");
   mocks.session.mockResolvedValue({ sub: "admin-1", roles: ["admin"] });
@@ -69,4 +70,18 @@ describe("bug report push subscription API", () => {
     expect((await DELETE(send("DELETE", {}))).status).toBe(400);
     expect((await DELETE(send("DELETE", { endpoint: ENDPOINT }, "https://evil.example"))).status).toBe(403);
   });
+});
+
+afterEach(() => vi.unstubAllEnvs());
+
+it("blocks registration while preserving active status and authorized deletion", async () => {
+  vi.stubEnv("APP_ENV", "ci");
+  expect((await GET(new NextRequest(BASE + "?statusOnly=1", { headers: { cookie: "admin_session=t" } }))).status).toBe(400);
+  const response = await GET(new NextRequest(`${BASE}?endpoint=${encodeURIComponent(ENDPOINT)}`, { headers: { cookie: "admin_session=t" } }));
+  expect(await response.json()).toEqual({ isActive: true, deliveryDisabled: true });
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect((await POST(send("POST", { subscription }))).status).toBe(503);
+  expect(mocks.save).not.toHaveBeenCalled();
+  expect((await DELETE(send("DELETE", { endpoint: ENDPOINT }))).status).toBe(200);
+  expect(mocks.deactivate).toHaveBeenCalledWith(ENDPOINT);
 });

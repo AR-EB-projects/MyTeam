@@ -11,7 +11,7 @@ const context = { params: Promise.resolve({ id: club }) };
 function request(action?: string, pageId?: string, origin = "https://myteam.example") {
   return new NextRequest(`https://myteam.example/api/admin/clubs/${club}/facebook`, { method: action ? "POST" : "GET", headers: { cookie: `admin_session=SESSION; facebook_connect=${state}`, origin, "Content-Type": "application/json" }, ...(action ? { body: JSON.stringify({ action, pageId }) } : {}) });
 }
-beforeEach(() => {
+beforeEach(() => { vi.stubEnv("APP_ENV", "production");
   vi.resetAllMocks();
   vi.stubEnv("FACEBOOK_APP_ID", "123"); vi.stubEnv("FACEBOOK_APP_SECRET", "APP_SECRET"); vi.stubEnv("FACEBOOK_APP_URL", "https://myteam.example"); vi.stubEnv("FACEBOOK_TOKEN_ENCRYPTION_KEY", "ab".repeat(32)); vi.stubEnv("FACEBOOK_PAGES", "");
   m.auth.mockResolvedValue({ sub: "coach", roles: ["coach"], defaultClubId: club }); m.club.mockResolvedValue({ id: club }); m.connection.mockResolvedValue(null); m.find.mockResolvedValue(null); m.remove.mockResolvedValue({ count: 0 }); m.claim.mockResolvedValue({ count: 1 }); m.save.mockResolvedValue({});
@@ -66,4 +66,21 @@ it("explains an origin mismatch and provides the configured connection URL witho
 it("provides the canonical connection URL before a user starts authorization", async () => {
   const response = await GET(request(), context);
   expect(await response.json()).toMatchObject({ ready: true, connectionUrl: `https://myteam.example/admin/members/facebook?clubId=${club}` });
+});
+
+it("blocks connection actions without reading or changing stored credentials", async () => {
+  vi.stubEnv("APP_ENV", "ci");
+  vi.stubEnv("FACEBOOK_APP_ID", undefined);
+  const readiness = await GET(request(), context);
+  expect(await readiness.json()).toEqual({ ready: false, connectionUrl: null, page: null, choices: [], choosing: false, disabled: true });
+  for (const action of ["start", "select", "disconnect"]) {
+    const response = await POST(request(action, "123"), context);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: "INTEGRATION_DISABLED" });
+  }
+  expect((await POST(request("invalid"), context)).status).toBe(400);
+  const wrongOrigin = await POST(request("start", undefined, "https://example.invalid"), context);
+  expect(wrongOrigin.status).toBe(403);
+  expect(await wrongOrigin.json()).not.toHaveProperty("connectionUrl");
+  for (const mock of [m.connection, m.find, m.create, m.remove, m.claim, m.save]) expect(mock).not.toHaveBeenCalled();
 });

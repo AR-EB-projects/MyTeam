@@ -1,3 +1,5 @@
+import { skippedNotificationJob, type SkippedNotificationJob } from "@/lib/jobs/deliveryPolicy";
+import { summarizePushResults, type PushResult } from "@/lib/push/deliveryResult";
 import { prisma } from "@/lib/db";
 import { saveMemberNotificationHistory } from "@/lib/push/history";
 import { sendPushToMember } from "@/lib/push/service";
@@ -137,18 +139,15 @@ export interface MonthlyMembershipReminderResult {
   targetMembers: number;
   alreadyNotifiedThisMonth: number;
   historySaved: number;
-  pushSummary: {
-    total: number;
-    sent: number;
-    failed: number;
-    deactivated: number;
-  };
+  pushSummary: PushResult;
 }
 
 export async function runMonthlyMembershipPaymentReminder(
     now = new Date(),
     options?: { ignoreSchedule?: boolean }
-): Promise<MonthlyMembershipReminderResult> {
+): Promise<MonthlyMembershipReminderResult | SkippedNotificationJob> {
+  const skipped = skippedNotificationJob();
+  if (skipped) return skipped;
   const schedulerTimeZone = DEFAULT_TIME_ZONE;
   const nowIso = now.toISOString();
   const clubs = await prisma.club.findMany({
@@ -208,13 +207,7 @@ export async function runMonthlyMembershipPaymentReminder(
 
   let targetMemberCount = 0;
   let alreadyNotifiedCount = 0;
-  const results: Array<{
-    historySaved: number;
-    total: number;
-    sent: number;
-    failed: number;
-    deactivated: number;
-  }> = [];
+  const results: Array<PushResult & { historySaved: number }> = [];
 
   for (const club of eligibleClubs) {
     const dateParts = getDatePartsInTimeZone(now, schedulerTimeZone);
@@ -300,15 +293,13 @@ export async function runMonthlyMembershipPaymentReminder(
           });
 
           const pushResult = await sendPushToMember(member.id, payload);
-          await saveMemberNotificationHistory(member.id, REMINDER_TYPE, payload);
-          const historySaved = 1;
+          const saved = await saveMemberNotificationHistory(member.id, REMINDER_TYPE, payload);
+          const historySaved = pushResult.deliveryDisabled ? (saved ? 1 : 0) : 1;
 
           return {
+            ...pushResult,
             historySaved,
-            total: pushResult.total,
-            sent: pushResult.sent,
-            failed: pushResult.failed,
-            deactivated: pushResult.deactivated,
+            ...(pushResult.deliveryDisabled ? { historySkipped: saved ? 0 : 1, historyFailed: 0 } : {}),
           };
         }),
       );
@@ -318,16 +309,7 @@ export async function runMonthlyMembershipPaymentReminder(
 
   const historySaved = results.reduce((sum, item) => sum + item.historySaved, 0);
 
-  const pushSummary = results.reduce(
-      (acc, item) => {
-        acc.total += item.total;
-        acc.sent += item.sent;
-        acc.failed += item.failed;
-        acc.deactivated += item.deactivated;
-        return acc;
-      },
-      { total: 0, sent: 0, failed: 0, deactivated: 0 }
-  );
+  const pushSummary = summarizePushResults(results);
 
   return {
     success: true,

@@ -16,7 +16,7 @@ vi.mock("./CalculatorSubscription", () => ({ default: () => null, SharedCalculat
 import SubscriptionsPageClient from "./page.client";
 
 it("offers subscription editing and history for a contract club", () => {
-  const html = renderToStaticMarkup(<SubscriptionsPageClient />);
+  const html = renderToStaticMarkup(<SubscriptionsPageClient deliveryDisabled={false} />);
   expect(html).toContain("Редактирай абонамента");
   expect(html).toContain("История");
   expect(html).not.toContain("Маркирай като платено");

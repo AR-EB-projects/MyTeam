@@ -1,5 +1,6 @@
 'use client';
 
+import { subscriptionSaveMessage, type DeliveryDisplayResult } from "@/lib/push/deliveryDisplay";
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { calculatorHasAccess, calculatorPrice, calculatorPurchase, type CalculatorMode, type CalculatorPrice } from '@/lib/calculatorSubscriptionDomain';
 import { localToday, nextMonth, type ClubSubscriptionView } from '@/lib/clubSubscriptionDomain';
@@ -87,12 +88,14 @@ export default function CalculatorSubscription({
   club,
   revision = 0,
   paymentOnly = false,
+  deliveryDisabled,
   sharedPrices,
   onSaved
 }: {
   club: CalculatorClub;
   revision?: number;
   paymentOnly?: boolean;
+  deliveryDisabled: boolean;
   sharedPrices?: CalculatorPrice[];
   onSaved?: () => void;
 }) {
@@ -127,11 +130,12 @@ export default function CalculatorSubscription({
     try {
       const result = await json<{
         warning?: string;
+        notification?: DeliveryDisplayResult;
       }>(base, {
         ...body,
         expectedVersion: data?.version ?? 0
       });
-      setMessage(result.warning ?? 'Промяната е запазена.');
+      setMessage(subscriptionSaveMessage(result, deliveryDisabled));
       await load();
       setPayment(false);
       onSaved?.();

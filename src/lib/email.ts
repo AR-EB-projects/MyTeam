@@ -1,3 +1,4 @@
+import { requireDelivery } from "@/lib/externalDeliveryPolicy.server";
 const BREVO_SMTP_ENDPOINT = "https://api.brevo.com/v3/smtp/email";
 
 export type BrevoEmailPayload = {
@@ -23,6 +24,7 @@ export async function sendBrevoEmail(
   apiKey: string,
   payload: BrevoEmailPayload
 ): Promise<boolean> {
+  requireDelivery("brevo-email");
   const response = await fetch(BREVO_SMTP_ENDPOINT, {
     method: "POST",
     headers: {

@@ -1,3 +1,5 @@
+import { summarizePushResults, pushHistoryCounts, suppressedPushResult, type PushResult } from "@/lib/push/deliveryResult";
+import { deliveryAllowed, disabledResponse, disabledErrorResponse } from "@/lib/externalDeliveryPolicy.server";
 import { readNotificationMessage } from "@/lib/notificationMessageRequest";
 import { uploadMessageImage } from "@/lib/uploadMessageImage";
 import { NextRequest, NextResponse } from "next/server";
@@ -98,20 +100,30 @@ export async function POST(request: NextRequest) {
   const targeted = memberIds.length;
   const skipped = targeted - allowedPlayers.length;
 
+  if (image && !deliveryAllowed("cloudinary")) return disabledResponse("cloudinary");
+
   if (allowedPlayers.length === 0) {
+    if (!deliveryAllowed("web-push")) {
+      return NextResponse.json({ success: true, targeted, skipped: targeted, localFailedMembers: 0,
+        ...suppressedPushResult(0, { historySkipped: targeted }), senderHistory: "skipped" });
+    }
     return NextResponse.json({ success: true, targeted, sent: 0, skipped: targeted, failed: 0 });
   }
 
   let attachment: Awaited<ReturnType<typeof uploadMessageImage>> | undefined;
   if (image) {
     try { attachment = await uploadMessageImage(image); }
-    catch {
+    catch (error) {
+      const disabled = disabledErrorResponse(error);
+      if (disabled) return disabled;
       return NextResponse.json({ error: "Неуспешно качване на снимката. Проверете файла и опитайте отново." }, { status: 400 });
     }
   }
 
   let totalSent = 0;
   let totalFailed = 0;
+
+  const results: PushResult[] = [];
 
   await Promise.all(
     allowedPlayers.map(async (player) => {
@@ -130,15 +142,19 @@ export async function POST(request: NextRequest) {
 
       try {
         const result = await sendPushToMember(player.id, payload, "trainer_message");
+        results.push(result);
+
         totalSent += result.sent;
         totalFailed += result.failed;
       } catch {
-        totalFailed += 1;
+        if (!deliveryAllowed("web-push")) {
+          results.push(suppressedPushResult(null));
+        } else totalFailed += 1;
       }
     })
   );
 
-  await recordSentMessage({
+  const senderHistory = await recordSentMessage({
     senderUserId: session.sub,
     audience: "players",
     body: message,
@@ -148,6 +164,11 @@ export async function POST(request: NextRequest) {
     recipients: allowedPlayers.map((player) => ({ playerId: player.id, playerName: player.fullName })),
   });
 
+  const summary = summarizePushResults(results);
+  if (summary.deliveryDisabled) return NextResponse.json({
+    success: true, targeted, skipped, ...summary, localFailedMembers: results.filter(result => pushHistoryCounts(result).historyFailed > 0 || (result.deviceCountErrors ?? 0) > 0).length,
+    historySkipped: (summary.historySkipped ?? 0) + skipped, senderHistory,
+  });
   return NextResponse.json({
     success: true,
     targeted,

@@ -1,3 +1,4 @@
+import { deliveryAllowed, disabledResponse } from "@/lib/externalDeliveryPolicy.server";
 import { NextRequest, NextResponse } from "next/server";
 import { verifyAdminToken } from "@/lib/adminAuth";
 import { inferDeviceLabel } from "@/lib/push/device";
@@ -29,7 +30,7 @@ export async function GET(request: NextRequest) {
   if (!endpoint) return NextResponse.json({ error: "Невалидна заявка." }, { status: 400 });
   try {
     const isActive = await isPlatformAdminPushSubscriptionActive(endpoint);
-    return NextResponse.json({ isActive }, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ isActive, ...(!deliveryAllowed("web-push") ? { deliveryDisabled: true } : {}) }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("Bug report push state error:", error instanceof Error ? error.message : "unknown error");
     return NextResponse.json({ error: "Състоянието на известията не беше заредено." }, { status: 500 });
@@ -49,10 +50,12 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Невалидна заявка." }, { status: 400 });
   }
 
+  if (!deliveryAllowed("web-push")) return disabledResponse("web-push");
   try {
     const token = request.cookies.get("admin_session")?.value;
     const session = token ? await verifyAdminToken(token) : null;
     const userAgent = request.headers.get("user-agent")?.slice(0, 500) ?? null;
+    if (!deliveryAllowed("web-push")) return disabledResponse("web-push");
     const saved = await savePlatformAdminPushSubscription({
       userId: session?.sub ?? null,
       subscription,

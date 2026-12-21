@@ -1,3 +1,4 @@
+import { requireDelivery } from "@/lib/externalDeliveryPolicy.server";
 import { SignJWT, importPKCS8 } from "jose";
 
 /**
@@ -8,6 +9,7 @@ import { SignJWT, importPKCS8 } from "jose";
  *   GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY — PEM key from the JSON key file (newlines as \n)
  */
 export async function getGoogleServiceAccountToken(): Promise<string> {
+  requireDelivery("google");
   const email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL?.trim() ?? "";
   const rawKey = process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY?.trim() ?? "";
 
@@ -34,6 +36,7 @@ export async function getGoogleServiceAccountToken(): Promise<string> {
     .setExpirationTime(now + 3600)
     .sign(key);
 
+  requireDelivery("google");
   const res = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },

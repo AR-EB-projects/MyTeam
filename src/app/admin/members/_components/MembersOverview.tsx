@@ -55,6 +55,7 @@ type MembersOverviewProps = {
     | "isClubIPhone"
     | "isClubStandalone"
     | "isClubPushSubscribed"
+    | "clubDeliveryDisabled"
     | "handleDisableClubNotifications"
     | "clubPushBusy"
     | "handleEnableClubNotifications"
@@ -193,6 +194,7 @@ export function MembersOverview({
     isClubIPhone,
     isClubStandalone,
     isClubPushSubscribed,
+    clubDeliveryDisabled,
     handleDisableClubNotifications,
     clubPushBusy,
     handleEnableClubNotifications,
@@ -651,9 +653,10 @@ export function MembersOverview({
             <span>Наръчник</span>
           </button>
         </div>
-        {(isClubPushSupported || (isClubIPhone && !isClubStandalone)) && clubId && (
+        {(clubDeliveryDisabled || isClubPushSupported || (isClubIPhone && !isClubStandalone)) && clubId && (
           <>
-            {isClubPushSubscribed && (
+            {clubDeliveryDisabled && <p className="hint-text">Push известията са изключени в тази среда.</p>}
+            {isClubPushSubscribed && !clubDeliveryDisabled && (
               <div className="push-enabled-banner">
                 <span className="push-enabled-check" aria-hidden="true">
                   ✓
@@ -672,12 +675,12 @@ export function MembersOverview({
                   {clubPushBusy ? "Изключване..." : "Изключване на известия"}
                 </button>
               ) : (
-                <button className="bell-btn" onClick={handleEnableClubNotifications} disabled={clubPushBusy}>
+                <button className="bell-btn" onClick={handleEnableClubNotifications} disabled={clubPushBusy || clubDeliveryDisabled}>
                   {clubPushBusy ? <SpinnerIcon /> : <BellIcon />}
                   {clubPushBusy ? "Активиране..." : "Активиране на известия"}
                 </button>
               ))}
-            {isClubIPhone && !isClubStandalone && (
+            {isClubIPhone && !isClubStandalone && !clubDeliveryDisabled && (
               <>
                 <button
                   className="add-btn add-btn--white-text"

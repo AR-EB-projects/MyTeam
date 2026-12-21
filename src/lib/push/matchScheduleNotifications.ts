@@ -1,3 +1,5 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
+import { summarizePushResults, suppressedPushResult, type PushResult } from "@/lib/push/deliveryResult";
 import { prisma } from "@/lib/db";
 import { saveMemberNotificationHistory } from "@/lib/push/history";
 import { sendPushToMember } from "@/lib/push/service";
@@ -5,12 +7,8 @@ import type { PushNotificationPayload } from "@/lib/push/types";
 
 const MEMBER_PROCESSING_CONCURRENCY = 4;
 
-export interface MatchScheduleNotificationSummary {
-  targetedMembers: number;
-  total: number;
-  sent: number;
-  failed: number;
-  deactivated: number;
+export interface MatchScheduleNotificationSummary extends PushResult {
+  targetedMembers: number | null;
   historySaved: number;
 }
 
@@ -27,10 +25,7 @@ export interface MatchScheduleSnapshot {
 function emptySummary(): MatchScheduleNotificationSummary {
   return {
     targetedMembers: 0,
-    total: 0,
-    sent: 0,
-    failed: 0,
-    deactivated: 0,
+    ...summarizePushResults([]),
     historySaved: 0,
   };
 }
@@ -142,7 +137,12 @@ export async function sendMatchScheduleNotifications(input: {
         take: 1,
       },
     },
+  }).catch(error => {
+    if (deliveryAllowed("web-push")) throw error;
+    console.error("[integrations] match schedule notification recipient lookup failed", { deviceCountErrors: 1 });
+    return null;
   });
+  if (!members) return { ...suppressedPushResult(null), targetedMembers: null, historySaved: 0 };
 
   const summary = emptySummary();
   summary.targetedMembers = members.length;
@@ -153,6 +153,7 @@ export async function sendMatchScheduleNotifications(input: {
 
   const payloadTemplate = buildMatchSchedulePayload(input);
 
+  const deliveryResults: PushResult[] = [];
   for (let index = 0; index < members.length; index += MEMBER_PROCESSING_CONCURRENCY) {
     const batch = members.slice(index, index + MEMBER_PROCESSING_CONCURRENCY);
     const results = await Promise.all(
@@ -163,18 +164,23 @@ export async function sendMatchScheduleNotifications(input: {
         };
 
         let historySaved = 0;
+        let historySkipped = 0;
+        let historyFailed = 0;
         try {
-          await saveMemberNotificationHistory(member.id, "match_schedule", payload);
-          historySaved = 1;
+          const saved = await saveMemberNotificationHistory(member.id, "match_schedule", payload);
+          historySaved = saved || deliveryAllowed("web-push") ? 1 : 0;
+          historySkipped = saved ? 0 : 1;
         } catch (error) {
+          historyFailed = 1;
           console.error("Match schedule notification history save failed:", error);
         }
 
         try {
           const push = await sendPushToMember(member.id, payload);
-          return { ...push, historySaved };
+          return { ...push, historySaved, historySkipped, historyFailed };
         } catch (error) {
           console.error("Match schedule push send failed:", error);
+          if (!deliveryAllowed("web-push")) return suppressedPushResult(null, { historySaved, historySkipped, historyFailed });
           return {
             total: 0,
             sent: 0,
@@ -186,14 +192,9 @@ export async function sendMatchScheduleNotifications(input: {
       }),
     );
 
-    for (const result of results) {
-      summary.total += result.total;
-      summary.sent += result.sent;
-      summary.failed += result.failed;
-      summary.deactivated += result.deactivated;
-      summary.historySaved += result.historySaved;
-    }
+    deliveryResults.push(...results);
+
   }
 
-  return summary;
+  return { ...summary, ...summarizePushResults(deliveryResults), historySaved: deliveryResults.reduce((count, result) => count + (result.historySaved ?? 0), 0) };
 }

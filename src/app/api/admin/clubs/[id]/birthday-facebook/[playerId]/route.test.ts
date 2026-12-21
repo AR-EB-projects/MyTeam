@@ -19,7 +19,7 @@ function request(method = "GET", body: unknown = payload, options: { cookie?: bo
     ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
   });
 }
-beforeEach(() => {
+beforeEach(() => { vi.stubEnv("APP_ENV", "production");
   vi.resetAllMocks();
   vi.stubEnv("FACEBOOK_PAGES", JSON.stringify({ [clubId]: { pageId: "123", pageName: "Club Page", accessToken: "SECRET" } }));
   mocks.auth.mockResolvedValue({ sub: "coach", roles: ["coach"], defaultClubId: null });
@@ -113,4 +113,16 @@ it('still rejects missing origins and cross-site birthday publication', async ()
  const cross=request('POST'); cross.headers.set('sec-fetch-site','cross-site');
  expect((await POST(cross,context)).status).toBe(403);
  expect(mocks.publish).not.toHaveBeenCalled();
+});
+
+it("blocks previews and both new and retry claims before reading the provider connection", async () => {
+  vi.stubEnv("APP_ENV", "ci");
+  expect((await GET(request(), context)).status).toBe(503);
+  expect((await POST(request("POST"), context)).status).toBe(503);
+  mocks.find.mockResolvedValue({ id: "synthetic", status: "failed" });
+  expect((await POST(request("POST"), context)).status).toBe(503);
+  expect(mocks.find).not.toHaveBeenCalled();
+  expect(mocks.create).not.toHaveBeenCalled();
+  expect(mocks.claim).not.toHaveBeenCalled();
+  expect(mocks.publish).not.toHaveBeenCalled();
 });

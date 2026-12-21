@@ -11,7 +11,7 @@ const club = "10000000-0000-4000-8000-000000000001";
 function request(query = `state=${state}&code=CODE`, cookie = state) {
   return new NextRequest(`https://myteam.example/api/facebook/callback?${query}`, { headers: { cookie: `admin_session=SESSION; facebook_connect=${cookie}` } });
 }
-beforeEach(() => {
+beforeEach(() => { vi.stubEnv("APP_ENV", "production");
   vi.resetAllMocks();
   vi.stubEnv("FACEBOOK_APP_ID", "123"); vi.stubEnv("FACEBOOK_APP_SECRET", "APP_SECRET"); vi.stubEnv("FACEBOOK_APP_URL", "https://myteam.example"); vi.stubEnv("FACEBOOK_TOKEN_ENCRYPTION_KEY", "ab".repeat(32));
   m.auth.mockResolvedValue({ sub: "coach", roles: ["coach"], defaultClubId: club }); m.club.mockResolvedValue({ id: club });
@@ -53,4 +53,16 @@ it("clears temporary credentials after provider failure without leaking its erro
   expect(response.headers.get("location")).not.toContain("SECRET");
   expect(m.claim).toHaveBeenLastCalledWith({ where: { id: state, status: "exchanging" }, data: { status: "failed", encryptedPages: null } });
   expect(response.headers.get("set-cookie")).toContain("facebook_connect=");
+});
+
+it("refuses a disabled callback directly without redirecting or claiming", async () => {
+  vi.stubEnv("APP_ENV", "ci");
+  vi.stubEnv("FACEBOOK_APP_ID", undefined);
+  const response = await GET(request());
+  expect(response.status).toBe(503);
+  expect(response.headers.get("location")).toBeNull();
+  expect(await response.json()).toMatchObject({ code: "INTEGRATION_DISABLED" });
+  expect(m.find).not.toHaveBeenCalled();
+  expect(m.claim).not.toHaveBeenCalled();
+  expect(m.exchange).not.toHaveBeenCalled();
 });

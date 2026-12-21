@@ -1,3 +1,4 @@
+import { deliveryAllowed, disabledResponse } from "@/lib/externalDeliveryPolicy.server";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { inferDeviceLabel } from "@/lib/push/device";
@@ -60,6 +61,7 @@ export async function GET(
       select: { playerId: true, isActive: true },
     });
 
+    if (!deliveryAllowed("web-push")) return NextResponse.json({ success: true, isActive: Boolean(subscription?.isActive), deliveryDisabled: true }, { headers: { "Cache-Control": "no-store" } });
     return NextResponse.json({
       success: true,
       isActive: Boolean(subscription?.isActive),
@@ -111,6 +113,7 @@ export async function POST(
     );
   }
 
+  if (!deliveryAllowed("web-push")) return disabledResponse("web-push");
   try {
     const userAgent = request.headers.get("user-agent");
     const device = inferDeviceLabel(userAgent);
@@ -125,6 +128,7 @@ export async function POST(
       select: { playerId: true, isActive: true },
     });
 
+    if (!deliveryAllowed("web-push")) return disabledResponse("web-push");
     const saved = await savePushSubscription({
       memberId: card.playerId,
       subscription,

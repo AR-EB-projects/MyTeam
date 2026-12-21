@@ -1,6 +1,6 @@
-# Push delivery report (Phase 2a)
+# Push delivery policy and report (Phase 2b)
 
-The Node server writes one private UTC startup report. It reads the effective process environment after Next.js loads the configuration. The report does not control delivery. In this release, even `off` does **not** stop messages. Do not start a staging instance with real credentials or subscriptions. The public health route reports database availability only.
+The Node server writes one private UTC startup report. It reads the effective process environment after Next.js loads the configuration. The server checks the runtime value of `APP_ENV` before each dispatch. It permits delivery only when this value is exactly production. The configured `PUSH_DELIVERY` mode is for the report. In production, all values retain the existing delivery behavior. Do not start a staging instance with real credentials or subscriptions. The public health route reports database availability only.
 
 | APP_ENV | PUSH_DELIVERY | Report |
 | --- | --- | --- |
@@ -10,7 +10,7 @@ The Node server writes one private UTC startup report. It reads the effective pr
 | staging | staging-test with a valid expiry | staging-test |
 | any other combination | any | off |
 
-Use UTC for `PUSH_TEST_EXPIRES_AT`. Use the format `YYYY-MM-DDTHH:mm:ssZ` or include three digits for milliseconds. At startup, the expiry must be in the future and at most seven days away. The report describes the requested mode only. It cannot authorize a device or confirm delivery. A later enforcement release must check expiry at send time.
+Use UTC for `PUSH_TEST_EXPIRES_AT`. Use the format `YYYY-MM-DDTHH:mm:ssZ` or include three digits for milliseconds. At startup, the expiry must be in the future and at most seven days away. The report describes the requested mode only. It cannot authorize a device or confirm delivery. Outside production, the effective decision is always disabled, including during a valid staging test window. The startup report includes the effective decision.
 
 ## Subscription records
 
@@ -28,11 +28,17 @@ A new row can refer to an existing endpoint. A copied record can include a match
 4. Match the new server start time to the deployment. Require a new UTC log entry with this content.
 
 ```text
-[push] delivery mode: on (report only) production=true deliveryUnset=true baseUrlMatches=true vapidPresent=true
+[push] delivery mode: on (report only) production=true deliveryUnset=true baseUrlMatches=true vapidPresent=true effectiveAllowed=true
 ```
 
 The flags check the production environment, absence of the override, the expected base URL, a valid public point and nonempty private key and subject. They do not prove that the keys match or that a provider accepted a request. Stop on a missing or unexpected report.
 
 5. Check the revision, migration status, process status, login page, assets and health. Compare errors and normal activity with the baseline. Do not trigger jobs, payments or test messages.
-6. Observe for at least 24 hours. Record subscription changes, normal pushes, history, payment settlement, reminder jobs and other integrations. Mark each unobserved operation as unverified. Include weekly jobs. Obtain explicit operational acceptance before planning enforcement work.
+6. Observe for at least 24 hours. Record subscription changes, normal pushes, history, payment settlement, reminder jobs and other integrations. Mark each unobserved operation as unverified. Include weekly jobs. Obtain explicit operational acceptance for the release.
 7. On failure, stop and report. Any application rollback requires separate approval. Revert the affected application changes in a reviewed PR. Keep the applied migration, columns and Prisma mappings. Do not restore the database automatically.
+
+## Disabled delivery
+
+The public key and registration APIs give HTTP 503. Authorized subscription reads and deletions remain available. Existing device keys and activity records are preserved during suppression. Do not create a retry or a replay job.
+
+A text notice can save in the local inbox. The API counts confirmed inbox saves and skipped or failed local writes separately from device failures. A blocked device count is obtained without selecting its credentials. A count error gives an unknown total. The six automatic jobs skip all work, including local rollover and age updates.

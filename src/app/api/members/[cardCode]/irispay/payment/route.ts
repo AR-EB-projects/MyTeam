@@ -1,3 +1,4 @@
+import { deliveryAllowed, disabledResponse, disabledErrorResponse, requireDelivery, IntegrationDisabledError } from "@/lib/externalDeliveryPolicy.server";
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
@@ -79,6 +80,7 @@ export async function POST(
       return NextResponse.json({ error: "Member not found" }, { status: 404 });
     }
 
+    if (!deliveryAllowed("irispay")) return disabledResponse("irispay");
     if (!isIrisPayEnabledForClub(card.player.clubId)) {
       return NextResponse.json({ error: "Online payment is not enabled for this club" }, { status: 403 });
     }
@@ -118,6 +120,7 @@ export async function POST(
 
     const totalAmount = unitAmount.mul(resolved.paidDates.length).toDecimalPlaces(2);
     const repayable = getIrisPayRepayable();
+    requireDelivery("irispay");
     const existingPayment = await prisma.irisPayment.findFirst({
       where: {
         playerId: card.player.id,
@@ -130,6 +133,7 @@ export async function POST(
       orderBy: { createdAt: "desc" },
     });
 
+    requireDelivery("irispay");
     if (
       existingPayment?.paymentHash &&
       existingPayment.paymentLink &&
@@ -157,6 +161,7 @@ export async function POST(
     const hookUrl = buildAbsoluteAppUrl(`/api/irispay/webhook?${hookParams.toString()}`);
     const redirectUrl = buildAbsoluteAppUrl(`/member/${encodeURIComponent(normalizedCardCode)}?irispay=${encodeURIComponent(orderId)}`);
 
+    requireDelivery("irispay");
     const irisPayment = await prisma.irisPayment.create({
       data: {
         clubId: card.player.clubId,
@@ -194,6 +199,7 @@ export async function POST(
         },
       });
 
+      if (!deliveryAllowed("irispay")) return disabledResponse("irispay", { paymentCreated: true });
       return NextResponse.json({
         success: true,
         payment: {
@@ -209,6 +215,7 @@ export async function POST(
         },
       });
     } catch (error) {
+      if (error instanceof IntegrationDisabledError) return disabledResponse("irispay");
       await prisma.irisPayment.update({
         where: { id: irisPayment.id },
         data: {
@@ -221,6 +228,8 @@ export async function POST(
       throw error;
     }
   } catch (error) {
+    const disabled = disabledErrorResponse(error);
+    if (disabled) return disabled;
     console.error("IRISPay payment creation error:", error);
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Internal Server Error" },

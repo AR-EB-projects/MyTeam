@@ -1,3 +1,4 @@
+import { skippedNotificationJob } from "@/lib/jobs/deliveryPolicy";
 import { NextRequest, NextResponse } from "next/server";
 import { runDailyBirthdayNotifications } from "@/lib/jobs/dailyBirthdayNotifications";
 
@@ -37,6 +38,8 @@ async function handleCron(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  const skipped = skippedNotificationJob();
+  if (skipped) return NextResponse.json(skipped);
   try {
     const result = await runDailyBirthdayNotifications(new Date());
     return NextResponse.json(result);

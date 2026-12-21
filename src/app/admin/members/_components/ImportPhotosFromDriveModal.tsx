@@ -75,8 +75,15 @@ export function ImportPhotosFromDriveModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ folderId: selectedFolder.id, clubId, overwrite: overwriteExisting }),
       });
-      const data = (await res.json()) as PhotoImportResult & { error?: string };
-      if (!res.ok) {
+      const data = (await res.json()) as PhotoImportResult & { error?: string; code?: string; success?: boolean };
+      if (!res.ok && data.code === "INTEGRATION_DISABLED" && typeof data.updated === "number") {
+        setImportError(data.error ?? "Импортът е прекъснат.");
+        setImportResult(data);
+        setStep("results");
+        if (data.updated > 0) onImported();
+        return;
+      }
+      if (!res.ok || data.success === false) {
         setImportError(data.error ?? "Грешка при импортиране.");
         setStep("confirm");
         return;
@@ -226,6 +233,7 @@ export function ImportPhotosFromDriveModal({
           {/* ── Results step ── */}
           {step === "results" && importResult && (
             <div className="amp-import-results">
+              {importError && <p className="amp-confirm-error" role="alert">{importError}</p>}
               <div className="amp-import-result-stats amp-import-result-stats--wrap">
                 <div className="amp-import-stat amp-import-stat--created">
                   <span className="amp-import-stat-num">{importResult.updated}</span>
@@ -247,6 +255,7 @@ export function ImportPhotosFromDriveModal({
                 )}
               </div>
 
+              {importError && <p>Без промяна: {importResult.unchanged}. Двусмислени: {importResult.skippedAmbiguous}.</p>}
               {importResult.details.unmatchedFiles.length > 0 && (
                 <div className="amp-import-errors amp-import-errors--warning">
                   <button

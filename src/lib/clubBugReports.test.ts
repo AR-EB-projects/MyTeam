@@ -11,7 +11,7 @@ vi.mock("@/lib/db", () => ({
     bugReport: { findMany: mocks.findMany, findFirst: mocks.findFirst, count: mocks.count, updateMany: mocks.updateMany },
   },
 }));
-vi.mock("@/lib/cloudinary", () => ({ cloudinary: { uploader: { destroy: vi.fn() } } }));
+vi.mock("cloudinary", () => ({ v2: { config: vi.fn(), uploader: { destroy: vi.fn() } } }));
 vi.mock("@/lib/uploadMessageImage", () => ({ uploadMessageImage: vi.fn() }));
 
 import { clubBugReportWhere, listClubBugReports, markClubBugReportDone, parseClubBugReportPage } from "./clubBugReports";

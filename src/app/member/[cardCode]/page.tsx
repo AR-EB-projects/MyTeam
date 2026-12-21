@@ -1,5 +1,9 @@
 "use client";
 
+import { useContext } from "react";
+import { DeliveryDecisionContext } from "@/lib/push/DeliveryDecisionContext";
+import { PushDeliveryDisabledError, pushDisabledMessage } from "@/lib/push/deliveryDisplay";
+
 import MemberMatchDetailsModal, {
   type MemberMatchDetails as MemberMatch,
 } from "@/components/MemberMatchDetailsModal";
@@ -16,6 +20,7 @@ import { registerServiceWorker } from "@/lib/push/browser";
 import { reportMemberPushLost } from "@/lib/push/clientDiagnostics";
 import {
   claimMemberPushLossReport,
+  deleteMemberBrowserSubscription,
   type MemberPushLostReason,
   readMemberPushEndpoint,
   reconcileMemberPushSubscription,
@@ -87,6 +92,7 @@ export default function MemberCardPage({
 }: {
   params: Promise<{ cardCode: string }>;
 }) {
+  const deliveryDisabled = useContext(DeliveryDecisionContext) !== false;
   const { cardCode } = use(params);
   const normalizedCardCode = cardCode.trim().toUpperCase();
   const router = useRouter();
@@ -102,12 +108,14 @@ export default function MemberCardPage({
   const [isEnablingPush, setIsEnablingPush] = useState(false);
   const [pushState, setPushState] = useState<{
     cardCode: string;
-    status: "enabled" | "disabled" | "error";
+    status: "enabled" | "disabled" | "error" | "blocked";
+    storedActive?: boolean;
     lostReason?: MemberPushLostReason | null;
   } | null>(null);
   const [pushCheckAttempt, setPushCheckAttempt] = useState(0);
   const pushStatus = pushState?.cardCode === normalizedCardCode ? pushState.status : null;
-  const isPushEnabled = pushStatus === "enabled";
+  const pushBlocked = deliveryDisabled || pushStatus === "blocked";
+  const isPushEnabled = !pushBlocked && pushStatus === "enabled";
   const pushLostReason =
     pushStatus === "disabled" && pushState?.cardCode === normalizedCardCode
       ? pushState.lostReason ?? null
@@ -1163,8 +1171,11 @@ export default function MemberCardPage({
             signal.throwIfAborted();
             return registration;
           };
-          ({ endpoint, lostReason } = await reconcileMemberPushSubscription({
-            read: async () => (await getRegistration()).pushManager.getSubscription(),
+          const reconciled = await reconcileMemberPushSubscription({
+            read: async () => {
+              const currentRegistration = deliveryDisabled ? await navigator.serviceWorker.getRegistration() : await getRegistration();
+              return currentRegistration ? currentRegistration.pushManager.getSubscription() : null;
+            },
             isActive: async (currentEndpoint) => {
               const search = new URLSearchParams({ endpoint: currentEndpoint });
               const response = await fetch(`${memberPushUrl}?${search}`, {
@@ -1173,10 +1184,10 @@ export default function MemberCardPage({
               });
               if (!response.ok) throw new Error("Failed to check push subscription");
               const payload = await response.json();
-              if (typeof payload?.isActive !== "boolean") {
+              if (payload?.success === false || typeof payload?.isActive !== "boolean" || (payload.deliveryDisabled !== undefined && payload.deliveryDisabled !== true)) {
                 throw new Error("Invalid push subscription status");
               }
-              return payload.isActive;
+              return { isActive: payload.isActive, deliveryDisabled: payload.deliveryDisabled === true };
             },
             subscribe: async () => subscribeMemberBrowser(await getRegistration(), signal),
             save: async (subscription) => {
@@ -1187,7 +1198,12 @@ export default function MemberCardPage({
               await saveMemberBrowserSubscription(memberPushUrl, subscription, previousEndpoint);
               rememberMemberPushEndpoint(memberId, subscription.endpoint);
             },
-          }, Notification.permission, previousEndpoint, Boolean(navigator.locks)));
+          }, Notification.permission, previousEndpoint, Boolean(navigator.locks), deliveryDisabled);
+          if (reconciled.deliveryDisabled) {
+            if (!signal.aborted) setPushState({ cardCode: normalizedCardCode, status: "blocked", storedActive: reconciled.storedActive });
+            return;
+          }
+          ({ endpoint, lostReason } = reconciled);
         }
 
         if (signal.aborted) return;
@@ -1213,9 +1229,10 @@ export default function MemberCardPage({
       if (!signal.aborted) await checkPushSubscription(pushMemberId);
     });
     return () => controller.abort();
-  }, [isAdmin, isCoach, memberPushUrl, normalizedCardCode, pushCheckAttempt, pushMemberId, viewerRoleChecked]);
+  }, [deliveryDisabled, isAdmin, isCoach, memberPushUrl, normalizedCardCode, pushCheckAttempt, pushMemberId, viewerRoleChecked]);
 
   const handleEnablePushNotifications = async () => {
+    if (pushBlocked) return;
     setPushStatusMessage("");
     setPushStatusTone("success");
     setPushErrorMessage("");
@@ -1259,6 +1276,10 @@ export default function MemberCardPage({
       setPushStatusMessage("");
       setPushStatusTone("success");
     } catch (pushError) {
+      if (pushError instanceof PushDeliveryDisabledError) {
+        setPushState({ cardCode: normalizedCardCode, status: "blocked" });
+        return;
+      }
       console.error("Enable push error:", pushError);
       setPushErrorMessage(
         pushError instanceof Error
@@ -1300,41 +1321,19 @@ export default function MemberCardPage({
     setIsEnablingPush(true);
     try {
       await withMemberPushLock(async () => {
-        const registration = await registerServiceWorker();
-        const existingSubscription = await registration.pushManager.getSubscription();
+        const registration = pushBlocked ? await navigator.serviceWorker.getRegistration() : await registerServiceWorker();
+        const existingSubscription = await registration?.pushManager.getSubscription();
         const endpoint = existingSubscription?.endpoint ??
           (pushMemberId ? readMemberPushEndpoint(pushMemberId) : null);
 
         if (endpoint) {
-          const deleteResponse = await fetch(memberPushUrl, {
-            method: "DELETE",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ endpoint }),
-          });
-
-          if (!deleteResponse.ok) {
-            const payload = await deleteResponse.json().catch(() => ({}));
-            throw new Error(
-              typeof payload.error === "string"
-                ? payload.error
-                : "Failed to disable push notifications.",
-            );
-          }
-
-          if (pushMemberId) rememberMemberPushEndpoint(pushMemberId, null);
-          const deletePayload = (await deleteResponse.json().catch(() => ({}))) as {
-            shouldUnsubscribeBrowser?: unknown;
-          };
-
-          if (deletePayload.shouldUnsubscribeBrowser !== false) {
-            await existingSubscription?.unsubscribe();
-          }
+          await deleteMemberBrowserSubscription(memberPushUrl, endpoint, pushMemberId, existingSubscription);
         } else if (pushMemberId) {
           rememberMemberPushEndpoint(pushMemberId, null);
         }
       });
 
-      setPushState({ cardCode: normalizedCardCode, status: "disabled" });
+      setPushState({ cardCode: normalizedCardCode, status: pushBlocked ? "blocked" : "disabled", storedActive: false });
       setPushStatusMessage("Известията са изключени.");
       setPushStatusTone("danger");
     } catch (pushError) {
@@ -2623,6 +2622,7 @@ export default function MemberCardPage({
             </button>
           )}
 
+          {canUseNotifications && pushBlocked && <p className="hint-text">{pushDisabledMessage}</p>}
           {canUseNotifications && isPushEnabled && (
             <div className="push-enabled-banner">
               <span className="push-enabled-check" aria-hidden="true">
@@ -2636,7 +2636,9 @@ export default function MemberCardPage({
 
           {canUseNotifications &&
             (!isIPhoneDevice || isStandaloneMode) &&
-            (pushStatus === "error" ? (
+            (pushBlocked ? (pushState?.storedActive || (pushMemberId && readMemberPushEndpoint(pushMemberId)) ? (
+              <button className="bell-btn bell-btn--disable" onClick={handleDisablePushNotifications} disabled={isEnablingPush}>Изключване на известия</button>
+            ) : null) : pushStatus === "error" ? (
               <button
                 className="bell-btn"
                 onClick={() => {
@@ -2674,7 +2676,7 @@ export default function MemberCardPage({
               </button>
             ) : null)}
 
-          {canUseNotifications && isIPhoneDevice && !isStandaloneMode && (
+          {canUseNotifications && !pushBlocked && isIPhoneDevice && !isStandaloneMode && (
             <>
               <button
                 className="add-btn add-btn--white-text"
@@ -2732,19 +2734,19 @@ export default function MemberCardPage({
           )}
         </div>
 
-        {canUseNotifications && pushStatus === "error" && (
+        {canUseNotifications && !pushBlocked && pushStatus === "error" && (
           <p className="push-hint" role="status">
             Състоянието на известията не може да се провери.
           </p>
         )}
 
-        {canUseNotifications && pushStatus === "disabled" && !pushLostReason && (
+        {canUseNotifications && !pushBlocked && pushStatus === "disabled" && !pushLostReason && (
           <p className="push-hint">
             Получавайте push известия дори когато браузърът е затворен.
           </p>
         )}
 
-        {canUseNotifications && pushLostReason && (
+        {canUseNotifications && !pushBlocked && pushLostReason && (
           <div className="push-lost-notice" role="status">
             <p className="push-lost-title">Известията на това устройство са спрени</p>
             <p className="push-lost-text">
@@ -2949,6 +2951,7 @@ export default function MemberCardPage({
           member={member}
           setEditImageFile={setEditImageFile}
           editImagePreviewUrl={editImagePreviewUrl}
+          mediaUploadDisabled={deliveryDisabled}
           editError={editError}
           handleSavePublicEdit={handleSavePublicEdit}
         />

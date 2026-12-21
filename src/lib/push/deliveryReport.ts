@@ -1,3 +1,4 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
 import { subscriptionKeyId } from "./subscriptionKeyId";
 
 type Settings = Readonly<Record<string, string | undefined>>;
@@ -40,7 +41,7 @@ export function logDeliveryReport(env: Settings, now: Date) {
     && subscriptionKeyId(env.VAPID_PUBLIC_KEY ?? ""));
   console.info(
     `${timestamp} [push] delivery mode: ${mode} (report only)`
-    + ` production=${production} deliveryUnset=${unset} baseUrlMatches=${matchesBaseUrl(env)} vapidPresent=${vapidPresent}`,
+    + ` production=${production} deliveryUnset=${unset} baseUrlMatches=${matchesBaseUrl(env)} vapidPresent=${vapidPresent} effectiveAllowed=${deliveryAllowed("web-push")}`,
   );
   if (production && !unset && env.PUSH_DELIVERY !== "off") {
     console.error(`${timestamp} [push] unexpected production delivery setting (report only)`);

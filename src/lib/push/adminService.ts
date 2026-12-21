@@ -1,3 +1,5 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
+import { countSuppressedPush, suppressedPushResult, dispatchPush, completePushResult, type PushResult } from "@/lib/push/deliveryResult";
 import webpush from "web-push";
 import { prisma } from "@/lib/db";
 import { subscriptionKeyId } from "@/lib/push/subscriptionKeyId";
@@ -121,26 +123,23 @@ export async function isAdminPushSubscriptionActive(
   return Boolean(row?.isActive && (row.coachGroupId ?? null) === coachGroupId);
 }
 
-export interface SendAdminPushResult {
-  total: number;
-  sent: number;
-  failed: number;
-  deactivated: number;
-}
+export type SendAdminPushResult = PushResult;
 
 export async function sendPushToClubAdmins(
   clubId: string,
   payload: PushNotificationPayload,
   coachGroupId?: string | null,
 ): Promise<SendAdminPushResult> {
-  const subscriptions = await prisma.adminPushSubscription.findMany({
-    where: {
+  const where = {
       clubId,
       isActive: true,
       ...(coachGroupId != null
         ? { coachGroupId }
         : { coachGroupId: null }),
-    },
+    };
+  if (!deliveryAllowed("web-push")) return countSuppressedPush(() => prisma.adminPushSubscription.count({ where }));
+  const subscriptions = await prisma.adminPushSubscription.findMany({
+    where,
     select: {
       id: true,
       endpoint: true,
@@ -150,6 +149,7 @@ export async function sendPushToClubAdmins(
     },
   });
 
+  if (!deliveryAllowed("web-push")) return suppressedPushResult(subscriptions.length);
   if (subscriptions.length === 0) {
     return { total: 0, sent: 0, failed: 0, deactivated: 0 };
   }
@@ -159,12 +159,13 @@ export async function sendPushToClubAdmins(
   let sent = 0;
   let failed = 0;
   let deactivated = 0;
+  let suppressed = 0;
   const body = serializePushPayload(payload);
 
   await Promise.all(
     subscriptions.map(async (subscription) => {
       try {
-        await webpush.sendNotification(
+        const delivered = await dispatchPush(
           {
             endpoint: subscription.endpoint,
             keys: {
@@ -174,7 +175,8 @@ export async function sendPushToClubAdmins(
           },
           body,
         );
-        sent += 1;
+        if (delivered) sent += 1;
+        else suppressed += 1;
       } catch (error) {
         failed += 1;
         const statusCode = getPushErrorStatusCode(error);
@@ -193,23 +195,20 @@ export async function sendPushToClubAdmins(
     }),
   );
 
-  return {
-    total: subscriptions.length,
-    sent,
-    failed,
-    deactivated,
-  };
+  return completePushResult({ total: subscriptions.length, sent, failed, deactivated }, suppressed);
 }
 
 export async function sendPushToAllClubAdminScopes(
   clubId: string,
   payload: PushNotificationPayload,
 ): Promise<SendAdminPushResult> {
-  const subscriptions = await prisma.adminPushSubscription.findMany({
-    where: {
+  const where = {
       clubId,
       isActive: true,
-    },
+    };
+  if (!deliveryAllowed("web-push")) return countSuppressedPush(() => prisma.adminPushSubscription.count({ where }));
+  const subscriptions = await prisma.adminPushSubscription.findMany({
+    where,
     select: {
       id: true,
       endpoint: true,
@@ -219,6 +218,7 @@ export async function sendPushToAllClubAdminScopes(
     },
   });
 
+  if (!deliveryAllowed("web-push")) return suppressedPushResult(subscriptions.length);
   if (subscriptions.length === 0) {
     return { total: 0, sent: 0, failed: 0, deactivated: 0 };
   }
@@ -228,12 +228,13 @@ export async function sendPushToAllClubAdminScopes(
   let sent = 0;
   let failed = 0;
   let deactivated = 0;
+  let suppressed = 0;
   const body = serializePushPayload(payload);
 
   await Promise.all(
     subscriptions.map(async (subscription) => {
       try {
-        await webpush.sendNotification(
+        const delivered = await dispatchPush(
           {
             endpoint: subscription.endpoint,
             keys: {
@@ -243,7 +244,8 @@ export async function sendPushToAllClubAdminScopes(
           },
           body,
         );
-        sent += 1;
+        if (delivered) sent += 1;
+        else suppressed += 1;
       } catch (error) {
         failed += 1;
         const statusCode = getPushErrorStatusCode(error);
@@ -262,10 +264,5 @@ export async function sendPushToAllClubAdminScopes(
     }),
   );
 
-  return {
-    total: subscriptions.length,
-    sent,
-    failed,
-    deactivated,
-  };
+  return completePushResult({ total: subscriptions.length, sent, failed, deactivated }, suppressed);
 }

@@ -1,3 +1,4 @@
+import { skippedNotificationJob } from "@/lib/jobs/deliveryPolicy";
 import { prisma } from "@/lib/db";
 import { localToday } from "@/lib/clubSubscriptionDomain";
 import { subscriptionReminders } from "@/lib/clubSubscriptionReminders";
@@ -5,6 +6,8 @@ import { deliverSubscriptionNotification, saveSubscriptionNotification } from "@
 
 /** Row locking serializes this job with payments, trial changes, and other workers. */
 export async function runClubSubscriptionReminders(now = new Date()) {
+  const skipped = skippedNotificationJob();
+  if (skipped) return skipped;
   const today = localToday(now);
   const clubs = await prisma.club.findMany({ where: { billingStatus: "active", platformSubscription: { isNot: null } }, select: { id: true } });
   const result = { success: true, today, notifiedClubs: 0, reminders: 0, failedClubs: [] as string[], pushWarnings: 0 };

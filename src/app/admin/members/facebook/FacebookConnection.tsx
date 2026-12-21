@@ -5,7 +5,7 @@ import { useBrowserDialogs } from "@/components/admin/BrowserDialogProvider";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 
-type Status = { ready: boolean; connectionUrl: string | null; page: { id: string; name: string } | null; choices: { id: string; name: string }[]; choosing: boolean };
+type Status = { disabled?: boolean; ready: boolean; connectionUrl: string | null; page: { id: string; name: string } | null; choices: { id: string; name: string }[]; choosing: boolean };
 export default function FacebookConnection({ clubId, failed }: { clubId: string; failed: boolean }) {
   const dialogs = useBrowserDialogs();
   const [status, setStatus] = useState<Status | null>(null);
@@ -51,9 +51,9 @@ export default function FacebookConnection({ clubId, failed }: { clubId: string;
   return <main className="amp-facebook-connect">
     <Link href={clubId ? `/admin/members?clubId=${encodeURIComponent(clubId)}` : "/admin/members"}>← Обратно към клуба</Link>
     <h1>Facebook страница на клуба</h1>
-    <p>Свържете страницата на клуба, за да публикувате поздравления със снимка на състезателя. Всеки поздрав се преглежда и публикува от треньор.</p>
-    {error && <p role="alert" className="amp-confirm-error">{error}</p>}
-    {!clubId ? <p>Отворете настройките от страницата на клуба.</p> : !status ? (!error && <p role="status">Зареждане…</p>) : <>
+    {!status?.disabled && <p>Свържете страницата на клуба, за да публикувате поздравления със снимка на състезателя. Всеки поздрав се преглежда и публикува от треньор.</p>}
+    {error && !status?.disabled && <p role="alert" className="amp-confirm-error">{error}</p>}
+    {!clubId ? <p>Отворете настройките от страницата на клуба.</p> : !status ? (!error && <p role="status">Зареждане…</p>) : status.disabled ? <p role="status">Facebook е изключен в тази среда.</p> : <>
       {originMismatch && status.connectionUrl && <p role="status">За свързване използвайте публичния адрес на MyTeam. <a href={status.connectionUrl}>Отвори Facebook настройките на публичния адрес</a>. Влезте в профила си там.</p>}
       {status.page ? <section><h2>Свързана страница</h2><p><strong>{status.page.name}</strong></p><button className="amp-btn amp-btn--ghost" disabled={busy || !status.ready || originMismatch} onClick={() => void action("disconnect")}>Прекъсни връзката</button></section> : <p>Клубът още няма свързана Facebook страница.</p>}
       {!status.ready && <p role="status">Администраторът на MyTeam трябва да завърши настройката на Facebook връзката.</p>}

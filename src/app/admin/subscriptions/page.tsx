@@ -1,3 +1,4 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { verifyAdminToken } from "@/lib/adminAuth";
@@ -11,5 +12,5 @@ export default async function SubscriptionsPage() {
   const session = token ? await verifyAdminToken(token) : null;
   if (!session) redirect("/admin/login?next=/admin/subscriptions");
   if (!session.roles.includes("admin")) redirect("/admin/coach-home");
-  return <SubscriptionsPageClient />;
+  return <SubscriptionsPageClient deliveryDisabled={!deliveryAllowed("web-push")} />;
 }

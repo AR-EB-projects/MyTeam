@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { nextBirthdayWeek, runWeeklyCoachBirthdays, runDailyCoachBirthdays } from "./weeklyCoachBirthdays";
 const mocks = vi.hoisted(() => ({ clubs: vi.fn(), groups: vi.fn(), create: vi.fn(), push: vi.fn(), publish: vi.fn() }));
 vi.mock("@/lib/db", () => ({ prisma: { club: { findMany: mocks.clubs }, coachGroup: { findMany: mocks.groups }, adminNotification: { createMany: mocks.create } } }));
@@ -7,6 +7,7 @@ vi.mock("@/lib/adminNotificationEvents", () => ({ publishAdminNotificationCreate
 const monday = new Date("2026-10-26T07:00:00Z");
 const player = (name: string, date: string) => ({ id: name, fullName: name, birthDate: new Date(date) });
 beforeEach(() => {
+  vi.stubEnv("APP_ENV", "production");
   vi.resetAllMocks();
   mocks.clubs.mockResolvedValue([]);
   mocks.groups.mockResolvedValue([
@@ -86,3 +87,5 @@ it("includes a single whole-club weekly digest alongside group digests", async (
   expect(await runWeeklyCoachBirthdays(monday)).toMatchObject({ notifiedClubs: 1, notifiedGroups: 2 });
   expect(mocks.push.mock.calls.filter((call) => call[2] === null)).toHaveLength(1);
 });
+
+afterEach(() => vi.unstubAllEnvs());

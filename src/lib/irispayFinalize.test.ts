@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { verifyAndApplyIrisPayment } from "./irispayFinalize";
 import { deactivateIrisPayment, getIrisPaymentStatus } from "@/lib/irispay";
 import {
@@ -77,6 +77,7 @@ function makePayment(overrides: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  vi.stubEnv("APP_ENV", "production");
   vi.clearAllMocks();
   mocks.getIrisPaymentStatus.mockResolvedValue({
     status: "CONFIRMED", paymentHash: "hash-1",
@@ -234,4 +235,66 @@ describe("verifyAndApplyIrisPayment link deactivation", () => {
     expect(sendMemberPaymentNotification).not.toHaveBeenCalled();
     expect(result).toEqual(expect.objectContaining({ status: "CONFIRMED", alreadyFinalized: true }));
   });
+});
+
+afterEach(() => vi.unstubAllEnvs());
+
+it("refuses direct finalization before any database or provider operation", async () => {
+  vi.stubEnv("APP_ENV", "staging");
+  await expect(verifyAndApplyIrisPayment({ orderId: "synthetic" })).rejects.toMatchObject({ code: "INTEGRATION_DISABLED" });
+  expect(mocks.prisma.irisPayment.findUnique).not.toHaveBeenCalled();
+  expect(mocks.prisma.$transaction).not.toHaveBeenCalled();
+  expect(mocks.getIrisPaymentStatus).not.toHaveBeenCalled();
+  expect(mocks.deactivateIrisPayment).not.toHaveBeenCalled();
+});
+
+it("denies settlement if policy changes after verification", async () => {
+  mocks.prisma.irisPayment.findUnique.mockResolvedValueOnce(makePayment());
+  mocks.getIrisPaymentStatus.mockImplementationOnce(async () => {
+    vi.stubEnv("APP_ENV", "ci");
+    return { status: "CONFIRMED" };
+  });
+  await expect(verifyAndApplyIrisPayment({ orderId: "order-1" })).rejects.toMatchObject({ code: "INTEGRATION_DISABLED" });
+  expect(mocks.getIrisPaymentStatus).toHaveBeenCalledOnce();
+  expect(mocks.deactivateIrisPayment).not.toHaveBeenCalled();
+  expect(mocks.prisma.irisPayment.update).not.toHaveBeenCalled();
+  expect(mocks.prisma.$transaction).not.toHaveBeenCalled();
+  expect(mocks.finalizeResolvedMemberPayment).not.toHaveBeenCalled();
+});
+
+it("settles once when two verification calls compete for the same payment", async () => {
+  const updateMany = vi.fn().mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+  const update = vi.fn();
+  const settled = makePayment({ status: "CONFIRMED", paymentLogId: "log-1" });
+  mocks.prisma.irisPayment.findUnique.mockResolvedValueOnce(makePayment()).mockResolvedValueOnce(makePayment()).mockResolvedValue(settled);
+  let previous = Promise.resolve();
+  mocks.prisma.$transaction.mockImplementation(callback => {
+    const next = previous.then(() => callback({ irisPayment: { updateMany, update, findUnique: async () => settled } }));
+    previous = next.then(() => {});
+    return next;
+  });
+  const results = await Promise.all([verifyAndApplyIrisPayment({ orderId: "order-1" }), verifyAndApplyIrisPayment({ orderId: "order-1" })]);
+  expect(results.map(r => r.alreadyFinalized).sort()).toEqual([false, true]);
+  expect(updateMany).toHaveBeenCalledTimes(2);
+  expect(update).toHaveBeenCalledOnce();
+  expect(mocks.getIrisPaymentStatus).toHaveBeenCalledTimes(2);
+  expect(mocks.deactivateIrisPayment).toHaveBeenCalledTimes(2);
+  expect(mocks.prisma.irisPayment.update).toHaveBeenCalledTimes(2);
+  expect(mocks.finalizeResolvedMemberPayment).toHaveBeenCalledOnce();
+  expect(mocks.sendMemberPaymentNotification).toHaveBeenCalledOnce();
+});
+
+it("retains completed cleanup and stops settlement on late denial", async () => {
+  mocks.prisma.irisPayment.findUnique.mockResolvedValueOnce(makePayment());
+  mocks.deactivateIrisPayment.mockImplementationOnce(async () => {
+    vi.stubEnv("APP_ENV", "ci");
+    return null;
+  });
+  await expect(verifyAndApplyIrisPayment({ orderId: "order-1" })).rejects.toMatchObject({ code: "INTEGRATION_DISABLED" });
+  expect(mocks.getIrisPaymentStatus).toHaveBeenCalledOnce();
+  expect(mocks.deactivateIrisPayment).toHaveBeenCalledOnce();
+  expect(mocks.prisma.irisPayment.update).toHaveBeenCalledOnce();
+  expect(mocks.prisma.$transaction).not.toHaveBeenCalled();
+  expect(mocks.finalizeResolvedMemberPayment).not.toHaveBeenCalled();
+  expect(mocks.sendMemberPaymentNotification).not.toHaveBeenCalled();
 });

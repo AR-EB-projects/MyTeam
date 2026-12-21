@@ -1,3 +1,4 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
 import { parsePlayerFields, HIDE_TEAM_GROUP_ERROR } from "@/lib/playerFields";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
@@ -7,7 +8,7 @@ import {
 } from "@/lib/cloudinaryImagePath";
 import { verifyAdminToken, verifyPassword } from "@/lib/adminAuth";
 import { hasTrustedOrigin } from "@/lib/requestOrigin";
-import { cloudinary } from "@/lib/cloudinary";
+import { destroyCloudinaryImage } from "@/lib/cloudinary";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -34,12 +35,17 @@ function getCloudinaryPublicIdFromImagePath(imagePath: string): string | null {
 }
 
 async function deleteCloudinaryImages(publicIds: string[]) {
+  let suppressed = 0;
   for (const publicId of publicIds) {
     try {
-      const result = await cloudinary.uploader.destroy(publicId, {
+      const result = await destroyCloudinaryImage(publicId, {
         resource_type: "image",
         invalidate: true,
       });
+      if (result.suppressed) {
+        suppressed++;
+        continue;
+      }
       if (result.result !== "ok" && result.result !== "not found") {
         console.warn("Unexpected Cloudinary destroy result:", result);
       }
@@ -47,6 +53,7 @@ async function deleteCloudinaryImages(publicIds: string[]) {
       console.error("Cloudinary deletion error during team deletion:", cloudinaryError);
     }
   }
+  return suppressed;
 }
 
 export async function GET(_request: NextRequest, { params }: Params) {
@@ -247,9 +254,9 @@ export async function DELETE(request: NextRequest, { params }: Params) {
       ),
     );
 
-    await deleteCloudinaryImages(allPublicIds);
+    const mediaCleanupSuppressed = await deleteCloudinaryImages(allPublicIds);
 
-    return NextResponse.json({ success: true, id });
+    return NextResponse.json({ success: true, id, ...(!deliveryAllowed("cloudinary") || mediaCleanupSuppressed ? { mediaCleanupSuppressed } : {}) });
   } catch (error) {
     console.error("Team delete error:", error);
     return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });

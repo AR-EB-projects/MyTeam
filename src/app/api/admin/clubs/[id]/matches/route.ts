@@ -1,3 +1,5 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
+import { suppressedPushResult } from "@/lib/push/deliveryResult";
 import { hasTrustedOrigin } from "@/lib/requestOrigin";
 import { denyTrainingWrite } from "@/lib/trainingWriteAccess";
 import { validCompetitionLimit, notifyCompetitionMembers } from "@/lib/competitionRegistration";
@@ -156,6 +158,7 @@ export async function POST(
     });
   } catch (error) {
     console.error("Match schedule notifications failed:", error);
+    if (!deliveryAllowed("web-push")) notifications = { ...suppressedPushResult(null), targetedMembers: null, historySaved: 0 };
   }
 
   return NextResponse.json(matchConflictWarning ? { match, notifications, warning: matchConflictWarning } : { match, notifications }, { status: 201 });

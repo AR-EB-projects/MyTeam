@@ -59,17 +59,19 @@ describe("report-only push policy", () => {
     vi.stubEnv("VAPID_PRIVATE_KEY", "synthetic");
     vi.stubEnv("VAPID_PUBLIC_KEY", key);
     await register();
-    expect(info.mock.calls).toEqual([[
-      "2026-02-25T10:00:00.000Z [push] delivery mode: on (report only) production=true deliveryUnset=true baseUrlMatches=true vapidPresent=true",
-    ]]);
+    expect(info.mock.calls[0]).toEqual([
+      "2026-02-25T10:00:00.000Z [push] delivery mode: on (report only) production=true deliveryUnset=true baseUrlMatches=true vapidPresent=true effectiveAllowed=true",
+    ]);
+    expect(info.mock.calls[1][2].decisions["web-push"]).toBe(true);
   });
 
   it("reports a configuration problem without logging input", () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubEnv("APP_ENV", "ci");
     logDeliveryReport({ APP_ENV: "production", PUSH_DELIVERY: "private-value", APP_BASE_URL: "invalid" }, new Date(now));
     expect(info.mock.calls).toEqual([[
-      "2026-02-25T10:00:00.000Z [push] delivery mode: on (report only) production=true deliveryUnset=false baseUrlMatches=false vapidPresent=false",
+      "2026-02-25T10:00:00.000Z [push] delivery mode: on (report only) production=true deliveryUnset=false baseUrlMatches=false vapidPresent=false effectiveAllowed=false",
     ]]);
     expect(error.mock.calls).toEqual([["2026-02-25T10:00:00.000Z [push] unexpected production delivery setting (report only)"]]);
   });

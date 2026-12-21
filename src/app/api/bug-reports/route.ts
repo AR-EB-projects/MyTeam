@@ -1,3 +1,4 @@
+import { disabledErrorResponse } from "@/lib/externalDeliveryPolicy.server";
 import { after, NextRequest, NextResponse } from "next/server";
 import { publishBugReportChanged } from "@/lib/bugReportEvents";
 import { notifyPlatformAdminsOfBugReport } from "@/lib/bugReportPush";
@@ -127,6 +128,8 @@ export async function POST(request: NextRequest) {
     after(() => notifyPlatformAdminsOfBugReport(reporter, input, report.id));
     return NextResponse.json({ id: report.id }, { status: 201 });
   } catch (error) {
+    const disabled = disabledErrorResponse(error);
+    if (disabled) return disabled;
     if (error instanceof BugReportError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }

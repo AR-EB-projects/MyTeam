@@ -1,5 +1,7 @@
 "use client";
 
+import { subscriptionSaveMessage, type DeliveryDisplayResult } from "@/lib/push/deliveryDisplay";
+
 import { useBrowserDialogs } from "@/components/admin/BrowserDialogProvider";
 
 import TrainingPlanSubscription, { SharedTrainingPlanPrices, type TrainingPlanClub } from "./TrainingPlanSubscription";
@@ -34,7 +36,7 @@ function endOfMonth(month: string): string {
   return `${month}-${new Date(Date.UTC(year, number, 0)).getUTCDate()}`;
 }
 
-export default function SubscriptionsPageClient() {
+export default function SubscriptionsPageClient({ deliveryDisabled }: { deliveryDisabled: boolean }) {
   const dialogs = useBrowserDialogs();
   const [trainingPlanRevision, setTrainingPlanRevision] = useState(0);
   const [sharedTrainingPlanPrices, setSharedTrainingPlanPrices] = useState<CalculatorPrice[]>();
@@ -76,12 +78,12 @@ export default function SubscriptionsPageClient() {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...body, expectedVersion: club.subscription?.version ?? 0 }),
       });
-      const result = await response.json() as { error?: string; warning?: string };
+      const result = await response.json() as { error?: string; warning?: string; notification?: DeliveryDisplayResult };
       if (!response.ok) {
         if (response.status === 409) await load();
         throw new Error(result.error ?? "Промяната не е запазена.");
       }
-      setMessage(result.warning ?? "Промяната е запазена.");
+      setMessage(subscriptionSaveMessage(result, deliveryDisabled));
       setEditor(null);
       await load();
     } catch (err) {
@@ -142,11 +144,11 @@ export default function SubscriptionsPageClient() {
             </>}
             {club.billingStatus === "active" && <Link href={`/admin/members?clubId=${club.id}`}>Отвори клуба ↗</Link>}
           </div>
-          {club.billingStatus === "active" && club.subscription && <details className={styles.calculatorSettings}><summary><Calculator size={18} aria-hidden="true" />Финансов калкулатор<span>Настройки и плащания</span></summary><CalculatorSubscription club={club} revision={calculatorRevision} sharedPrices={sharedCalculatorPrices} onSaved={() => { void load().catch(e => setError(e.message)); }} /></details>}
-          <details className={styles.calculatorSettings}><summary>Планове за тренировки<span>Настройки и плащания</span></summary><TrainingPlanSubscription club={club} revision={trainingPlanRevision} sharedPrices={sharedTrainingPlanPrices} onSaved={() => { void load().catch(e => setError(e.message)); }} /></details>
+          {club.billingStatus === "active" && club.subscription && <details className={styles.calculatorSettings}><summary><Calculator size={18} aria-hidden="true" />Финансов калкулатор<span>Настройки и плащания</span></summary><CalculatorSubscription deliveryDisabled={deliveryDisabled} club={club} revision={calculatorRevision} sharedPrices={sharedCalculatorPrices} onSaved={() => { void load().catch(e => setError(e.message)); }} /></details>}
+          <details className={styles.calculatorSettings}><summary>Планове за тренировки<span>Настройки и плащания</span></summary><TrainingPlanSubscription deliveryDisabled={deliveryDisabled} club={club} revision={trainingPlanRevision} sharedPrices={sharedTrainingPlanPrices} onSaved={() => { void load().catch(e => setError(e.message)); }} /></details>
           {editor?.clubId === club.id && (club.subscription || editor.action === "configure") && <section className={styles.editor}>
             <div className={styles.editorHeader}><h3>{({ configure: "Вид и настройки на абонамента", trial: "Редакция на пробен период", start_paid: "Платен абонамент", fee: "Промяна на месечната такса", payment: "Запис на плащане", history: "История и такси" })[editor.action]}</h3><button type="button" disabled={busy} onClick={() => setEditor(null)}>Затвори</button></div>
-            <SubscriptionEditor key={`${club.id}-${club.subscription?.version ?? 0}-${editor.action}`} club={club} action={editor.action} busy={busy} save={(body) => save(club, body)} onCalculatorSaved={() => { void load().catch(e => setError(e.message)); }} />
+            <SubscriptionEditor deliveryDisabled={deliveryDisabled} key={`${club.id}-${club.subscription?.version ?? 0}-${editor.action}`} club={club} action={editor.action} busy={busy} save={(body) => save(club, body)} onCalculatorSaved={() => { void load().catch(e => setError(e.message)); }} />
           </section>}
         </article>)}
       </div>
@@ -154,7 +156,7 @@ export default function SubscriptionsPageClient() {
   </main>;
 }
 
-function SubscriptionEditor({ club, action, busy, save, onCalculatorSaved }: { club: ClubSubscriptionView; action: Action; busy: boolean; save: Save; onCalculatorSaved: () => void }) {
+function SubscriptionEditor({ club, action, busy, save, onCalculatorSaved, deliveryDisabled }: { deliveryDisabled: boolean; club: ClubSubscriptionView; action: Action; busy: boolean; save: Save; onCalculatorSaved: () => void }) {
   const subscription = club.subscription ?? { mode: "trial" as const, trialEndDate: null, firstBillingMonth: null, fees: [], payments: [] };
   const [draft, setDraft] = useState<SubscriptionDraft>(() => ({ ...defaultTrialDraft(), mode: action === "configure" ? subscription.mode as SubscriptionDraft["mode"] : action === "start_paid" ? "paid" : "trial",
     firstBillingMonth: subscription.firstBillingMonth ?? localToday().slice(0, 7), amount: club.summary.currentFee ?? "",
@@ -168,7 +170,7 @@ function SubscriptionEditor({ club, action, busy, save, onCalculatorSaved }: { c
   const [formError, setFormError] = useState("");
   const id = useId();
   if (action === "history") return <PaymentHistory club={club} busy={busy} save={save} />;
-  if (action === "payment") return <SubscriptionPaymentSelector club={club} busy={busy} save={save} onCalculatorSaved={onCalculatorSaved} />;
+  if (action === "payment") return <SubscriptionPaymentSelector deliveryDisabled={deliveryDisabled} club={club} busy={busy} save={save} onCalculatorSaved={onCalculatorSaved} />;
 
   async function submit(event: FormEvent) {
     event.preventDefault(); setFormError("");
@@ -187,18 +189,18 @@ function SubscriptionEditor({ club, action, busy, save, onCalculatorSaved }: { c
       <label htmlFor={`${id}-month`}>В сила от месец<input id={`${id}-month`} type="month" min={minimumFeeMonth} max="2199-12" required value={effectiveMonth} onChange={(e) => setEffectiveMonth(e.target.value)} /></label>
       <p>Най-ранен месец за промяна: {monthLabel(minimumFeeMonth)}. Новата такса може да влиза в сила само след последния платен месец.</p>
       <p>Сегашна такса за избрания месец: {feeForMonth(subscription.fees, effectiveMonth) ?? "—"} EUR. Новата такса важи до следващата зададена промяна. Платените суми се запазват.</p>
-      <p>Промяната се запазва в „Известия за треньори“ за клуба. Push известието се изпраща само до устройствата на клуба, без треньорските групи.</p>
+      <p>{deliveryDisabled !== false ? "При приложима промяна може да се запази съобщение в „Известия за треньори“. Външното изпращане е изключено в тази среда." : "Промяната се запазва в „Известия за треньори“ за клуба. Push известието се изпраща само до устройствата на клуба, без треньорските групи."}</p>
     </fieldset> : <SubscriptionSetupFields value={draft} onChange={setDraft} disabled={busy} fixedMode={action === "configure" ? undefined : action === "trial" ? "trial" : "paid"} />}
-    {action !== "fee" && draft.mode !== "contract" && <p className={styles.hint}>При промяна клубът ще получи съобщение в „Известия за треньори“ и push известие на активираните устройства на клуба.</p>}
+    {action !== "fee" && draft.mode !== "contract" && <p className={styles.hint}>{deliveryDisabled !== false ? "При приложима промяна може да се запази съобщение в „Известия за треньори“. Външното изпращане е изключено в тази среда." : "При промяна клубът ще получи съобщение в „Известия за треньори“ и push известие на активираните устройства на клуба."}</p>}
     {formError && <p role="alert" className={styles.error}>{formError}</p>}
     <button className={styles.primary} disabled={busy} type="submit">{busy ? "Запазване…" : "Запази"}</button>
   </form>;
 }
 
-function SubscriptionPaymentSelector({club,busy,save,onCalculatorSaved}:{club:ClubSubscriptionView;busy:boolean;save:Save;onCalculatorSaved:()=>void}) {
+function SubscriptionPaymentSelector({club,busy,save,onCalculatorSaved,deliveryDisabled}:{deliveryDisabled:boolean;club:ClubSubscriptionView;busy:boolean;save:Save;onCalculatorSaved:()=>void}) {
   const [target,setTarget]=useState('platform');
   return <><label>Абонамент<select disabled={busy} value={target} onChange={e=>setTarget(e.target.value)}><option value="platform">MyTeam</option><option value="calculator">Финансов калкулатор</option><option value="training-plans">Планове за тренировки</option></select></label>
-    {target==='training-plans'?<TrainingPlanSubscription club={club} paymentOnly onSaved={onCalculatorSaved}/>:target==='calculator'?<CalculatorSubscription club={club} paymentOnly onSaved={onCalculatorSaved}/>:<PaymentForm club={club} busy={busy} save={save}/>}</>;
+    {target==='training-plans'?<TrainingPlanSubscription deliveryDisabled={deliveryDisabled} club={club} paymentOnly onSaved={onCalculatorSaved}/>:target==='calculator'?<CalculatorSubscription deliveryDisabled={deliveryDisabled} club={club} paymentOnly onSaved={onCalculatorSaved}/>:<PaymentForm club={club} busy={busy} save={save}/>}</>;
 }
 
 function PaymentForm({ club, busy, save }: { club: ClubSubscriptionView; busy: boolean; save: Save }) {

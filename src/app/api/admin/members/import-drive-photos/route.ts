@@ -1,9 +1,10 @@
+import { deliveryAllowed, disabledResponse, disabledErrorResponse, requireDelivery } from "@/lib/externalDeliveryPolicy.server";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { verifyAdminToken } from "@/lib/adminAuth";
 import { getGoogleServiceAccountToken } from "@/lib/googleAuth";
 import { randomUUID } from "crypto";
-import { cloudinary } from "@/lib/cloudinary";
+import { uploadCloudinaryStream, destroyCloudinaryImage } from "@/lib/cloudinary";
 import { transliterateBG } from "@/lib/transliterate";
 import { extractUploadPathFromCloudinaryUrl } from "@/lib/cloudinaryImagePath";
 
@@ -63,6 +64,7 @@ function getPlayerUploadPublicId(name: string): string {
 async function fetchDriveFileBuffer(fileId: string, accessToken: string): Promise<Buffer> {
   const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`;
 
+  requireDelivery("google");
   const response = await fetch(url, {
     method: "GET",
     headers: { Authorization: `Bearer ${accessToken}` },
@@ -87,7 +89,7 @@ async function fetchDriveFileBuffer(fileId: string, accessToken: string): Promis
 
 async function uploadPlayerImageToCloudinary(buffer: Buffer, playerName: string): Promise<string> {
   const result = await new Promise<{ secure_url: string }>((resolve, reject) => {
-    const stream = cloudinary.uploader.upload_stream(
+    const stream = uploadCloudinaryStream(
       {
         public_id: getPlayerUploadPublicId(playerName),
         format: "webp",
@@ -136,6 +138,7 @@ async function fetchDriveFilesFromFolder(folderId: string, accessToken: string):
       params.set("pageToken", pageToken);
     }
 
+    requireDelivery("google");
     const response = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
       method: "GET",
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -166,10 +169,17 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  if (!deliveryAllowed("google") || !deliveryAllowed("cloudinary")) {
+    const body = await request.json().catch(() => ({}));
+    if (!String(body?.folderId ?? "").trim()) return NextResponse.json({ error: "folderId is required" }, { status: 400 });
+    return disabledResponse(!deliveryAllowed("google") ? "google" : "cloudinary");
+  }
   let accessToken: string;
   try {
     accessToken = await getGoogleServiceAccountToken();
   } catch (err) {
+    const disabled = disabledErrorResponse(err);
+    if (disabled) return disabled;
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Google credentials error" },
       { status: 503 },
@@ -229,7 +239,9 @@ export async function POST(request: NextRequest) {
     const failedFiles: Array<{ fileName: string; reason: string }> = [];
     const updatedPlayers: Array<{ playerId: string; playerName: string; fileName: string }> = [];
 
+    let stoppedByPolicy = false;
     for (const file of driveFiles) {
+      if (!deliveryAllowed("google") || !deliveryAllowed("cloudinary")) { stoppedByPolicy = true; break; }
       const normalizedFileName = normalizePlayerName(file.name);
       if (!normalizedFileName) {
         unmatched += 1;
@@ -266,6 +278,8 @@ export async function POST(request: NextRequest) {
         const cloudinaryName = player.fullName.trim() || file.name;
         nextImagePath = await uploadPlayerImageToCloudinary(fileBuffer, cloudinaryName);
       } catch (uploadError) {
+        const disabled = disabledErrorResponse(uploadError);
+        if (disabled) { stoppedByPolicy = true; break; }
         failedUploads += 1;
         failedFiles.push({
           fileName: file.name,
@@ -279,6 +293,11 @@ export async function POST(request: NextRequest) {
         continue;
       }
 
+      if (!deliveryAllowed("google") || !deliveryAllowed("cloudinary")) {
+        stoppedByPolicy = true;
+        console.info("[integrations] completed upload before import stopped");
+        break;
+      }
       await prisma.$transaction([
         prisma.image.deleteMany({
           where: { playerId: player.id, isAdminView: true },
@@ -298,8 +317,8 @@ export async function POST(request: NextRequest) {
           continue;
         }
         try {
-          const result = await cloudinary.uploader.destroy(publicId, { resource_type: "image", invalidate: true });
-          if (result.result !== "ok" && result.result !== "not found") {
+          const result = await destroyCloudinaryImage(publicId, { resource_type: "image", invalidate: true });
+          if (!result.suppressed && result.result !== "ok" && result.result !== "not found") {
             console.warn("Unexpected Cloudinary destroy result during photo import:", result);
           }
         } catch {
@@ -315,8 +334,8 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    return NextResponse.json({
-      success: true,
+    const result = {
+      success: !stoppedByPolicy,
       folderId,
       totalFiles: driveFiles.length,
       totalPlayersScanned: players.length,
@@ -332,8 +351,12 @@ export async function POST(request: NextRequest) {
         ambiguousFiles: ambiguousFiles.slice(0, 100),
         failedFiles: failedFiles.slice(0, 100),
       },
-    });
+    };
+    if (stoppedByPolicy) return disabledResponse(!deliveryAllowed("google") ? "google" : "cloudinary", result);
+    return NextResponse.json(result);
   } catch (error) {
+    const disabled = disabledErrorResponse(error);
+    if (disabled) return disabled;
     console.error("Drive photo import error:", error);
     return NextResponse.json(
       { error: "Failed to import photos from Google Drive" },

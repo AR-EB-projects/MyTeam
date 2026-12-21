@@ -47,3 +47,9 @@ The player search narrows the player list. Select **Покажи още** to loa
 Each card shows the send time (`dd.mm.yyyy HH:mm`, Europe/Sofia), the audience, the text, the image,
 the club or the coach group, and up to five recipient names with the remaining count.
 The middleware lets coaches use `/api/admin/sent-messages` and `/api/admin/sent-messages/filters`.
+
+## Delivery outside production
+
+A text message can save in the member or coach inbox. The result gives the number of confirmed saves, skips, local failures, and suppressed devices. An unknown device count is null. A message with an image gives HTTP 503. The form keeps the selected attachment.
+
+Sender history records the target scope. Its recipient count shows the recorded target count. The record gives no proof of device delivery.

@@ -152,7 +152,14 @@ export function ImportFromSheetsModal({
           ...(groupAssignments.length > 0 ? { groupAssignments } : {}),
         }),
       });
-      const data = (await res.json()) as ImportResult & { error?: string };
+      const data = (await res.json()) as ImportResult & { error?: string; code?: string };
+      if (!res.ok && data.code === "INTEGRATION_DISABLED" && typeof data.created === "number") {
+        setImportError(data.error ?? "Импортът е прекъснат.");
+        setImportResult(data);
+        setStep("results");
+        if (data.created > 0 || (data.matched ?? 0) > 0) onImported();
+        return;
+      }
       if (!res.ok) {
         setImportError(data.error ?? "Грешката при импортиране.");
         setStep("preview");
@@ -443,6 +450,7 @@ export function ImportFromSheetsModal({
           {/* ── Results step ── */}
           {step === "results" && importResult && (
             <div className="amp-import-results">
+              {importError && <p className="amp-confirm-error" role="alert">{importError}</p>}
               <div className="amp-import-result-stats">
                 <div className="amp-import-stat amp-import-stat--created">
                   <span className="amp-import-stat-num">{importResult.created}</span>
@@ -454,6 +462,7 @@ export function ImportFromSheetsModal({
                 </div>
               </div>
 
+              {importError && <p>Съвпадащи: {importResult.matched ?? 0}. Грешки: {importResult.failed}.</p>}
               {importResult.errors.length > 0 && (
                 <div className="amp-import-errors">
                   <button

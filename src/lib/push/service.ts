@@ -1,3 +1,5 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
+import { countSuppressedPush, suppressedPushResult, dispatchPush, completePushResult, type PushResult } from "@/lib/push/deliveryResult";
 import webpush from "web-push";
 import { prisma } from "@/lib/db";
 import { subscriptionKeyId } from "@/lib/push/subscriptionKeyId";
@@ -124,36 +126,43 @@ export async function hasOtherActivePushSubscriptions(endpoint: string, memberId
   return count > 0;
 }
 
-export interface SendPushResult {
-  total: number;
-  sent: number;
-  failed: number;
-  deactivated: number;
-}
+export type SendPushResult = PushResult;
 
 export async function sendPushToMember(
   memberId: string,
   payload: PushNotificationPayload,
   notificationType?: NotificationTemplateType
 ): Promise<SendPushResult> {
-  if (await isTrainingNotificationPaused(memberId, payload, notificationType)) {
-    return { total: 0, sent: 0, failed: 0, deactivated: 0 };
+  let paused: boolean;
+  try {
+    paused = await isTrainingNotificationPaused(memberId, payload, notificationType);
+  } catch (error) {
+    if (!deliveryAllowed("web-push")) return suppressedPushResult(null);
+    throw error;
   }
+  if (paused) {
+    if (!deliveryAllowed("web-push")) return suppressedPushResult(0, { historySkipped: notificationType ? 1 : 0 });
+    return completePushResult({ total: 0, sent: 0, failed: 0, deactivated: 0 }, 0, { historySkipped: notificationType ? 1 : 0 });
+  }
+  const history = { historySaved: 0, historySkipped: 0, historyFailed: 0 };
 
   // Always save to notification history when a type is given, regardless of push subscription status
   if (notificationType) {
     try {
-      await saveMemberNotificationHistory(memberId, notificationType, payload);
+      const saved = await saveMemberNotificationHistory(memberId, notificationType, payload);
+      if (saved) history.historySaved++;
+      else history.historySkipped++;
     } catch (error) {
-      console.error("Failed to save notification history:", error);
+      history.historyFailed++;
+      if (deliveryAllowed("web-push")) console.error("Failed to save notification history:", error);
+      else console.error("[integrations] web-push history save failed");
     }
   }
 
+  const where = { playerId: memberId, isActive: true };
+  if (!deliveryAllowed("web-push")) return countSuppressedPush(() => prisma.pushSubscription.count({ where }), history);
   const subscriptions = await prisma.pushSubscription.findMany({
-    where: {
-      playerId: memberId,
-      isActive: true,
-    },
+    where,
     select: {
       id: true,
       endpoint: true,
@@ -163,8 +172,9 @@ export async function sendPushToMember(
     },
   });
 
+  if (!deliveryAllowed("web-push")) return suppressedPushResult(subscriptions.length, history);
   if (subscriptions.length === 0) {
-    return { total: 0, sent: 0, failed: 0, deactivated: 0 };
+    return completePushResult({ total: 0, sent: 0, failed: 0, deactivated: 0 }, 0, history);
   }
 
   ensureWebPushConfigured();
@@ -172,12 +182,13 @@ export async function sendPushToMember(
   let sent = 0;
   let failed = 0;
   let deactivated = 0;
+  let suppressed = 0;
   const body = serializePushPayload(payload);
 
   await Promise.all(
     subscriptions.map(async (subscription) => {
       try {
-        await webpush.sendNotification(
+        const delivered = await dispatchPush(
           {
             endpoint: subscription.endpoint,
             keys: {
@@ -187,7 +198,8 @@ export async function sendPushToMember(
           },
           body
         );
-        sent += 1;
+        if (delivered) sent += 1;
+        else suppressed += 1;
       } catch (error) {
         failed += 1;
         const statusCode = getPushErrorStatusCode(error);
@@ -210,10 +222,5 @@ export async function sendPushToMember(
     })
   );
 
-  return {
-    total: subscriptions.length,
-    sent,
-    failed,
-    deactivated,
-  };
+  return completePushResult({ total: subscriptions.length, sent, failed, deactivated }, suppressed, history);
 }

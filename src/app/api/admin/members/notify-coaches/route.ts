@@ -1,3 +1,5 @@
+import { deliveryAllowed } from "@/lib/externalDeliveryPolicy.server";
+import { summarizePushResults, suppressedPushResult, type PushResult } from "@/lib/push/deliveryResult";
 import { NextRequest, NextResponse } from "next/server";
 import { verifyAdminToken } from "@/lib/adminAuth";
 import { prisma } from "@/lib/db";
@@ -42,6 +44,11 @@ export async function POST(request: NextRequest) {
   let failed = 0;
   let pushFailed = 0;
   const deliveredGroupIds: string[] = [];
+  const results: PushResult[] = [];
+  let historySaved = 0;
+  let historyFailed = 0;
+  let localFailedGroups = 0;
+  let senderHistory = "skipped";
   for (const group of groups) {
     const payload = buildNotificationPayload({
       type: "admin_message", trainerMessage: raw.message.trim(),
@@ -50,21 +57,32 @@ export async function POST(request: NextRequest) {
     payload.title = "Съобщение до треньори";
     // Store the page message even when no device is subscribed or push fails.
     try {
-      await saveAdminNotificationHistory({ clubId, coachGroupId: group.id, type: notificationType, payload });
+      const saved = await saveAdminNotificationHistory({ clubId, coachGroupId: group.id, type: notificationType, payload });
+      if (saved) historySaved++;
+      else if (!deliveryAllowed("web-push")) continue;
       delivered += 1;
       deliveredGroupIds.push(group.id);
     } catch {
       failed += 1;
+      historyFailed++;
+      localFailedGroups++;
       continue;
     }
     try {
       const result = await sendPushToClubAdmins(clubId, payload, group.id);
+      results.push(result);
+      if ((result.deviceCountErrors ?? 0) > 0) localFailedGroups++;
       sent += result.sent;
       pushFailed += result.failed;
-    } catch { pushFailed += 1; }
+    } catch {
+      if (!deliveryAllowed("web-push")) {
+        results.push(suppressedPushResult(null));
+        localFailedGroups++;
+      } else pushFailed += 1;
+    }
   }
   if (deliveredGroupIds.length) {
-    await recordSentMessage({
+    senderHistory = await recordSentMessage({
       senderUserId: session.sub,
       audience: "coaches",
       body: raw.message.trim(),
@@ -73,5 +91,10 @@ export async function POST(request: NextRequest) {
       recipientCount: deliveredGroupIds.length,
     });
   }
+  const summary = summarizePushResults(results);
+  if (summary.deliveryDisabled) return NextResponse.json({
+    success: historyFailed === 0, delivered: 0, ...summary, historySaved,
+    historySkipped: groups.length - historySaved - historyFailed, historyFailed, localFailedGroups, senderHistory,
+  });
   return NextResponse.json({ success: failed === 0, delivered, sent, failed, pushFailed });
 }
