@@ -1,3 +1,4 @@
+import { skippedNotificationJob } from "@/lib/jobs/deliveryPolicy";
 import { NextRequest, NextResponse } from "next/server";
 import { runClubSubscriptionReminders } from "@/lib/jobs/clubSubscriptionReminders";
 export const runtime = "nodejs";
@@ -7,6 +8,8 @@ async function handle(request: NextRequest) {
   if (!secret) return NextResponse.json({ error: "Missing CRON_SECRET configuration." }, { status: 500 });
   const supplied = request.headers.get("x-cron-secret")?.trim() || request.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim();
   if (supplied !== secret) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const skipped = skippedNotificationJob();
+  if (skipped) return NextResponse.json(skipped);
   try {
     const result = await runClubSubscriptionReminders();
     return NextResponse.json(result, { status: result.success ? 200 : 500 });

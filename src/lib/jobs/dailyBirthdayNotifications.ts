@@ -1,3 +1,4 @@
+import { skippedNotificationJob, type SkippedNotificationJob } from "@/lib/jobs/deliveryPolicy";
 import { summarizePushResults, type PushResult } from "@/lib/push/deliveryResult";
 import { prisma } from "@/lib/db";
 import { saveMemberNotificationHistory } from "@/lib/push/history";
@@ -48,7 +49,9 @@ export interface DailyBirthdayResult {
 
 export async function runDailyBirthdayNotifications(
   now = new Date(),
-): Promise<DailyBirthdayResult> {
+): Promise<DailyBirthdayResult | SkippedNotificationJob> {
+  const skipped = skippedNotificationJob();
+  if (skipped) return skipped;
   const timeZone = DEFAULT_TIME_ZONE;
   const nowIso = now.toISOString();
   const { year, month, day } = getDatePartsInTimeZone(now, timeZone);

@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runDailyBirthdayNotifications } from "./dailyBirthdayNotifications";
+
+beforeEach(() => vi.stubEnv("APP_ENV", "production"));
+afterEach(() => vi.unstubAllEnvs());
 
 const mocks = vi.hoisted(() => ({ execute: vi.fn(), birthdays: vi.fn(), sent: vi.fn(), push: vi.fn() }));
 vi.mock("@/lib/db", () => ({ prisma: { $executeRaw: mocks.execute, $queryRaw: mocks.birthdays, playerNotification: { findMany: mocks.sent } } }));

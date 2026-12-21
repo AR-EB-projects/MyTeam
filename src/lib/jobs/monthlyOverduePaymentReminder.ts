@@ -1,3 +1,4 @@
+import { skippedNotificationJob, type SkippedNotificationJob } from "@/lib/jobs/deliveryPolicy";
 import { summarizePushResults, type PushResult } from "@/lib/push/deliveryResult";
 import { prisma } from "@/lib/db";
 import { saveMemberNotificationHistory } from "@/lib/push/history";
@@ -334,7 +335,9 @@ async function runMonthlyStatusRollover(year: number, month: number, clubId: str
 export async function runMonthlyOverduePaymentReminder(
     now = new Date(),
     options?: { ignoreSchedule?: boolean }
-): Promise<MonthlyOverduePaymentReminderResult> {
+): Promise<MonthlyOverduePaymentReminderResult | SkippedNotificationJob> {
+  const skipped = skippedNotificationJob();
+  if (skipped) return skipped;
   const schedulerTimeZone = DEFAULT_TIME_ZONE;
   const nowIso = now.toISOString();
   const clubs = await prisma.club.findMany({
