@@ -51,7 +51,7 @@ export function LeadForm({ onSuccess }: { onSuccess: () => void }) {
       });
 
       const result = await response.json().catch(() => null);
-      if (response.ok && result?.success !== false) {
+      if (response.ok && result?.success !== false && result?.emailSent === true) {
         onSuccess();
         setForm({ club: "", name: "", email: "", phone: "", kids: "" });
       } else {
