@@ -165,7 +165,7 @@ def extract_archive(archive, destination, release_id):
         inodes = len(set(members) | directories)
         require(space.f_bavail * space.f_frsize >= DISK_RESERVE + (blocks + inodes) * space.f_frsize,
                 "Insufficient disk space for staging extraction.")
-        require(space.f_favail >= INODE_RESERVE + inodes, "Insufficient free inodes for staging extraction.")
+        require(space.f_files == 0 or space.f_favail >= INODE_RESERVE + inodes, "Insufficient free inodes for staging extraction.")
         for path, member in members.items():
             target = destination.joinpath(*path.parts)
             if member.isdir():
@@ -222,14 +222,19 @@ class Releases:
         self.config = config or base / "shared/.env"
         self.sync_files = sync_files
 
-    def locked(self, blocking=False):
+    def locked(self, blocking=False, wait=0):
         lock = (self.base / "lock").open("a")
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-        except BlockingIOError:
-            lock.close()
-            raise Refusal("Staging release operation is already in progress.") from None
-        return lock
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+                return lock
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    lock.close()
+                    raise Refusal("Staging release operation is already in progress.") from None
+                time.sleep(min(0.1, remaining))
 
     def pointer(self, name):
         path = self.base / name
@@ -257,9 +262,12 @@ class Releases:
         if not self.flag.exists():
             return None
         state = json.loads(self.flag.read_text())
-        require(isinstance(state, dict) and set(state) == {"current", "previous", "candidate"} and
-                all(value is None or (isinstance(value, str) and ID.fullmatch(value)) for value in state.values()),
-                "Invalid maintenance record.")
+        require(isinstance(state, dict), "Invalid maintenance record.")
+        state.setdefault("operation", "deploy")
+        require(set(state) == {"current", "previous", "candidate", "operation"} and
+                state["operation"] in ("deploy", "seed", "reset") and
+                all(state[key] is None or (isinstance(state[key], str) and ID.fullmatch(state[key]))
+                    for key in ("current", "previous", "candidate")), "Invalid maintenance record.")
         return state
 
     def set_maintenance(self, state):
@@ -477,6 +485,7 @@ class Releases:
         else:
             state = {"current": self.pointer("current"), "previous": self.pointer("previous")}
         state["candidate"] = release_id
+        state["operation"] = "deploy"
         return state
 
     def deploy(self, release_id):
@@ -484,6 +493,8 @@ class Releases:
         state = self.begin(release_id)
         pending = self.maintenance()
         require(not pending or not pending["candidate"] or release_id >= pending["candidate"], "Resume the interrupted release ID or deploy a newer ID.")
+        if pending and pending["operation"] == "seed":
+            print("Seed did not complete. Check the synthetic data after deploy.")
         if not (pending and pending["candidate"] == release_id):
             require(not (self.success / release_id).is_file(), "Release ID is already healthy. Run status or rollback with this ID.")
             self.prepare(release_id)
@@ -534,7 +545,8 @@ class Releases:
         state = self.maintenance()
         require(state or self.pointer("current") is None, "Reset requires maintenance or an empty staging installation.")
         self.check_jobs(state["candidate"] if state else None)
-        self.set_maintenance({"current": None, "previous": None, "candidate": None})
+        empty = {"current": None, "previous": None, "candidate": None, "operation": "reset"}
+        self.set_maintenance(empty)
         self.stop_trial()
         self.restore({"current": None, "previous": None})
         (self.base / "contracts.json").unlink(missing_ok=True)
@@ -545,21 +557,43 @@ class Releases:
         for path in self.uploads.iterdir():
             shutil.rmtree(path)
         self.sync_files()
+        self.set_maintenance({**empty, "operation": "deploy"})
         print("Staging reset. Upload and deploy a reviewed release.")
 
+    def start_watcher(self):
+        unit = f"myteam-staging-watch-{os.getpid()}.service"
+        try:
+            self.run("/usr/bin/systemd-run", "--collect", "--no-block", "--property=Type=exec",
+                     f"--unit={unit}", "/usr/local/sbin/myteam-release", "watch", timeout=10)
+            # The queued job must reach the active state before maintenance starts.
+            for attempt in range(50):
+                state = self.run("/usr/bin/systemctl", "show", "--property=ActiveState", "--value", unit,
+                                 capture=True, timeout=5).strip()
+                if state == "active":
+                    return
+                if attempt < 49:
+                    time.sleep(0.1)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        raise Refusal("Could not start staging watcher. Owner review required.")
+
     def watch(self):
-        # A detached trusted manager waits for the operation lock. If the operation
+        # A separate system unit waits for the operation lock. If the operation
         # dies during a trial, remove its temporary authorization and stop the web unit.
         with self.locked(blocking=True):
             if self.maintenance():
                 self.stop_trial()
 
     def seed(self):
-        require(not self.maintenance(), "Maintenance is active. Follow the staging recovery procedure.")
+        pending = self.maintenance()
         current = self.pointer("current")
+        require(not pending or (pending["operation"] == "seed" and pending["candidate"] == current
+                                and pending["current"] == current),
+                "Maintenance is active. Follow the staging recovery procedure.")
         require(current and (self.success / current).is_file(), "Healthy current release is missing.")
         check_config(self.config, self.hashes)
         state = self.begin(current)
+        state["operation"] = "seed"
         self.set_maintenance(state)
         self.stop_trial()
         self.systemctl("start", "myteam-staging-seed.service")
@@ -593,20 +627,27 @@ def main(args):
     os.umask(0o077)
     verify_root_directories()
     manager = Releases(BASE, HASHES)
+    dispatch(manager, args)
+
+
+def dispatch(manager, args):
     if args == ["watch"]:
         manager.watch()
         return
-    with manager.locked():
+    wait = 30 if args[0] in {"status", "deploy", "rollback", "upload"} else 0
+    with manager.locked(wait=wait):
+        state = manager.maintenance()
+        require(not state or state["operation"] != "reset" or args[0] in {"status", "reset"},
+                "Reset in progress. Repeat reset before other operations.")
         if args[0] in {"deploy", "rollback", "seed", "reset"}:
-            subprocess.Popen(["/usr/local/sbin/myteam-release", "watch"],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
+            manager.start_watcher()
         if args == ["status"]:
             print(f"Staging current: {manager.pointer('current') or 'none'}; previous: {manager.pointer('previous') or 'none'}.")
             state = manager.maintenance()
             print(f"Maintenance active: {'yes' if state else 'no'}.")
             if state:
                 print(f"Maintenance release: {state['candidate'] or 'none'}.")
+                print(f"Maintenance operation: {state['operation']}.")
             for path in manager.uploads.iterdir():
                 if ID.fullmatch(path.name):
                     print(f"Pending upload: {path.name}.")
@@ -616,7 +657,7 @@ def main(args):
             except subprocess.CalledProcessError:
                 print("Service active: no.")
         elif args == ["check"]:
-            check_config(BASE / "shared/.env", HASHES)
+            check_config(manager.config, manager.hashes)
             print("Staging configuration accepted.")
         elif args == ["seed"]:
             manager.seed()

@@ -14,7 +14,7 @@ Staging at `https://staging.myteam7.com` uses synthetic data, its own user, data
 
 Each unit is limited to 768 MiB and 256 tasks. The slice is limited to 1 GiB and 384 tasks. Task use depends on CPU cores. CPU weight 25 is relative to the default of 100. Systemd permits loopback traffic, private temporary files and cache writes. It hides production paths and home directories. Node JIT needs executable memory.
 
-Python handles release checks and locks. Bash handles the gate, installer and builder. Only trusted installed commands run as root. SSH permits `upload`, `deploy`, `rollback` and `status`. The root-only spool holds one upload. The manager checks and extracts the same open file under a lock. Limits are 512 MiB compressed, 3 GiB expanded and 150,000 entries. Reserve 10 GiB and 100,000 free inodes after extraction. Keep the last three healthy releases, current and previous. Remove failed releases after successful restoration. Keep the maintenance release until recovery.
+Python handles release checks and locks. Bash handles the gate, installer and builder. Only trusted installed commands run as root. SSH permits `upload`, `deploy`, `rollback` and `status`. The root-only spool holds one upload. The manager checks and extracts the same open file under a lock. Limits are 512 MiB compressed, 3 GiB expanded and 150,000 entries. Reserve 10 GiB and 100,000 free inodes after extraction. Skip the inode check if the file system reports zero total inodes. Keep the last three healthy releases, current and previous. Remove failed releases after successful restoration. Keep the maintenance release until recovery.
 
 ## Owner procedure
 
@@ -90,13 +90,13 @@ sudo sshd -t &&
 sudo sshd -T -C user=deploy,host=localhost,addr=127.0.0.1
 ```
 
-Check the forced command, public key authentication, no forwarding, no user RC and no PTY. Keep the owner session open. If all checks pass:
+Check the forced command, public key authentication, no forwarding, no user RC and no PTY. Keep the owner session open. If a check fails, immediately remove the new SSH file or restore the saved file. Check syntax again. If SSH was reloaded, reload the restored files and check owner access. If all checks pass:
 
 ```sh
 sudo systemctl reload ssh.service
 ```
 
-Check a new owner SSH session. Undo by removing the new files, checking SSH and sudo syntax, then reloading SSH.
+Check a new owner SSH session. If reload or the new session fails, immediately restore the saved SSH file or remove the new file. Check syntax, reload SSH and check owner access again. Undo by removing the new files, checking SSH and sudo syntax, then reloading SSH.
 
 ### 4. Add the build runner public key
 
@@ -111,16 +111,22 @@ Add the public key with `restrict`. Preserve approved keys. Keep the private key
 
 ### 5. Add PostgreSQL access rules
 
-Save the HBA file from step 1. Use `sudoedit` to insert `staging.pg_hba.conf` above the first access rule.
+Before you change any PostgreSQL file, check the cluster and port.
 
 ```sh
-sudo -u postgres psql -X -c 'SELECT rule_number, file_name, line_number, type, database, user_name, address, auth_method, error FROM pg_hba_file_rules ORDER BY rule_number;'
+sudo -u postgres psql -X -p 5432 -c "SHOW port; SHOW hba_file; SELECT rolname FROM pg_roles WHERE rolname = 'myteam_staging'; SELECT datname FROM pg_database WHERE datname = 'myteam_staging';"
+```
+
+Require port 5432, the HBA path from step 1 and zero rows from both SELECT queries. Stop if the role or database already exists. Save the HBA file from step 1. Use `sudoedit` to insert `staging.pg_hba.conf` above the first access rule.
+
+```sh
+sudo -u postgres psql -X -p 5432 -c 'SELECT rule_number, file_name, line_number, type, database, user_name, address, auth_method, error FROM pg_hba_file_rules ORDER BY rule_number;'
 ```
 
 Expect zero errors and staging rules before all other rules, including included files. Stop if another role can connect without authentication. Staging permits IPv4 loopback SCRAM access to its own database. HBA rejects other databases and replication even where `PUBLIC` has CONNECT, TEMP, schema or function privileges.
 
 ```sh
-sudo -u postgres psql -X -c 'SELECT pg_reload_conf();'
+sudo -u postgres psql -X -p 5432 -c 'SELECT pg_reload_conf();'
 ```
 
 Expect `t` and no reload errors in the PostgreSQL log. Test a new authorized connection to an existing database. Test staging in step 6. Undo by restoring the saved file, checking rules, reloading and testing connections.
@@ -128,21 +134,21 @@ Expect `t` and no reload errors in the PostgreSQL log. Test a new authorized con
 ### 6. Create the staging database
 
 ```sh
-sudo -u postgres psql -X -c 'SHOW password_encryption;'
+sudo -u postgres psql -X -p 5432 -c 'SHOW password_encryption;'
 ```
 
 Require `scram-sha-256` before you run the SQL.
 
 ```sh
-sudo -u postgres psql -X -f staging.sql
+sudo -u postgres psql -X -p 5432 -f staging.sql
 ```
 
 At `\password`, enter a new random password of 24 to 128 characters from `A-Z`, `a-z`, `0-9`, `_`, `-`. Repeat it. Expect a role and database limited to eight connections. The role has no superuser, database creation, role creation, replication or bypass-RLS privilege.
 
-If creation stopped after the role was made, inspect the role and database with `\du myteam_staging` and `\l myteam_staging` in `psql`. If the staging database is absent and the role has no other use, approve `DROP ROLE myteam_staging;` and repeat this step. If the database exists, use step 13 for recovery.
+If creation stopped after the role was made, inspect the role and database with `\du myteam_staging` and `\l myteam_staging` in `psql`. If the staging database is absent and the role has no other use, approve `DROP ROLE myteam_staging;` and repeat this step. If the database exists, stop until the owner confirms this installation created it. Then use step 13 for recovery.
 
 ```sh
-psql -h 127.0.0.1 -U myteam_staging -d myteam_staging -W -c 'SELECT current_database(), current_user;'
+PGSSLMODE=disable psql -h 127.0.0.1 -p 5432 -U myteam_staging -d myteam_staging -W -c 'SELECT current_database(), current_user;'
 ```
 
 Expect `myteam_staging` for both. Repeat with `-d myteam_db` and expect refusal. Enter passwords only at prompts. Undo in step 14.
@@ -218,13 +224,13 @@ sudo nginx -t &&
 sudo nginx -T 2>&1 | grep -E '^# configuration file|^[[:space:]]*(listen|server_name)[[:space:]]'
 ```
 
-Compare the listen, server name and `default_server` lines and effective defaults with step 1. Stop if a default changes or a new default listener appears. Do not add `default_server`.
+Compare the listen, server name and `default_server` lines and effective defaults with step 1. On a failed test or a change to the defaults, immediately unlink the new enabled site. Check syntax and defaults again. If Nginx was reloaded, reload the restored configuration and repeat the baseline checks. Do not add `default_server`.
 
 ```sh
 sudo systemctl reload nginx
 ```
 
-Repeat the unknown-host and production HTTP/HTTPS checks from step 1 immediately. Compare responses and certificates. Restore the earlier configuration on failure. Continue only after all checks pass.
+Repeat the unknown-host and production HTTP/HTTPS checks from step 1 immediately. Compare responses and certificates. On failure, unlink the new enabled site, check syntax and defaults, reload and repeat the baseline checks. Continue only after all checks pass.
 
 ```sh
 sudo certbot certonly --webroot -w /srv/myteam/staging/acme -d staging.myteam7.com --cert-name staging.myteam7.com --deploy-hook 'nginx -t && systemctl reload nginx'
@@ -233,6 +239,8 @@ sudo certbot certonly --webroot -w /srv/myteam/staging/acme -d staging.myteam7.c
 Expect a staging-only certificate. Check name and paths with `sudo certbot certificates`. Verify the renewal timer. Undo by removing the staging site, checking and reloading Nginx, then `sudo certbot delete --cert-name staging.myteam7.com`.
 
 ### 10. Activate HTTPS and Basic authentication
+
+Save a protected copy of the bootstrap site file before you replace it.
 
 ```sh
 sudo htpasswd -cB /etc/nginx/myteam-staging.htpasswd staging-owner &&
@@ -243,19 +251,19 @@ sudo nginx -t &&
 sudo nginx -T 2>&1 | grep -E '^# configuration file|^[[:space:]]*(listen|server_name)[[:space:]]'
 ```
 
-Enter a new random Basic authentication password at the prompt. Use `-c` only the first time. Compare effective defaults and stop on changes as in step 9.
+Enter a new random Basic authentication password at the prompt. Use `-c` only the first time. Compare effective defaults as in step 9. On any failed test or comparison, immediately restore the saved bootstrap file and check syntax and defaults again. If Nginx was reloaded, reload the restored configuration and repeat the baseline checks.
 
 ```sh
 sudo systemctl reload nginx
 ```
 
-Repeat the unknown-host and production checks on ports 80 and 443 and compare certificates before any further Certbot operation. Check the production baseline.
+Repeat the unknown-host and production checks on ports 80 and 443 and compare certificates before any further Certbot operation. Check the production baseline. On failure, restore the bootstrap file, check syntax and defaults, reload and repeat the baseline checks.
 
 ```sh
 curl -I https://staging.myteam7.com/robots.txt
 ```
 
-Expect `401 Unauthorized` and `X-Robots-Tag: noindex, nofollow`. Use `curl -u staging-owner https://staging.myteam7.com/robots.txt` with the password prompt. Expect `Disallow: /`. All HTTPS resources require Basic authentication. HTTP redirects except for the ACME challenge. Verify renewal for this certificate with `sudo certbot renew --cert-name staging.myteam7.com --dry-run --run-deploy-hooks`. Repeat the Nginx and production checks after the reload. Undo by restoring the bootstrap site and removing the password file after approval. Check syntax before reload.
+Expect `401 Unauthorized` and `X-Robots-Tag: noindex, nofollow`. Use `curl -u staging-owner https://staging.myteam7.com/robots.txt` with the password prompt. Expect `Disallow: /`. All HTTPS resources require Basic authentication. HTTP redirects except for the ACME challenge. Verify renewal for this certificate with `sudo certbot renew --cert-name staging.myteam7.com --dry-run --run-deploy-hooks`. Repeat the Nginx and production checks after the reload. On failure, restore the bootstrap file as above. Undo by restoring the bootstrap site and removing the password file after approval. Check syntax before reload.
 
 ### 11. Build and deploy a release
 
@@ -290,6 +298,8 @@ Expect `Staging active: <id>.`. Check `ssh deploy@staging.myteam7.com status`. E
 
 ### 12. Check and seed staging
 
+Switch from the build machine to the VPS owner session.
+
 ```sh
 sudo systemctl status myteam-staging.service --no-pager &&
 sudo systemctl show myteam-staging.service -p User -p MainPID -p MemoryMax -p TasksMax -p CPUWeight &&
@@ -297,7 +307,7 @@ curl --fail --silent http://127.0.0.1:3003/api/health &&
 sudo /usr/local/sbin/myteam-release check
 ```
 
-Expect active service, correct user and limits, health and accepted configuration. Check the PID working directory, hidden paths, read-only releases and network filter. Make an image request and check that only `shared/cache/<id>` changes. Check login, assets, health, SSE, robots headers on all responses, staging URLs and concurrent requests. Use Basic authentication prompts.
+Expect active service, correct user and limits, health and accepted configuration. Check the PID working directory, hidden paths, read-only releases and network filter. Make an image request and check that only `shared/cache/<id>` changes. Check the login page, assets, health, robots headers on all responses, staging URLs and concurrent requests. Use Basic authentication prompts.
 
 **Separate destructive seed approval.** Pause deployments. Seed replaces synthetic data. It accepts `myteam_staging` on localhost with `APP_ENV=staging` and `CI` unset. Repository fixture logins are fixed. Basic authentication is the only real barrier to users with those logins. Use strong separate credentials. Never use `seed-users.mjs`.
 
@@ -305,13 +315,13 @@ Expect active service, correct user and limits, health and accepted configuratio
 sudo /usr/local/sbin/myteam-release seed
 ```
 
-Expect `Staging active after seed: <id>.`. The owner command uses the release lock and maintenance flag. It starts web only after successful seed. Check the seed log separately.
+Expect `Staging active after seed: <id>.`. The owner command uses the release lock and maintenance flag. The seed runs in one transaction. The manager starts web after a successful seed. Check the seed log separately.
 
 ```sh
 sudo journalctl -u myteam-staging-seed.service -n 10 --no-pager
 ```
 
-Expect `Synthetic data written: 2 clubs, 3 coach groups, 3 players, 3 trainings, 2 users.`. Check health. Undo by replacing the synthetic database or restoring an approved staging backup. Obtain separate approval for boot startup after all checks pass:
+Expect `Synthetic data written: 2 clubs, 3 coach groups, 3 players, 3 trainings, 2 users.`. Check health, fixture login and authenticated SSE. Undo by replacing the synthetic database or restoring an approved staging backup. Obtain separate approval for boot startup after all checks pass:
 
 ```sh
 sudo systemctl enable myteam-staging.service
@@ -321,28 +331,30 @@ Undo with `sudo systemctl disable myteam-staging.service`. Check production agai
 
 ### 13. Recover an interruption or failure
 
-Check `ssh deploy@staging.myteam7.com status`. The persistent maintenance record blocks boot startup and saves the earlier link pair. Only a temporary `/run` authorization permits a health trial. A detached manager stops web under the lock if maintenance remains. After reboot, `/run` is empty.
+Check `ssh deploy@staging.myteam7.com status`. The persistent maintenance record blocks boot startup and saves the earlier link pair. Only a temporary `/run` authorization permits a health trial. A separate systemd watcher unit stops web under the lock if maintenance remains. After reboot, `/run` is empty. If the watcher fails, pause deployments, hold the release lock, stop `myteam-staging.service` and remove `/run/myteam-staging-trial`. Release the lock. The four SSH commands wait up to 30 seconds for the lock. If the lock is busy, wait and repeat status before recovery.
 
+- If status shows `Maintenance operation: reset.`, repeat `reset`. Keep deployments paused until reset succeeds.
+- If status shows `Maintenance operation: seed.`, wait for the seed unit to finish and retry `seed`. If it fails again, deploy the displayed ID or use the standard recovery below. Deploy of the displayed or a newer ID warns that seed did not complete.
 - Retry the pending upload or `deploy <id>`. If upload says the ID exists, deploy that ID. For a rejected archive, obtain separate approval to remove that pending ID only. Use `sudo flock -n /srv/myteam/staging/lock rm -r -- /srv/myteam/staging/uploads/<id>` (substitute the actual ID).
 - After maintenance starts, wait for the migration or seed unit to finish. Deploy the displayed maintenance ID or upload and deploy a newer ID. Prisma runs `migrate deploy` again. It skips applied migrations and refuses after a failed migration.
-- If retry fails, use the standard synthetic-data recovery below. A failed seed also requires this recovery. Never remove the maintenance flag to force a start.
+- If retry fails, use the standard synthetic-data recovery below. Never remove the maintenance flag to force a start.
 
-**Separate destructive approval.** Pause deployments. Check that the release manager reports maintenance active or no current release. Confirm that the web, migration and seed units are inactive. Keep the existing maintenance record during database replacement. Recreate only the staging database. Keep the staging role and password.
+**Separate destructive approval.** Pause deployments until reset succeeds. Confirm from the installation records that this installation owns the disposable database. Check that the release manager reports maintenance active or no current release. Confirm that the web, migration and seed units are inactive. Keep the existing maintenance record during database replacement. Recreate only the staging database. Keep the staging role and password.
 
 ```sh
-sudo -u postgres psql -X -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS myteam_staging;'
+sudo -u postgres psql -X -p 5432 -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS myteam_staging;'
 ```
 
 Continue only on success.
 
 ```sh
-sudo -u postgres psql -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE myteam_staging OWNER myteam_staging CONNECTION LIMIT 8;'
+sudo -u postgres psql -X -p 5432 -v ON_ERROR_STOP=1 -c 'CREATE DATABASE myteam_staging OWNER myteam_staging CONNECTION LIMIT 8;'
 ```
 
 Continue only on success.
 
 ```sh
-sudo -u postgres psql -X -v ON_ERROR_STOP=1 -c 'REVOKE ALL ON DATABASE myteam_staging FROM PUBLIC;'
+sudo -u postgres psql -X -p 5432 -v ON_ERROR_STOP=1 -c 'REVOKE ALL ON DATABASE myteam_staging FROM PUBLIC;'
 ```
 
 Check new connections as in step 6 and the production baseline. Only after the database replacement succeeds, run:
@@ -351,7 +363,7 @@ Check new connections as in step 6 and the production baseline. Only after the d
 sudo /usr/local/sbin/myteam-release reset
 ```
 
-Expect `Staging reset. Upload and deploy a reviewed release.`. The owner command clears old release records and uploads and keeps maintenance active. Upload and deploy a reviewed release, then seed again. Recovery deletes synthetic data. An approved staging-only backup is the only undo.
+Expect `Staging reset. Upload and deploy a reviewed release.`. The owner command records reset in progress, clears old release records and uploads, then records the empty state. If interrupted, repeat reset before any other operation. Maintenance stays active. Upload and deploy a reviewed release, then seed again. Recovery deletes synthetic data. An approved staging-only backup is the only undo.
 
 ### 14. Remove staging
 

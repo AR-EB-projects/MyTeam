@@ -1,4 +1,6 @@
 """Local tests. The manager uses temporary paths and stub service commands."""
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from contextlib import redirect_stdout
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -7,8 +9,10 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -19,6 +23,21 @@ release = importlib.util.module_from_spec(spec)
 loader.exec_module(release)
 A = "20260101-0000-aaaaaaaaaaaa"
 B = "20260101-0001-bbbbbbbbbbbb"
+C = "20260101-0002-cccccccccccc"
+
+
+def run_watch(base):
+    # This process shares only the temporary service state and the actual lock.
+    base = Path(base)
+
+    def run(*args, **kwargs):
+        assert args == ("/usr/bin/systemctl", "stop", release.SERVICE)
+        (base / "running").unlink(missing_ok=True)
+
+    manager = release.Releases(base, base / "hashes", run=run, trial_path=base / "trial")
+    (base / "watch-ready").touch()
+    release.dispatch(manager, ["watch"])
+    (base / "watch-done").touch()
 
 
 class ReleaseTests(unittest.TestCase):
@@ -47,6 +66,8 @@ class ReleaseTests(unittest.TestCase):
         self.fail_seed = False
         self.seeded = False
         self.active_jobs = set()
+        self.fail_watcher = False
+        self.watcher = None
         self.manager = release.Releases(self.base, self.hashes, run=self.run_command,
                                         sleep=lambda _: None, process_cwd=self.process_cwd,
                                         cache_owner=(os.getuid(), os.getgid()), trial_path=self.base / "trial",
@@ -56,14 +77,53 @@ class ReleaseTests(unittest.TestCase):
         self.config.write_text("".join(f"{name}={value}\n" for name, value in self.values.items()) + extra)
         self.config.chmod(0o600)
 
+    @property
+    def running(self):
+        path = self.base / "running"
+        return path.read_text() if path.exists() else None
+
+    @running.setter
+    def running(self, value):
+        path = self.base / "running"
+        if value is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(value)
+
+    def wait_for_path(self, name):
+        deadline = time.monotonic() + 5
+        while not (self.base / name).exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue((self.base / name).exists(), name)
+
     def run_command(self, *args, **kwargs):
         self.calls.append(args)
+        if args[0].endswith("systemd-run"):
+            self.assertEqual(args[1:4], ("--collect", "--no-block", "--property=Type=exec"))
+            self.assertRegex(args[4], r"^--unit=myteam-staging-watch-[0-9]+\.service$")
+            self.assertEqual(args[5:], ("/usr/local/sbin/myteam-release", "watch"))
+            if self.fail_watcher:
+                raise subprocess.CalledProcessError(1, args)
+            for name in ("watch-ready", "watch-done"):
+                (self.base / name).unlink(missing_ok=True)
+            self.watcher = subprocess.Popen([sys.executable, "-c",
+                "from test_release import run_watch; import sys; run_watch(sys.argv[1])", str(self.base)],
+                cwd=HERE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            self.wait_for_path("watch-ready")
+            # The watcher must wait for the real lock, even before maintenance starts.
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.watcher.wait(timeout=0.1)
+            return None
         if args[0].endswith("systemctl"):
             action, unit = args[1], args[-1]
             if action == "show":
                 if "--property=ActiveState" in args:
+                    if unit.startswith("myteam-staging-watch-"):
+                        return "active\n" if self.watcher and self.watcher.poll() is None else "failed\n"
                     return "activating\n" if unit in self.active_jobs else "inactive\n"
                 return "123\n" if self.running else "0\n"
+            if action == "is-active":
+                return "active\n" if self.running else "inactive\n"
             if unit == release.SERVICE:
                 if action == "stop":
                     self.running = None
@@ -225,6 +285,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.service_calls(), [("stop", release.SERVICE),
                          ("start", f"myteam-staging-migrate@{A}.service"), ("restart", release.SERVICE)])
         self.assertFalse(self.manager.flag.exists())
+        self.assertFalse(self.manager.trial_path.exists())
         self.upload(B)
         self.bad.add(B)
         self.calls.clear()
@@ -243,6 +304,7 @@ class ReleaseTests(unittest.TestCase):
         self.manager.rollback(A)
         self.assertEqual(self.running, A)
         self.assertEqual(self.manager.pointer("previous"), B)
+        self.assertFalse(self.manager.trial_path.exists())
 
     def test_contract(self):
         self.upload(A)
@@ -348,20 +410,55 @@ class ReleaseTests(unittest.TestCase):
         self.fail_seed = True
         with self.assertRaises(subprocess.CalledProcessError):
             self.manager.seed()
-        self.assertTrue(self.manager.flag.exists())
+        self.assertEqual(self.manager.maintenance()["operation"], "seed")
         self.assertIsNone(self.running)
-        self.manager.deploy(A)
+        self.active_jobs.add("myteam-staging-seed.service")
+        with self.assertRaisesRegex(release.Refusal, "still running"):
+            self.manager.seed()
+        self.active_jobs.clear()
         self.fail_seed = False
         self.manager.seed()
         self.assertTrue(self.seeded)
         self.assertFalse(self.manager.flag.exists())
         self.assertEqual(self.running, A)
+        self.assertFalse(self.manager.trial_path.exists())
 
-    def kill_at(self, operation):
+    def test_seed_deploy_recovery(self):
+        for candidate in (A, B):
+            with self.subTest(candidate=candidate):
+                self.setUp()
+                self.upload(A)
+                self.manager.deploy(A)
+                self.fail_seed = True
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.manager.seed()
+                if candidate == B:
+                    self.upload(B)
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    self.manager.deploy(candidate)
+                self.assertIn("Seed did not complete.", output.getvalue())
+                self.assertEqual(self.running, candidate)
+                self.assertFalse(self.manager.flag.exists())
+
+    def test_seed_refuses_deploy_maintenance(self):
+        self.upload(A)
+        self.manager.deploy(A)
+        self.upload(B)
+        self.fail_migration = True
+        with self.assertRaisesRegex(release.Refusal, "Migration failed"):
+            self.manager.deploy(B)
+        with self.assertRaisesRegex(release.Refusal, "Maintenance"):
+            self.manager.seed()
+
+    def kill_at(self, operation, locked=True):
         pid = os.fork()
         if pid == 0:
             try:
-                with self.manager.locked():
+                if locked:
+                    with self.manager.locked():
+                        operation()
+                else:
                     operation()
             finally:
                 os._exit(1)
@@ -433,14 +530,14 @@ class ReleaseTests(unittest.TestCase):
                     self.manager.systemctl = interrupted_command
                     if point == "health":
                         self.manager.healthy = lambda _: self.interrupt()
-                    self.manager.deploy(B)
+                    release.dispatch(self.manager, ["deploy", B])
 
-                self.kill_at(deploy)
+                self.kill_at(deploy, locked=False)
+                self.wait_for_path("watch-done")
                 self.assertTrue(self.manager.flag.exists())
                 self.assertTrue((self.base / "releases" / B).exists())
                 self.assertEqual(self.manager.maintenance()["current"], A)
                 self.assertEqual(self.manager.maintenance()["candidate"], B)
-                self.manager.watch()
                 self.assertIsNone(self.running)
                 self.assertFalse(self.manager.trial_path.exists())
                 self.manager.deploy(B)
@@ -448,6 +545,106 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(self.running, B)
                 self.assertEqual(self.manager.pointer("previous"), A)
                 self.assertFalse(self.manager.flag.exists())
+
+    def test_watcher_starts_before_flag_and_exits_after_success(self):
+        self.upload(A)
+        with patch.object(self.manager, "set_maintenance", wraps=self.manager.set_maintenance) as write_flag:
+            self.fail_watcher = True
+            with self.assertRaisesRegex(release.Refusal, "Could not start staging watcher"):
+                release.dispatch(self.manager, ["deploy", A])
+            write_flag.assert_not_called()
+        self.assertFalse(self.manager.flag.exists())
+        self.fail_watcher = False
+        release.dispatch(self.manager, ["deploy", A])
+        self.assertEqual(self.watcher.wait(timeout=5), 0)
+        self.assertTrue((self.base / "watch-done").exists())
+        self.assertEqual(self.running, A)
+        self.assertFalse(self.manager.trial_path.exists())
+
+    def test_interrupted_seed_retries(self):
+        self.upload(A)
+        self.manager.deploy(A)
+
+        def seed():
+            self.manager.healthy = lambda _: self.interrupt()
+            release.dispatch(self.manager, ["seed"])
+
+        self.kill_at(seed, locked=False)
+        self.wait_for_path("watch-done")
+        self.assertIsNone(self.running)
+        self.assertEqual(self.manager.maintenance()["operation"], "seed")
+        self.manager.seed()
+        self.assertTrue(self.seeded)
+        self.assertEqual(self.running, A)
+
+    def test_pending_upload_cleanup(self):
+        self.upload(A)
+        self.manager.deploy(A)
+        self.upload(B)
+
+        def deploy():
+            write = self.manager.set_maintenance
+
+            def stop_after_write(state):
+                write(state)
+                self.interrupt()
+
+            self.manager.set_maintenance = stop_after_write
+            self.manager.deploy(B)
+
+        self.kill_at(deploy)
+        self.assertTrue((self.base / "uploads" / B).exists())
+        self.upload(C)
+        self.assertFalse((self.base / "uploads" / B).exists())
+        self.assertTrue((self.base / "uploads" / C).exists())
+        self.assertTrue((self.base / "releases" / B).exists())
+
+    def test_contract_retry_keeps_web_stopped(self):
+        for candidate in (B, C):
+            with self.subTest(candidate=candidate):
+                self.setUp()
+                self.upload(A)
+                self.manager.deploy(A)
+                self.upload(B, marker=True)
+                self.fail_migration = True
+                with self.assertRaisesRegex(release.Refusal, "Migration failed"):
+                    self.manager.deploy(B)
+                self.fail_migration = False
+                if candidate == C:
+                    self.upload(C, marker=True)
+                self.bad.add(candidate)
+                with self.assertRaisesRegex(release.Refusal, "Contract migration prevents switch back"):
+                    self.manager.deploy(candidate)
+                self.assertIsNone(self.running)
+                self.assertTrue(self.manager.flag.exists())
+                self.assertEqual(self.manager.pointer("current"), A)
+
+    def test_flag_write_sync_order(self):
+        state = {"current": A, "previous": None, "candidate": A, "operation": "seed"}
+        calls = []
+        fsync = os.fsync
+        replace = Path.replace
+        sync = release.sync_directory
+
+        def file_sync(fd):
+            calls.append("file")
+            fsync(fd)
+
+        def rename(path, target):
+            calls.append("rename")
+            return replace(path, target)
+
+        def directory_sync(path):
+            self.assertEqual(path, self.base)
+            self.assertEqual(self.manager.maintenance(), state)
+            calls.append("directory")
+            sync(path)
+
+        with patch.object(release.os, "fsync", side_effect=file_sync), \
+                patch.object(Path, "replace", rename), \
+                patch.object(release, "sync_directory", side_effect=directory_sync):
+            self.manager.set_maintenance(state)
+        self.assertEqual(calls, ["file", "rename", "directory", "file"])
 
     def test_retry_waits_for_active_job(self):
         self.upload(A)
@@ -497,15 +694,98 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.running, A)
         self.assertFalse(self.manager.flag.exists())
 
+    def test_interrupted_reset(self):
+        points = ("record", "stop", "current", "previous", "contract", "health", "health-sync",
+                  "cleanup", "upload", "sync", "ready")
+        for point in points:
+            with self.subTest(point=point):
+                self.setUp()
+                self.upload(A)
+                self.manager.deploy(A)
+                self.upload(B, marker=True)
+                self.manager.deploy(B)
+                self.fail_seed = True
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.manager.seed()
+                self.upload(C)
+
+                def reset():
+                    targets = {
+                        "record": (self.manager, "set_maintenance", lambda state: state["operation"] == "reset"),
+                        "stop": (self.manager, "stop_trial", lambda: True),
+                        "current": (self.manager, "switch", lambda name, _: name == "current"),
+                        "previous": (self.manager, "switch", lambda name, _: name == "previous"),
+                        "contract": (Path, "unlink", lambda path, **_: path == self.base / "contracts.json"),
+                        "health": (Path, "unlink", lambda path, **_: path.parent == self.manager.success),
+                        "health-sync": (release, "sync_directory", lambda path: path == self.manager.success),
+                        "cleanup": (self.manager, "clean_leftovers", lambda: True),
+                        "upload": (release.shutil, "rmtree", lambda path: path == self.manager.uploads / C),
+                        "sync": (self.manager, "sync_files", lambda: True),
+                        "ready": (self.manager, "set_maintenance", lambda state: state["operation"] == "deploy"),
+                    }
+                    owner, name, at_point = targets[point]
+                    original = getattr(owner, name)
+
+                    def interrupt_after(*args, **kwargs):
+                        result = original(*args, **kwargs)
+                        if at_point(*args, **kwargs):
+                            self.interrupt()
+                        return result
+
+                    with patch.object(owner, name, interrupt_after):
+                        self.manager.reset()
+
+                self.kill_at(reset)
+                if point != "ready":
+                    self.assertEqual(self.manager.maintenance()["operation"], "reset")
+                    output = io.StringIO()
+                    with redirect_stdout(output):
+                        release.dispatch(self.manager, ["status"])
+                    self.assertIn("Maintenance operation: reset.", output.getvalue())
+                    for args in (["upload", C, "0" * 64], ["deploy", C], ["rollback", B], ["seed"], ["check"]):
+                        with self.assertRaisesRegex(release.Refusal, "Reset in progress"):
+                            release.dispatch(self.manager, args)
+                    release.dispatch(self.manager, ["watch"])
+                    release.dispatch(self.manager, ["reset"])
+                    self.assertEqual(self.watcher.wait(timeout=5), 0)
+                self.assertEqual(self.manager.maintenance()["operation"], "deploy")
+                self.assertFalse(list(self.manager.success.iterdir()))
+                self.assertFalse(list(self.manager.releases.iterdir()))
+                self.assertFalse(list(self.manager.uploads.iterdir()))
+                self.assertFalse((self.base / "contracts.json").exists())
+                self.assertIsNone(self.manager.pointer("current"))
+                self.assertIsNone(self.manager.pointer("previous"))
+                self.upload(C)
+                self.manager.deploy(C)
+                with self.assertRaisesRegex(release.Refusal, "Healthy release is missing"):
+                    self.manager.rollback(B)
+
     def test_space_reserve(self):
         data = self.make_archive(A)
         destination = self.base / "extract"
         destination.mkdir()
+        space = list(os.statvfs(destination))
+        space[5] = 10**8
         for reserve in ("DISK_RESERVE", "INODE_RESERVE"):
-            with self.subTest(reserve=reserve), patch.object(release, reserve, 10**20):
+            with self.subTest(reserve=reserve), patch.object(release, reserve, 10**20), \
+                    patch.object(release.os, "statvfs", return_value=os.statvfs_result(space)):
                 with self.assertRaisesRegex(release.Refusal, "Insufficient"):
                     release.extract_archive(io.BytesIO(data), destination, A)
                 self.assertEqual(list(destination.iterdir()), [])
+
+    def test_zero_total_inodes(self):
+        data = self.make_archive(A)
+        destination = self.base / "extract"
+        destination.mkdir()
+        space = os.statvfs(destination)
+        fields = list(space)
+        fields[5:8] = [0, 0, 0]
+        with patch.object(release.os, "statvfs", return_value=os.statvfs_result(fields)):
+            with patch.object(release, "DISK_RESERVE", 10**20):
+                with self.assertRaisesRegex(release.Refusal, "Insufficient disk space"):
+                    release.extract_archive(io.BytesIO(data), destination, A)
+            release.extract_archive(io.BytesIO(data), destination, A)
+        self.assertTrue((destination / "RELEASE.json").is_file())
 
     def test_lock(self):
         with self.manager.locked():
@@ -513,6 +793,15 @@ class ReleaseTests(unittest.TestCase):
                 self.manager.locked()
         with self.manager.locked():
             pass
+
+    def test_status_waits_for_lock(self):
+        with ThreadPoolExecutor(max_workers=1) as pool, redirect_stdout(io.StringIO()) as output:
+            with self.manager.locked():
+                future = pool.submit(release.dispatch, self.manager, ["status"])
+                with self.assertRaises(FutureTimeout):
+                    future.result(timeout=0.15)
+            future.result(timeout=2)
+        self.assertIn("Maintenance active: no.", output.getvalue())
 
     def test_gate(self):
         # Replace the fixed sudo executable only in a local test copy. Production
