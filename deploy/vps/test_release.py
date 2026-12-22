@@ -179,6 +179,29 @@ class ReleaseTests(unittest.TestCase):
         data = self.make_archive(release_id, **kwargs)
         self.manager.upload(release_id, hashlib.sha256(data).hexdigest(), io.BytesIO(data))
 
+    def test_config_fixed_values_can_match_production(self):
+        fixed = ("APP_ENV", "APP_BASE_URL", "IRISPAY_ENABLED")
+        self.hashes.write_text("".join(release.sha(self.values[name]) + "\n" for name in fixed))
+        release.check_config(self.config, self.hashes)
+        self.values["IRISPAY_ENABLED"] = "true"
+        self.write_config()
+        with self.assertRaisesRegex(release.Refusal, "Invalid IRISPAY_ENABLED"):
+            release.check_config(self.config, self.hashes)
+
+    def test_config_refuses_each_production_secret(self):
+        secrets = {name: self.values[name] for name in
+                   ("DATABASE_URL", "DIRECT_URL", "ADMIN_SESSION_SECRET", "CRON_SECRET")}
+        for name, password in (("DATABASE_URL", "p" * 32), ("DIRECT_URL", "q" * 32)):
+            self.values[name] = self.values[name].replace("x" * 32, password)
+            secrets[name] = self.values[name]
+            secrets[f"{name} password"] = password
+        self.write_config()
+        for name, value in secrets.items():
+            with self.subTest(name=name):
+                self.hashes.write_text(release.sha(value) + "\n")
+                with self.assertRaisesRegex(release.Refusal, "Production value refused"):
+                    release.check_config(self.config, self.hashes)
+
     def test_config(self):
         release.check_config(self.config, self.hashes)
         for extra in ('export APP_ENV=staging\n', 'APP_ENV=staging\n', 'VAPID_PRIVATE_KEY=synthetic\n', 'UNKNOWN=value\n', 'NEXT_PUBLIC_SITE_URL=https://myteam7.com\n', 'PUSH_DELIVERY=off\n'):
@@ -186,7 +209,8 @@ class ReleaseTests(unittest.TestCase):
                 self.write_config(extra)
                 with self.assertRaises(release.Refusal):
                     release.check_config(self.config, self.hashes)
-        for name, value in [("APP_ENV", "production"), ("DATABASE_URL", self.values["DATABASE_URL"] + "?host=other"),
+        for name, value in [("APP_ENV", "production"), ("APP_BASE_URL", "https://myteam7.com"),
+                            ("DATABASE_URL", self.values["DATABASE_URL"] + "?host=other"),
                             ("CRON_SECRET", '"quoted"'), ("CRON_SECRET", "short"),
                             ("DATABASE_URL", self.values["DATABASE_URL"].split("?", 1)[0]),
                             ("DIRECT_URL", self.values["DATABASE_URL"])]:
