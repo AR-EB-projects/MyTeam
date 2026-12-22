@@ -17,10 +17,14 @@ ensure_directory() {
 }
 # A container can use an ID that has no account on the host. The default ID 1000 is a common example.
 require_free_id() {
-    local id=$1
+    local id=$1 processes files
+    if ! processes=$(ps -eo uid=,ruid=,suid=,gid=,rgid=,sgid=,supgid=) ||
+        ! files=$(find / -xdev -ignore_readdir_race \( -uid "$id" -o -gid "$id" \) -print -quit); then
+        echo "Could not check ID: $id" >&2
+        exit 1
+    fi
     if getent passwd "$id" >/dev/null || getent group "$id" >/dev/null ||
-        pgrep -u "$id" >/dev/null || pgrep -G "$id" >/dev/null ||
-        [[ -n $(find / -xdev \( -uid "$id" -o -gid "$id" \) -print -quit) ]]; then
+        [[ -n $files || $processes =~ (^|[^0-9])$id([^0-9]|$) ]]; then
         echo "ID already in use: $id" >&2
         exit 1
     fi

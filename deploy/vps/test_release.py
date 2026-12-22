@@ -191,7 +191,11 @@ class ReleaseTests(unittest.TestCase):
     def test_config_refuses_each_production_secret(self):
         secrets = {name: self.values[name] for name in
                    ("DATABASE_URL", "DIRECT_URL", "ADMIN_SESSION_SECRET", "CRON_SECRET")}
-        secrets["password"] = "x" * 32
+        for name, password in (("DATABASE_URL", "p" * 32), ("DIRECT_URL", "q" * 32)):
+            self.values[name] = self.values[name].replace("x" * 32, password)
+            secrets[name] = self.values[name]
+            secrets[f"{name} password"] = password
+        self.write_config()
         for name, value in secrets.items():
             with self.subTest(name=name):
                 self.hashes.write_text(release.sha(value) + "\n")
@@ -205,7 +209,8 @@ class ReleaseTests(unittest.TestCase):
                 self.write_config(extra)
                 with self.assertRaises(release.Refusal):
                     release.check_config(self.config, self.hashes)
-        for name, value in [("APP_ENV", "production"), ("DATABASE_URL", self.values["DATABASE_URL"] + "?host=other"),
+        for name, value in [("APP_ENV", "production"), ("APP_BASE_URL", "https://myteam7.com"),
+                            ("DATABASE_URL", self.values["DATABASE_URL"] + "?host=other"),
                             ("CRON_SECRET", '"quoted"'), ("CRON_SECRET", "short"),
                             ("DATABASE_URL", self.values["DATABASE_URL"].split("?", 1)[0]),
                             ("DIRECT_URL", self.values["DATABASE_URL"])]:
