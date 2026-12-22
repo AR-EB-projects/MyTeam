@@ -85,19 +85,21 @@ def check_config(config, hashes):
         values[name] = value
     for name in sorted(REQUIRED - values.keys()):
         raise Refusal(f"Missing configuration name: {name}.")
-    for name, value in {
+    fixed = {
         "APP_ENV": "staging", "APP_BASE_URL": "https://staging.myteam7.com",
         "IRISPAY_ENABLED": "false",
-    }.items():
-        if name in values:
-            require(values[name] == value, f"Invalid {name}.")
+    }
+    for name, value in fixed.items():
+        require(values[name] == value, f"Invalid {name}.")
     passwords = {name: database_password(values[name], name) for name in ("DATABASE_URL", "DIRECT_URL")}
     for name in ("ADMIN_SESSION_SECRET", "CRON_SECRET"):
         require(len(values[name]) >= 32, f"Invalid {name} length.")
     entries = private_file(hashes).splitlines()
     require(entries and all(SHA.fullmatch(entry) for entry in entries), "Invalid production hash file.")
     blocked = set(entries)
-    for name, value in values.items():
+    # The fixed values are public. A production flag can have the same value, such as "false".
+    for name in sorted(values.keys() - fixed.keys()):
+        value = values[name]
         require(sha(value) not in blocked and sha(passwords.get(name, value)) not in blocked,
                 f"Production value refused: {name}.")
 

@@ -15,12 +15,26 @@ ensure_directory() {
         exit 1
     }
 }
+# A container can use an ID that has no account on the host. The default ID 1000 is a common example.
+require_free_id() {
+    local id=$1
+    if getent passwd "$id" >/dev/null || getent group "$id" >/dev/null ||
+        pgrep -u "$id" >/dev/null || pgrep -G "$id" >/dev/null ||
+        [[ -n $(find / -xdev \( -uid "$id" -o -gid "$id" \) -print -quit) ]]; then
+        echo "ID already in use: $id" >&2
+        exit 1
+    fi
+}
 if [[ $check != --check ]]; then
     if ! getent passwd myteam-staging >/dev/null; then
-        useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin myteam-staging
+        require_free_id 2001
+        groupadd --gid 2001 myteam-staging
+        useradd --system --uid 2001 --gid 2001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin myteam-staging
     fi
     if ! getent passwd deploy >/dev/null; then
-        useradd --create-home --shell /bin/bash deploy
+        require_free_id 2002
+        groupadd --gid 2002 deploy
+        useradd --uid 2002 --gid 2002 --create-home --shell /bin/bash deploy
     fi
 fi
 getent passwd myteam-staging deploy >/dev/null

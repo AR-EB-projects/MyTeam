@@ -72,7 +72,7 @@ Repeat for `myteam7.com` and the other listening addresses. Save the baseline fo
 sudo ./install-staging && sudo ./install-staging --check
 ```
 
-Expect `Staging users and folders present.` twice. Existing accounts must have no other use, extra groups, jobs, keys or sudo rules. Undo in step 14.
+Expect `Staging users and folders present.` twice. New accounts use the IDs 2001 (`myteam-staging`) and 2002 (`deploy`). The installer stops if an account, process or file already uses the ID. A warning about `SYS_UID_MAX` is normal. Existing accounts must have no other use, extra groups, jobs, keys or sudo rules. Undo in step 14.
 
 ### 3. Install commands and SSH restrictions
 
