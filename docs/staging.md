@@ -28,14 +28,14 @@ The workflow builds the current GitHub test merge commit for a pull request. It 
 If a run fails, find the job that failed.
 
 - If only **cleanup** failed, staging already shows the selected version. Do not start a new run. Delete the remaining artifact on the run page.
-- If a different job failed, read the status in the deploy log. Then select **Run workflow** again. Do not use **Re-run failed jobs**: the cleanup job has already deleted the release archive. A new run builds the current version with a new release ID.
-- If the status shows `Maintenance operation: deploy.` and the pending upload has the maintenance release ID, a new run replaces that release. No owner action is necessary.
+- If a different job failed, read the log of that job. The deploy log shows the staging status. Then select **Run workflow** again to build the current version. Do not use **Re-run failed jobs**: the cleanup job deletes the release archive. If cleanup also failed, delete the remaining artifact.
+- If the status shows `Maintenance operation: deploy.` and the pending upload has the maintenance release ID, a newer release can replace it without manual removal. The same ID resumes the deploy.
 - If the status shows a different pending upload, the owner must deploy or remove it first (step 13).
 
 To return to master, run the workflow with `pr` empty. Prisma leaves previously applied migrations in the database even when their files are missing from the new release. A release with a contract migration blocks each release that does not include this migration. The manager then refuses the older version and keeps its upload pending. Check the status:
 
-- If maintenance is not active, the current release stays active. The owner must remove the refused upload (step 13). Show a version that includes the contract migration, or wait until master includes it.
-- If maintenance is active, staging is stopped. The owner must remove the refused upload and recover staging with a compatible release (step 13).
+- If the status shows `Maintenance active: no.` and `Service active: yes.`, the current release stays active. The owner must remove the refused upload (step 13). Show a version that includes the contract migration, or wait until master includes it.
+- In all other cases, staging is stopped. The owner must remove the refused upload and recover staging with a compatible release (step 13).
 
 Only one run of this workflow can deploy at a time. Do not start a manual staging operation during a run. The build job has no secrets and uses no dependency cache. The deploy job uses the trusted workflow commit and checks the archive files before it connects to staging. For a local rehearsal, set `STAGING_SSH_HOST`, `STAGING_SSH_PORT` and `STAGING_KNOWN_HOSTS` in the sender environment.
 
