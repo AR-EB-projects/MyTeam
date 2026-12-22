@@ -1,6 +1,6 @@
 "use client";
 
-import { describeBlockedDelivery, hasDeliverySummary, unknownDeliveryMessage, type DeliveryDisplayResult } from "@/lib/push/deliveryDisplay";
+import { describeBlockedDelivery, hasConsistentDeliveryDetails, hasDeliverySummary, hasExplicitFailure, unknownDeliveryMessage, type DeliveryDisplayResult } from "@/lib/push/deliveryDisplay";
 
 import { useBrowserDialogs } from "@/components/admin/BrowserDialogProvider";
 import { useEffect, useRef, useState } from "react";
@@ -59,13 +59,14 @@ export function CoachNotificationPanel({
         method: "POST",
         body: form,
       });
-      const data = (await response.json().catch(() => null)) as (DeliveryDisplayResult & { error?: string }) | null;
-      if (!response.ok) {
+      const data = (await response.json().catch(() => null)) as (DeliveryDisplayResult & { error?: string; code?: unknown; results?: unknown }) | null;
+      if (!response.ok || data?.code === "INTEGRATION_DISABLED") {
         throw new Error(
           typeof data?.error === "string" ? data.error : "Неуспешно изпращане.",
         );
       }
-      if (!hasDeliverySummary(data) || (deliveryDisabled !== false && !data.deliveryDisabled)) {
+      if (hasExplicitFailure(data) || !hasDeliverySummary(data) || !hasConsistentDeliveryDetails(data, data.results) ||
+          (deliveryDisabled !== false && !data.deliveryDisabled)) {
         await dialogs.alert(unknownDeliveryMessage);
         return;
       }

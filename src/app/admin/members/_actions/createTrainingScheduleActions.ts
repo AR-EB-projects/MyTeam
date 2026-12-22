@@ -1,4 +1,4 @@
-import { parseScheduleSaveResult, scheduleDeliveryBlocked, scheduleSaveMessage } from "@/lib/push/deliveryDisplay";
+import { hasExplicitFailure, parseScheduleSaveResult, scheduleDeliveryBlocked, scheduleSaveMessage } from "@/lib/push/deliveryDisplay";
 import type { TrainingScheduleGroup } from "../_types/members-page-types";
 import type * as React from "react";
 import { buildCoachWizardSchedule, type CoachWizardSelection } from "@/lib/coachTrainingWizard";
@@ -737,7 +737,9 @@ export function createTrainingScheduleActions({
       }),
     });
     const schedulerPayload = parseScheduleSaveResult(await response.json().catch(() => null));
-    if (!response.ok || schedulerPayload?.success === false) {
+    if (!response.ok || !schedulerPayload || hasExplicitFailure(schedulerPayload) ||
+        (schedulerPayload.success !== true && !Array.isArray(schedulerPayload.trainingDates)) ||
+        (_mergedDates.length > 0 && Array.isArray(schedulerPayload.trainingDates) && schedulerPayload.trainingDates.length === 0)) {
       throw new Error(schedulerPayload?.error || "Неуспешно запазване на тренировъчните дни.");
     }
 
@@ -834,8 +836,11 @@ export function createTrainingScheduleActions({
         }),
       },
     );
-    const payload = await response.json();
-    if (!response.ok) throw new Error(payload.error || "Неуспешно запазване на графика.");
+    const payload = await response.json().catch(() => null);
+    if (!response.ok || hasExplicitFailure(payload) || !Array.isArray(payload?.trainings) ||
+        !Array.isArray(payload.recurrences) || typeof payload.version !== "string") {
+      throw new Error(payload?.error || "Неуспешно запазване на графика.");
+    }
     setCoachWizardTrainings(payload.trainings);
     setCoachWizardRecurrences(payload.recurrences);
     setCoachWizardVersion(payload.version);
@@ -876,8 +881,10 @@ export function createTrainingScheduleActions({
             ? { sessionId: schedule2TrainingSessionId, date: trainingDaysSingleEditDate, note: trainingDayScheduleNotes[trainingDaysSingleEditDate] ?? "" }
             : { sessionId: schedule2TrainingSessionId, sessions }),
         });
-        const payload = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(payload.error || "Неуспешно запазване на тренировката.");
+        const payload = await response.json().catch(() => null);
+        if (!response.ok || hasExplicitFailure(payload) || payload?.success !== true) {
+          throw new Error(payload?.error || "Неуспешно запазване на тренировката.");
+        }
         setTrainingDaysEditorOpen(false);
         setTrainingDaysSuccessBlocked(deliveryDisabled !== false);
         setTrainingDaysSuccessMessage("Тренировките са запазени успешно.");
@@ -1003,7 +1010,10 @@ export function createTrainingScheduleActions({
           },
         );
         const groupPayload = parseScheduleSaveResult(await groupResponse.json().catch(() => null));
-        if (!groupResponse.ok || groupPayload?.success === false) {
+        if (!groupResponse.ok || !groupPayload || hasExplicitFailure(groupPayload) ||
+            (groupPayload.success !== true && !Array.isArray(groupPayload.trainingDates)) ||
+            (trainingDaysEditorMode === "trainingGroup" && mergedTrainingDates.length > 0 &&
+              Array.isArray(groupPayload.trainingDates) && groupPayload.trainingDates.length === 0)) {
           throw new Error(groupPayload?.error || "Неуспешно запазване на тренировъчните дни.");
         }
 

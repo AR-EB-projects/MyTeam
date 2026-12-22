@@ -1,4 +1,4 @@
-import { PushDeliveryDisabledError, throwIfPushDisabled } from "./deliveryDisplay";
+import { hasExplicitFailure, PushDeliveryDisabledError, throwIfPushDisabled } from "./deliveryDisplay";
 import { getCompatiblePushSubscription } from "./browser";
 
 /**
@@ -163,7 +163,7 @@ export async function saveMemberBrowserSubscription(
   });
 
   const payload = await response.json().catch(() => null);
-  if (!response.ok || payload?.success === false) {
+  if (!response.ok || hasExplicitFailure(payload) || payload?.isActive !== true) {
     throwIfPushDisabled(payload);
     throw new Error(
       typeof payload?.error === "string" ? payload.error : "Failed to enable push notifications.",
@@ -184,7 +184,7 @@ export async function deleteMemberBrowserSubscription(
   });
 
   const deletePayload = await deleteResponse.json().catch(() => null);
-  if (!deleteResponse.ok || deletePayload?.success === false ||
+  if (!deleteResponse.ok || hasExplicitFailure(deletePayload) ||
       typeof deletePayload?.shouldUnsubscribeBrowser !== "boolean") {
     throw new Error(
       typeof deletePayload?.error === "string"

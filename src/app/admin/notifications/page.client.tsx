@@ -1,6 +1,6 @@
 "use client";
 
-import { describeBlockedDelivery, hasDeliverySummary, unknownDeliveryMessage } from "@/lib/push/deliveryDisplay";
+import { describeBlockedDelivery, hasConsistentDeliveryDetails, hasDeliverySummary, hasExplicitFailure, unknownDeliveryMessage } from "@/lib/push/deliveryDisplay";
 
 import { TimeInput } from "@/components/TimeInput";
 
@@ -134,13 +134,14 @@ export default function AdminNotificationsPageClient({ deliveryDisabled }: { del
       const payload = await response.json().catch(() => null);
       setRawResponse(payload ? JSON.stringify(payload, null, 2) : "");
 
-      if (!response.ok) {
+      if (!response.ok || payload?.code === "INTEGRATION_DISABLED") {
         throw new Error(
           typeof payload?.error === "string" ? payload.error : "Неуспешно изпращане на известие."
         );
       }
 
-      if (!hasDeliverySummary(payload?.summary, payload?.success) || (deliveryDisabled !== false && !payload.summary.deliveryDisabled)) {
+      if (hasExplicitFailure(payload) || hasExplicitFailure(payload?.summary) || !hasDeliverySummary(payload?.summary, payload?.success) ||
+          !hasConsistentDeliveryDetails(payload.summary, payload.results) || (deliveryDisabled !== false && !payload.summary.deliveryDisabled)) {
         setErrorMessage(unknownDeliveryMessage);
         return;
       }

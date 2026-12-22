@@ -136,7 +136,7 @@ it.each(["allowed", "key", "registration"] as const)("checks the restoration req
     if (denial === (keyRequest ? "key" : "registration")) {
       return Response.json({ code: "INTEGRATION_DISABLED" }, { status: 503 });
     }
-    return Response.json(keyRequest ? { publicKey: "AQID" } : { success: true });
+    return Response.json(keyRequest ? { publicKey: "AQID" } : { success: true, isActive: true });
   });
   vi.stubGlobal("fetch", fetch);
   const result = await reconcileMemberPushSubscription({
@@ -167,7 +167,7 @@ it.each(["allowed", "key", "registration"] as const)("checks explicit replacemen
     const operation = keyRequest ? "key" : "registration";
     operations.push(operation);
     if (denial === operation) return Response.json({ code: "INTEGRATION_DISABLED" }, { status: 503 });
-    return Response.json(keyRequest ? { publicKey: "AQID" } : { success: true });
+    return Response.json(keyRequest ? { publicKey: "AQID" } : { success: true, isActive: true });
   }));
   const restore = async () => {
     const newSubscription = await subscribeMemberBrowser(registry, undefined, { replaceExisting: true });
@@ -222,6 +222,13 @@ describe("member push subscription deletion", () => {
     expect(unsubscribe).toHaveBeenCalledTimes(shouldUnsubscribeBrowser ? 1 : 0);
   });
 
+  it.each([{ error: "Rejected" }, { ok: false }, { code: "REJECTED" }])("rejects contradictory member DELETE response %j", async failure => {
+    const { remove, unsubscribe, setItem } = mockDeletion(Response.json({ success: true, shouldUnsubscribeBrowser: true, ...failure }));
+    await expect(remove()).rejects.toThrow(failure.error ?? "Failed to disable push notifications.");
+    expect(unsubscribe).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+  });
+
   it("keeps the subscription when the server reports failure", async () => {
     const { remove, unsubscribe, setItem } = mockDeletion(Response.json({
       success: false, error: "Synthetic failure", shouldUnsubscribeBrowser: true,
@@ -230,4 +237,23 @@ describe("member push subscription deletion", () => {
     expect(unsubscribe).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
   });
+});
+
+it.each(['{"success":true,"isActive":true}', '{"success":false,"isActive":true}', '{"success":true,"isActive":false}', '{"success":true}', 'null', 'unreadable'])("checks member activation response %s", async body => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status: 200 })));
+  const subscription = { endpoint: replacement.endpoint, toJSON: () => ({ endpoint: replacement.endpoint }) } as PushSubscription;
+  const save = saveMemberBrowserSubscription("/api/members/CARD/push-subscriptions", subscription);
+  if (body === '{"success":true,"isActive":true}') await expect(save).resolves.toBeUndefined();
+  else await expect(save).rejects.toThrow("Failed to enable push notifications.");
+});
+
+it.each([
+  [{ code: "INTEGRATION_DISABLED", error: "Delivery disabled" }, "Push известията са изключени"],
+  [{ error: "Rejected" }, "Rejected"],
+  [{ code: "REJECTED" }, "Failed to enable push notifications."],
+  [{ ok: false }, "Failed to enable push notifications."],
+] as const)("rejects a contradictory member POST response %j", async (failure, message) => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ success: true, isActive: true, ...failure })));
+  const subscription = { endpoint: replacement.endpoint, toJSON: () => ({ endpoint: replacement.endpoint }) } as PushSubscription;
+  await expect(saveMemberBrowserSubscription("/api/members/CARD/push-subscriptions", subscription)).rejects.toThrow(message);
 });
