@@ -21,14 +21,14 @@ git archive "$commit" | tar -xf - -C "$work/build"
 cd "$work/build"
 env -i PATH="$PATH" HOME="$work/home" NEXT_TELEMETRY_DISABLED=1 npm ci --no-audit --no-fund
 env -i PATH="$PATH" HOME="$work/home" NEXT_TELEMETRY_DISABLED=1 APP_ENV=staging \
-    APP_BASE_URL=https://staging.myteam7.com NEXT_PUBLIC_SITE_URL=https://staging.myteam7.com \
+    APP_BASE_URL=https://myteam7.com NEXT_PUBLIC_SITE_URL=https://myteam7.com \
     DATABASE_URL=postgresql://build:build@127.0.0.1:1/build IRISPAY_ENABLED=false npm run build
 rm -rf .next/cache .next/dev
 [[ -z $(find . -name '.env*' -print -quit) ]] || { echo 'Environment file found.' >&2; exit 1; }
-printf '{"id":"%s","environment":"staging","commit":"%s","platform":"ubuntu-24.04","node":22}\n' "$id" "$commit" > RELEASE.json
+printf '{"id":"%s","commit":"%s","platform":"ubuntu-24.04","node":22,"build":{"APP_ENV":"staging","APP_BASE_URL":"https://myteam7.com","NEXT_PUBLIC_SITE_URL":"https://myteam7.com","DATABASE_URL":"postgresql://build:build@127.0.0.1:1/build","IRISPAY_ENABLED":"false","NEXT_TELEMETRY_DISABLED":"1"}}\n' "$id" "$commit" > RELEASE.json
 tar --hard-dereference -czf "$work/$id.tar.gz" RELEASE.json .next node_modules public package.json package-lock.json next.config.ts prisma scripts/seed-synthetic.mjs scripts/ci/testDatabaseGuard.mjs e2e/fixtures.mjs
 [[ $(stat -c %s "$work/$id.tar.gz") -le 536870912 ]] || { echo 'Archive exceeds upload limit.' >&2; exit 1; }
 mv "$work/$id.tar.gz" "$output/"
 cp RELEASE.json "$output/"
 (cd "$output" && sha256sum "$id.tar.gz" > "$id.sha256")
-printf 'Built staging release %s\n' "$id"
+printf 'Built release %s\n' "$id"

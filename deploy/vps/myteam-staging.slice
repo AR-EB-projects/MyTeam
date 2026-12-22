@@ -3,5 +3,5 @@ Description=Aggregate resources for MyTeam staging
 
 [Slice]
 MemoryMax=1G
-TasksMax=96
+TasksMax=384
 CPUWeight=25

@@ -30,7 +30,7 @@ getent passwd myteam-staging deploy >/dev/null
 for directory in /srv/myteam "$base" "$base/releases" "$base/shared" "$base/shared/cache" "$base/acme"; do
     ensure_directory "$directory" 755
 done
-for directory in "$base/uploads" /etc/myteam "$base/migrated"; do
+for directory in "$base/uploads" /etc/myteam "$base/healthy"; do
     ensure_directory "$directory" 700
 done
 echo 'Staging users and folders present.'
