@@ -122,7 +122,7 @@ sudo chmod 0600 /home/deploy/.ssh/authorized_keys
 
 Add the public key with `restrict`. Preserve approved keys. Keep the private key in build runner credentials. Run `ssh deploy@staging.myteam7.com status` from the runner. Expect current and previous `none`. Other SSH commands must fail. Undo by removing the new key.
 
-For **Show on staging**, use a separate Ed25519 key. Add one more line to `authorized_keys` with `restrict` before the public key. Preserve the existing key for manual uploads. Add the private key as the GitHub Actions repository secret `STAGING_SSH_KEY`. In `deploy/vps/staging-known-hosts`, replace `STAGING_HOST_KEY` with the verified Ed25519 public host key. Get this key from the owner through a trusted channel. Install the updated `myteam-release` from reviewed files (step 3) before the first workflow run.
+For **Show on staging**, use a separate Ed25519 key. Add one more line to `authorized_keys` with `restrict` before the public key. Preserve the existing key for manual uploads. Add the private key as the GitHub Actions repository secret `STAGING_SSH_KEY`. `deploy/vps/staging-known-hosts` contains the verified Ed25519 public host key of the server. If the server key changes, compare the new fingerprint in an owner session before you update this file. Install the updated `myteam-release` from reviewed files (step 3) before the first workflow run.
 
 Anyone with write access to the repository can read repository secrets through a workflow. Thus the staging key permits only the four staging commands (`status`, `upload`, `deploy`, `rollback`). Remove the new public key line and delete the repository secret to remove workflow access.
 
