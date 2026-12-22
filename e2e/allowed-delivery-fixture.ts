@@ -17,7 +17,10 @@ export async function openAllowedClientView(page: Page, path: string) {
     });
     await route.fulfill({ response, body });
   });
-  await page.goto("/");
+  // Start outside the public website's (site) route group. Navigating from a
+  // (site) page to an app page loads the new page fully, so the patched client
+  // response would not be used.
+  await page.goto("/privacy");
   await acceptDataNotice(page);
   // Use the Next client router to render the fixture without changing SSR HTML.
   await page.waitForFunction(() => Boolean((window as unknown as { next?: { router?: unknown } }).next?.router));

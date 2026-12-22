@@ -1,29 +1,18 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { isAnalyticsPath, saveAnalyticsConsent, useAnalyticsConsent } from "@/lib/cookieConsent";
 import "./GDPRConsent.css";
 
 export const GDPRConsent: React.FC = () => {
     const pathname = usePathname();
-    const [isVisible, setIsVisible] = useState(false);
+    const consent = useAnalyticsConsent();
 
-    useEffect(() => {
-        const consent = localStorage.getItem("gdpr-consent-accepted");
-        if (!consent) {
-            const timer = window.setTimeout(() => setIsVisible(true), 0);
-            return () => window.clearTimeout(timer);
-        }
-    }, []);
-
-    const handleAccept = () => {
-        localStorage.setItem("gdpr-consent-accepted", "true");
-        setIsVisible(false);
-    };
-
-    if (pathname === "/privacy" || pathname === "/terms") return null;
-    if (!isVisible) return null;
+    // The choice is only about analytics, so ask only where analytics can run.
+    if (!isAnalyticsPath(pathname) || pathname === "/privacy" || pathname === "/terms") return null;
+    if (consent !== null) return null;
 
     return (
         <div className="gdpr-overlay">
@@ -36,15 +25,21 @@ export const GDPRConsent: React.FC = () => {
                     </div>
                     <h2 className="text-green-accent">Защита на данните</h2>
                     <p>
-                        Това приложение използва локално съхранение и бисквитки за осигуряване на функционалността на Вашата членска карта, следене на присъствията и получаване на известия. 
+                        Това приложение използва локално съхранение и бисквитки, необходими за неговата работа.
+                    </p>
+                    <p>
+                        Ако приемете, ще използваме и Microsoft Clarity, която записва как се ползват публичните страници на сайта, за да ги подобряваме. Ако откажете, всичко работи по същия начин. Можете да промените избора си от „Настройки за бисквитки“ най-долу на началната страница.
                     </p>
                     <p className="text-secondary text-small">
-                        С натискането на бутона &quot;Приемам&quot;, Вие се съгласявате с нашата{" "}
+                        Повече информация:{" "}
                         <Link href="/privacy" className="legal-link" target="_blank" rel="noopener noreferrer">Политика за поверителност</Link> и{" "}
-                        <Link href="/terms" className="legal-link" target="_blank" rel="noopener noreferrer">Общи условия</Link>, регулирани от Българското законодателство (ЗЗЛД) и Регламент (ЕС) 2016/679 (GDPR).
+                        <Link href="/terms" className="legal-link" target="_blank" rel="noopener noreferrer">Общи условия</Link>.
                     </p>
                     <div className="gdpr-actions">
-                        <button onClick={handleAccept} className="btn btn-primary w-full">
+                        <button type="button" onClick={() => saveAnalyticsConsent("rejected")} className="btn btn-primary w-full">
+                            Откажи
+                        </button>
+                        <button type="button" onClick={() => saveAnalyticsConsent("accepted")} className="btn btn-primary w-full">
                             Приемам
                         </button>
                     </div>

@@ -1,27 +1,32 @@
 "use client";
 
 import Script from "next/script";
-import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
+import { useEffect } from "react";
+import { isAnalyticsPath, useAnalyticsConsent } from "@/lib/cookieConsent";
+
+const CLARITY_COOKIES = ["_clck", "_clsk"];
+
+function removeClarityCookies() {
+  const domains = ["", `; domain=${window.location.hostname}`, `; domain=.${window.location.hostname}`];
+  for (const name of CLARITY_COOKIES) {
+    for (const domain of domains) document.cookie = `${name}=; path=/; max-age=0${domain}`;
+  }
+}
 
 export function MicrosoftClarity() {
-  const [consented, setConsented] = useState(false);
+  const pathname = usePathname();
+  const consent = useAnalyticsConsent();
+  const allowed = consent === "accepted" && isAnalyticsPath(pathname);
 
   useEffect(() => {
-    if (localStorage.getItem("gdpr-consent-accepted") === "true") {
-      const timer = window.setTimeout(() => setConsented(true), 0);
-      return () => window.clearTimeout(timer);
-    }
+    if (consent === undefined || allowed) return;
+    if (consent !== "accepted") removeClarityCookies();
+    // A loaded Clarity script keeps recording after client navigation. A reload removes it.
+    if ("clarity" in window) window.location.reload();
+  }, [allowed, consent]);
 
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === "gdpr-consent-accepted" && e.newValue === "true") {
-        setConsented(true);
-      }
-    };
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, []);
-
-  if (!consented) return null;
+  if (!allowed) return null;
 
   return (
     <Script

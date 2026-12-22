@@ -5,9 +5,9 @@ TypeScript, Prisma, and PostgreSQL.
 
 ## Frontend modules
 
-- `src/app/_components/` contains landing-page sections, media dialogs, and
-  canvas components. Static content and football drawing helpers live in
-  `src/app/_utils/`.
+- `src/app/(site)/` contains the public website: pages, shared layout, SEO
+  data and the demo form in `_site/`. Company and contact details live in
+  `_site/config.ts`.
 - `src/app/admin/members/_components/` contains attendance, reporting, member
   details, imports, and confirmation dialogs in separate modules. Training
   editor steps have separate components for dates, times, capacity, venues,

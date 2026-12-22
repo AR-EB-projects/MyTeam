@@ -238,23 +238,24 @@ test("keeps the allowed platform device request order", async ({ page, request }
 test("keeps lead and admin email input when delivery is disabled", async ({ page, request }) => {
   await page.goto("/");
   await acceptDataNotice(page);
-  const lead = page.locator(".lead-form-wrapper");
-  await lead.getByPlaceholder("Име на вашия клуб").fill("Synthetic club");
-  await lead.getByPlaceholder("Вашите три имена").fill("Synthetic person");
-  await lead.getByPlaceholder("example@mail.com").fill("test@example.invalid");
-  await lead.getByPlaceholder("пр. 150").fill("1");
-  await lead.locator('input[type="tel"]').fill("0888888888");
-  await lead.getByRole("button", { name: "ВЗЕМИ БЕЗПЛАТНО ДЕМО" }).click();
+  const lead = page.locator("form.s-form");
+  await lead.getByLabel("Име на клуба").fill("Synthetic club");
+  await lead.getByLabel("Вашето име").fill("Synthetic person");
+  await lead.getByLabel("Имейл").fill("test@example.invalid");
+  await lead.getByLabel("Телефон").fill("0888888888");
+  await lead.getByLabel("Приблизителен брой деца").fill("1");
+  await lead.getByRole("checkbox").check();
+  await lead.getByRole("button", { name: "Заявете безплатно демо" }).click();
   const disabled = "Изпращането на имейли е изключено в тази среда. Имейл не е изпратен.";
   await expect(lead.getByText(disabled, { exact: false })).toBeVisible();
-  await expect(lead.getByPlaceholder("example@mail.com")).toHaveValue("test@example.invalid");
+  await expect(lead.getByLabel("Имейл")).toHaveValue("test@example.invalid");
   await verifyFitsViewport(lead);
-  await expect(page.getByText("Успешна заявка!", { exact: false })).toHaveCount(0);
+  await expect(page.getByText("Благодарим Ви!", { exact: false })).toHaveCount(0);
   await page.route("**/api/leads", route => route.fulfill({ json: { success: false } }));
-  await lead.getByRole("button", { name: "ВЗЕМИ БЕЗПЛАТНО ДЕМО" }).click();
-  await expect(lead.getByText("Възникна грешка. Моля опитайте отново по-късно.")).toBeVisible();
-  await expect(lead.getByPlaceholder("example@mail.com")).toHaveValue("test@example.invalid");
-  await expect(page.getByText("Успешна заявка!", { exact: false })).toHaveCount(0);
+  await lead.getByRole("button", { name: "Заявете безплатно демо" }).click();
+  await expect(lead.getByText("Запитването не беше изпратено. Опитайте пак или ни се обадете.")).toBeVisible();
+  await expect(lead.getByLabel("Имейл")).toHaveValue("test@example.invalid");
+  await expect(page.getByText("Благодарим Ви!", { exact: false })).toHaveCount(0);
 
   const cookie = await sessionCookie(request, "admin");
   await setSession(page, cookie);
