@@ -131,3 +131,42 @@ it.each([null, "unreadable", { success: true, summary: zeroDevices, results: [{ 
     expect(harness.setters[1]).not.toHaveBeenCalled();
   }
 });
+
+const blocked = { ...zeroDevices, deliveryDisabled: true, suppressed: 0, historySaved: 1,
+  historySkipped: 0, historyFailed: 0, deviceCountErrors: 0 };
+
+const blockedCases = [
+  { failure: { error: "Rejected" }, summary: blocked, results: [blocked], valid: false },
+  { failure: { ok: false }, summary: blocked, results: [blocked], valid: false },
+  { failure: { code: "REJECTED" }, summary: blocked, results: [blocked], valid: false },
+  { failure: { code: "INTEGRATION_DISABLED", error: "Delivery disabled" }, summary: blocked, results: [blocked], valid: false },
+  { failure: {}, summary: blocked, results: [blocked, { ...blocked, historySaved: 0, historySkipped: 1 }], valid: false },
+  { failure: {}, summary: blocked, results: [{ ...blocked, total: 1, suppressed: 1 }], valid: false },
+  { failure: {}, summary: { ...blocked, historySkipped: 1 }, results: [blocked], valid: true },
+];
+
+it.each(blockedCases)("checks manual outer failure and blocked totals (%j)", async ({ failure, summary, results, valid }) => {
+  harness.values = { 1: false, 7: true, 12: "Synthetic draft" };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ success: true, summary, results, ...failure })));
+  const form = findElement(AdminNotificationsPageClient({ deliveryDisabled: true }), element => element.type === "form")!;
+  await (form.props.onSubmit as (event: { preventDefault: () => void }) => Promise<void>)({ preventDefault: vi.fn() });
+  if (valid) expect(harness.setters[4]).toHaveBeenCalledWith(expect.stringContaining("Пропуснати: 1"));
+  else {
+    expect(harness.setters[3]).toHaveBeenCalledWith(failure.code === "INTEGRATION_DISABLED" ? failure.error : unknown);
+    expect(harness.setters[4]).toHaveBeenCalledTimes(1);
+  }
+});
+
+it.each(blockedCases)("checks coach outer failure and blocked totals (%j)", async ({ failure, summary, results, valid }) => {
+  harness.values = { 0: "Synthetic draft", 1: new File(["synthetic"], "synthetic.png"), 2: [club.id], 5: "all" };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ success: true, ...summary, results, ...failure })));
+  const view = CoachNotificationPanel({ clubs: [club], clubsLoading: false, deliveryDisabled: true });
+  (findElement(view, element => element.type === "button" && element.props.className === "mp-demo-btn mp-demo-btn--yellow")!.props.onClick as () => void)();
+  await vi.waitFor(() => expect(harness.setters[6]).toHaveBeenLastCalledWith(false));
+  if (valid) expect(harness.alert).toHaveBeenCalledWith(expect.stringContaining("Пропуснати: 1"));
+  else {
+    expect(harness.alert).toHaveBeenCalledWith(failure.code === "INTEGRATION_DISABLED" ? failure.error : unknown);
+    expect(harness.setters[0]).not.toHaveBeenCalled();
+    expect(harness.setters[1]).not.toHaveBeenCalled();
+  }
+});

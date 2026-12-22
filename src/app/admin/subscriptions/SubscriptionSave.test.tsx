@@ -45,15 +45,21 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-it.each([
+const cases = [
   ['{"ok":true}', saved],
   [JSON.stringify({ ok: true, warning, notification: { total: 2, sent: 1, failed: 1 } }), warning],
+  ['{"ok":true,"success":false}', null],
+  ['{"ok":true,"error":"Rejected"}', null],
+  ['{"ok":true,"code":"REJECTED"}', null],
   ['{"ok":false}', null],
   ['{"ok":false,"notification":{"success":false}}', null],
   ['null', null],
   ['unreadable', null],
   ['{}', null],
-] as const)("checks all subscription saves for %s", async (body, message) => {
+] as const;
+
+it.each(cases)("checks club subscription save for %s", async (body, message) => {
+  const expectedError = body.includes('"error":"Rejected"') ? "Rejected" : error;
   harness.values = { 4: [club], 5: false, 11: { clubId: club.id, action: "configure" } };
   vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) =>
     init?.method === "POST" ? new Response(body) : Response.json([club])));
@@ -64,31 +70,32 @@ it.each([
     expect(harness.setters[8]).toHaveBeenCalledWith(message);
     expect(harness.setters[11]).toHaveBeenCalledWith(null);
   } else {
-    await expect(save({ action: "configure" })).rejects.toThrow(error);
-    expect(harness.setters[7]).toHaveBeenCalledWith(error);
+    await expect(save({ action: "configure" })).rejects.toThrow(expectedError);
+    expect(harness.setters[7]).toHaveBeenCalledWith(expectedError);
     expect(harness.setters[8]).toHaveBeenCalledTimes(1);
     expect(harness.setters[11]).not.toHaveBeenCalled();
   }
+});
 
-  for (const Component of [CalculatorSubscription, TrainingPlanSubscription]) {
-    harness.setters = [];
-    harness.values = { 0: data, 5: true };
-    const onSaved = vi.fn();
-    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) =>
-      init?.method === "POST" ? new Response(body) : Response.json(data)));
-    const view = Component({ club, deliveryDisabled: false, sharedPrices: [], onSaved });
-    const save = findSave(view)!.props.save as (body: Record<string, unknown>) => Promise<void>;
-    if (message) {
-      await save({ action: "configure" });
-      expect(harness.setters[3]).toHaveBeenCalledWith(message);
-      expect(harness.setters[5]).toHaveBeenCalledWith(false);
-      expect(onSaved).toHaveBeenCalledOnce();
-    } else {
-      await expect(save({ action: "configure" })).rejects.toThrow(error);
-      expect(harness.setters[2]).toHaveBeenCalledWith(error);
-      expect(harness.setters[3]).toHaveBeenCalledTimes(1);
-      expect(harness.setters[5]).not.toHaveBeenCalled();
-      expect(onSaved).not.toHaveBeenCalled();
-    }
+it.each([CalculatorSubscription, TrainingPlanSubscription].flatMap(Component =>
+  cases.map(([body, message]) => ({ Component, body, message }))))("checks $Component.name save for $body", async ({ Component, body, message }) => {
+  const expectedError = body.includes('"error":"Rejected"') ? "Rejected" : error;
+  harness.values = { 0: data, 5: true };
+  const onSaved = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) =>
+    init?.method === "POST" ? new Response(body) : Response.json(data)));
+  const view = Component({ club, deliveryDisabled: false, sharedPrices: [], onSaved });
+  const save = findSave(view)!.props.save as (body: Record<string, unknown>) => Promise<void>;
+  if (message) {
+    await save({ action: "configure" });
+    expect(harness.setters[3]).toHaveBeenCalledWith(message);
+    expect(harness.setters[5]).toHaveBeenCalledWith(false);
+    expect(onSaved).toHaveBeenCalledOnce();
+  } else {
+    await expect(save({ action: "configure" })).rejects.toThrow(expectedError);
+    expect(harness.setters[2]).toHaveBeenCalledWith(expectedError);
+    expect(harness.setters[3]).toHaveBeenCalledTimes(1);
+    expect(harness.setters[5]).not.toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
   }
 });

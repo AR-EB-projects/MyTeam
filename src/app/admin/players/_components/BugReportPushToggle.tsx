@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { PushDeliveryDisabledError, throwIfPushDisabled } from "@/lib/push/deliveryDisplay";
+import { hasExplicitFailure, PushDeliveryDisabledError, throwIfPushDisabled } from "@/lib/push/deliveryDisplay";
 import {
   detectIPhoneSafari,
   getCompatiblePushSubscription,
@@ -96,7 +96,7 @@ export function BugReportPushToggle({ deliveryDisabled }: { deliveryDisabled: bo
       body: JSON.stringify({ subscription: subscription.toJSON() }),
     });
     const body = await response.json().catch(() => null);
-    if (!response.ok || body?.success === false || body?.isActive !== true) {
+    if (!response.ok || hasExplicitFailure(body) || body?.isActive !== true) {
       throwIfPushDisabled(body);
       throw new Error(errorText(body, "Известията не бяха включени. Опитайте отново."));
     }
@@ -114,7 +114,7 @@ export function BugReportPushToggle({ deliveryDisabled }: { deliveryDisabled: bo
         body: JSON.stringify({ endpoint: subscription.endpoint }),
       });
       const body = await response.json().catch(() => null);
-      if (!response.ok || body?.success === false || body?.isActive !== false) {
+      if (!response.ok || hasExplicitFailure(body) || body?.isActive !== false) {
         throw new Error(errorText(body, "Известията не бяха изключени. Опитайте отново."));
       }
     }

@@ -29,6 +29,10 @@ it.each([
   ['{"success":true,"emailSent":true,"confirmationSent":true,"contactSynced":true}', true],
   ['{"success":true,"emailSent":true,"confirmationSent":false,"contactSynced":false}', true],
   ['{"emailSent":false,"confirmationSent":false,"contactSynced":false}', false],
+  ['{"emailSent":true,"error":"Failed to send submission email"}', false],
+  ['{"emailSent":true,"ok":false}', false],
+  ['{"emailSent":true,"code":"REJECTED"}', false],
+  ['{"emailSent":true,"code":"INTEGRATION_DISABLED","error":"Delivery disabled"}', false],
   ['{"success":false,"emailSent":true}', false],
   ['{"success":true}', false],
   ['null', false],
@@ -44,6 +48,6 @@ it.each([
   } else {
     expect(onSuccess).not.toHaveBeenCalled();
     expect(setters[0]).not.toHaveBeenCalled();
-    expect(setters[3]).toHaveBeenCalledWith("Възникна грешка. Моля опитайте отново по-късно.");
+    expect(setters[3]).toHaveBeenCalledWith(body.includes("INTEGRATION_DISABLED") ? "Delivery disabled" : "Възникна грешка. Моля опитайте отново по-късно.");
   }
 });

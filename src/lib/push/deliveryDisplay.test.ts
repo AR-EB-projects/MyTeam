@@ -115,3 +115,20 @@ it("checks known inbox counts in a blocked aggregate", () => {
   expect(hasConsistentDeliveryDetails(summary, [earlier, { ...result, historySaved: 0, historyFailed: 1 }])).toBe(false);
   expect(hasConsistentDeliveryDetails(summary, [{ total: 0, sent: 0, failed: 0 }, result])).toBe(true);
 });
+
+it("rejects excess skips but permits extra summary skips", () => {
+  const result = { total: 0, sent: 0, failed: 0, suppressed: 0, deliveryDisabled: true,
+    historySaved: 1, historySkipped: 0, historyFailed: 0, deviceCountErrors: 0 };
+  const skipped = { ...result, historySaved: 0, historySkipped: 1 };
+  expect(hasConsistentDeliveryDetails(result, [result, skipped])).toBe(false);
+  expect(hasConsistentDeliveryDetails({ ...result, historySkipped: 2 }, [result, skipped])).toBe(true);
+});
+
+it("rejects excess suppressed devices with known and unknown totals", () => {
+  const result = { total: 1, sent: 0, failed: 0, suppressed: 1, deliveryDisabled: true,
+    historySaved: 1, historySkipped: 0, historyFailed: 0, deviceCountErrors: 0 };
+  expect(hasConsistentDeliveryDetails({ ...result, total: 0, suppressed: 0 }, [result])).toBe(false);
+  const unknown = { ...result, total: null, suppressed: null, knownTotal: 1, knownSuppressed: 1, deviceCountErrors: 1 };
+  expect(hasConsistentDeliveryDetails({ ...unknown, knownTotal: 0, knownSuppressed: 0 }, [unknown])).toBe(false);
+  expect(hasConsistentDeliveryDetails(unknown, [unknown])).toBe(true);
+});

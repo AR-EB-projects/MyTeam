@@ -10,12 +10,20 @@ export function throwIfPushDisabled(body: { code?: unknown } | null) {
   if (body?.code === "INTEGRATION_DISABLED") throw new PushDeliveryDisabledError();
 }
 
+export function hasExplicitFailure(body: unknown): boolean {
+  if (!body || typeof body !== "object") return false;
+  const { success, ok, error, code } = body as Record<string, unknown>;
+  return success === false || ok === false ||
+    (typeof error === "string" && error.length > 0) || typeof code === "string";
+}
+
 export type DeliveryDisplayResult = {
   success?: boolean;
   deliveryDisabled?: boolean;
   total?: number | null;
   sent?: number;
   failed?: number;
+  deactivated?: number;
   suppressed?: number | null;
   knownTotal?: number;
   knownSuppressed?: number;
@@ -87,7 +95,7 @@ export function hasConsistentDeliveryDetails(summary: DeliveryDisplayResult, res
   if (results === undefined) return true;
   if (!Array.isArray(results)) return false;
   if (!results.every(result => {
-    if (!result || typeof result !== "object" || Array.isArray(result) || result.success === false) return false;
+    if (!result || typeof result !== "object" || Array.isArray(result) || hasExplicitFailure(result)) return false;
     if (!summary.deliveryDisabled) return hasDeliverySummary(result) && !result.deliveryDisabled;
     if (result.deliveryDisabled) return hasDeliverySummary(result);
     // A blocked aggregate can include earlier unblocked results with inbox counts.
@@ -98,12 +106,23 @@ export function hasConsistentDeliveryDetails(summary: DeliveryDisplayResult, res
 
   if (results.reduce((sum, result) => sum + result.sent, 0) !== summary.sent ||
       results.reduce((sum, result) => sum + result.failed, 0) !== summary.failed) return false;
+  const deactivated = results.reduce((sum, result) => sum + (result.deactivated ?? 0), 0);
+  if (summary.deactivated !== undefined && deactivated > summary.deactivated) return false;
   if (!summary.deliveryDisabled) return true;
   for (const field of ["historySaved", "historyFailed"] as const) {
     const known = results.reduce((sum, result) => sum + (result[field] ?? 0), 0);
     const total = summary[field] ?? 0;
     if (known > total || (results.every(result => result[field] !== undefined) && known !== total)) return false;
   }
+  for (const field of ["historySkipped", "deviceCountErrors"] as const) {
+    if (results.reduce((sum, result) => sum + (result[field] ?? 0), 0) > (summary[field] ?? 0)) return false;
+  }
+  const knownSuppressed = results.reduce((sum, result) => sum + (result.knownSuppressed ?? result.suppressed ?? 0), 0);
+  const suppressed = summary.knownSuppressed ?? summary.suppressed;
+  if (typeof suppressed === "number" && knownSuppressed > suppressed) return false;
+  const knownTotal = results.reduce((sum, result) => sum + (result.knownTotal ?? result.total ?? 0), 0);
+  const total = summary.knownTotal ?? summary.total;
+  if (typeof total === "number" && knownTotal > total) return false;
   return true;
 }
 

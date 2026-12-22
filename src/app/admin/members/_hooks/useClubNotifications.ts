@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { PushDeliveryDisabledError, throwIfPushDisabled } from "@/lib/push/deliveryDisplay";
+import { hasExplicitFailure, PushDeliveryDisabledError, throwIfPushDisabled } from "@/lib/push/deliveryDisplay";
 import { getCompatiblePushSubscription } from "@/lib/push/browser";
 import { type CoachGroup, type MemberNotification } from "../_types/members-page-types";
 
@@ -236,7 +236,7 @@ export function useClubNotifications({
       });
 
       const payload = await saveResponse.json().catch(() => null);
-      if (!saveResponse.ok || payload?.success === false || payload?.isActive !== true) {
+      if (!saveResponse.ok || hasExplicitFailure(payload) || payload?.isActive !== true) {
         throwIfPushDisabled(payload);
         throw new Error(String(payload?.error ?? "Failed to save subscription"));
       }
@@ -284,7 +284,7 @@ export function useClubNotifications({
       });
 
       const payload = await response.json().catch(() => null);
-      if (!response.ok || payload?.success !== true ||
+      if (!response.ok || hasExplicitFailure(payload) || payload?.success !== true ||
           (payload.isActive !== undefined && payload.isActive !== false)) {
         throw new Error(String(payload?.error ?? "Failed to disable subscription"));
       }

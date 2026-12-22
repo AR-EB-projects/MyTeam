@@ -8,7 +8,7 @@ const date = "2026-12-22";
 const originalMessage = "Промените по графика са изпратени успешно.";
 const unknownMessage = "Графикът е запазен. Резултатът за известията е неизвестен.";
 
-function setup(mode: "teamGroup" | "trainingGroup" | "customGroup" | "schedule2" | "coachGroup", deliveryDisabled: boolean) {
+function setup(mode: "teamGroup" | "trainingGroup" | "customGroup" | "schedule2" | "coachGroup", deliveryDisabled: boolean, dates = [date]) {
   const message = vi.fn();
   const blocked = vi.fn();
   const error = vi.fn();
@@ -34,7 +34,7 @@ function setup(mode: "teamGroup" | "trainingGroup" | "customGroup" | "schedule2"
       coachWizardSelection: "new", coachWizardTrainings: [], coachWizardRecurrences: [],
       setCoachWizardTrainings: noOp, setCoachWizardRecurrences: noOp, setCoachWizardVersion: noOp,
       schedulerForm: {
-        trainingDates: [date], trainingTime: "10:00", reminderDay: "25", overdueDay: "1",
+        trainingDates: dates, trainingTime: "10:00", reminderDay: "25", overdueDay: "1",
         reminderHour: "10", reminderMinute: "0", overdueHour: "10", overdueMinute: "0",
       },
       schedulerCalendarDateSet: new Set([date]), trainingDaysPreExistingDates: [],
@@ -151,4 +151,55 @@ it.each(["teamGroup", "trainingGroup", "customGroup"] as const)("rejects an expl
     expect(error).toHaveBeenCalledWith("Synthetic save failure");
   }
   expect(message).not.toHaveBeenCalled();
+});
+
+const scheduleModes = ["teamGroup", "trainingGroup", "customGroup", "schedule2", "coachGroup"] as const;
+
+it.each(scheduleModes.flatMap(mode => [
+  { error: "Rejected" }, { ok: false }, { code: "REJECTED" },
+].map(failure => ({ mode, failure }))))("rejects contradictory $mode save: $failure", async ({ mode, failure }) => {
+  const valid = mode === "schedule2" ? { success: true } : mode === "coachGroup"
+    ? { trainings: [], recurrences: [], version: "new" } : { trainingDates: [date] };
+  const { message, close, successOpen, error, save } = setup(mode, false);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...valid, ...failure })));
+  if (mode === "teamGroup") await expect(save()).rejects.toThrow(failure.error ?? "Неуспешно запазване на тренировъчните дни.");
+  else {
+    await save();
+    const expected = failure.error ?? (mode === "schedule2" ? "Неуспешно запазване на тренировката."
+      : mode === "coachGroup" ? "Неуспешно запазване на графика." : "Неуспешно запазване на тренировъчните дни.");
+    expect(error).toHaveBeenCalledWith(expected);
+  }
+  expect(message).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+  expect(successOpen).not.toHaveBeenCalled();
+});
+
+it.each(["teamGroup", "trainingGroup"] as const)("rejects an empty date result after submitting a date in %s", async mode => {
+  const { message, close, successOpen, error, save } = setup(mode, false);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ trainingDates: [] })));
+  const expected = "Неуспешно запазване на тренировъчните дни.";
+  if (mode === "teamGroup") await expect(save()).rejects.toThrow(expected);
+  else {
+    await save();
+    expect(error).toHaveBeenCalledWith(expected);
+  }
+  expect(message).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+  expect(successOpen).not.toHaveBeenCalled();
+});
+
+it.each(["teamGroup", "trainingGroup", "customGroup"] as const)("accepts an empty schedule when no dates are submitted in %s", async mode => {
+  const { message, close, save } = setup(mode, false, []);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ trainingDates: [] })));
+  await save();
+  expect(message).toHaveBeenCalledWith(originalMessage);
+  expect(close).toHaveBeenCalledWith(false);
+});
+
+it("accepts a custom-group readback after a concurrent save clears the dates", async () => {
+  const { message, close, save } = setup("customGroup", false);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ trainingDates: [] })));
+  await save();
+  expect(message).toHaveBeenCalledWith(originalMessage);
+  expect(close).toHaveBeenCalledWith(false);
 });

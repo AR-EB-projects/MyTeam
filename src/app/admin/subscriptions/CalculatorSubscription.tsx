@@ -1,6 +1,6 @@
 'use client';
 
-import { subscriptionSaveMessage, type DeliveryDisplayResult } from "@/lib/push/deliveryDisplay";
+import { hasExplicitFailure, subscriptionSaveMessage, type DeliveryDisplayResult } from "@/lib/push/deliveryDisplay";
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { calculatorHasAccess, calculatorPrice, calculatorPurchase, type CalculatorMode, type CalculatorPrice } from '@/lib/calculatorSubscriptionDomain';
 import { localToday, nextMonth, type ClubSubscriptionView } from '@/lib/clubSubscriptionDomain';
@@ -31,7 +31,7 @@ async function json<T>(url: string, body?: Record<string, unknown>): Promise<T> 
     cache: 'no-store'
   });
   const result = body ? await response.json().catch(() => null) : await response.json();
-  if (!response.ok || (body && result?.ok !== true)) throw new Error(result?.error ?? 'Промяната не е запазена.');
+  if (!response.ok || (body && (hasExplicitFailure(result) || result?.ok !== true))) throw new Error(result?.error ?? 'Промяната не е запазена.');
   return result;
 }
 export function SharedCalculatorPrices({

@@ -1,5 +1,6 @@
 "use client";
 
+import { hasExplicitFailure } from "@/lib/push/deliveryDisplay";
 import type { MouseEvent } from "react";
 
 import { useState } from "react";
@@ -51,7 +52,7 @@ export function LeadForm({ onSuccess }: { onSuccess: () => void }) {
       });
 
       const result = await response.json().catch(() => null);
-      if (response.ok && result?.success !== false && result?.emailSent === true) {
+      if (response.ok && !hasExplicitFailure(result) && result?.emailSent === true) {
         onSuccess();
         setForm({ club: "", name: "", email: "", phone: "", kids: "" });
       } else {
