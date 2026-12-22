@@ -25,9 +25,17 @@ Python handles release checks and locks. Bash handles the gate, installer and bu
 
 The workflow builds the current GitHub test merge commit for a pull request. It waits for GitHub to calculate a current merge. Resolve merge conflicts before you run the workflow again. Forks and closed pull requests cause a refusal. A successful summary shows the selected version and commit. Production does not change.
 
-If a run fails, read the status in the deploy log. Select **Run workflow** again to retry. Do not use **Re-run failed jobs**: the cleanup job has already deleted the release archive. A new run builds a new release ID. If a different upload is pending, the owner must deploy or remove it first (step 13). A newer release can replace the release of an interrupted deploy.
+If a run fails, find the job that failed.
 
-To return to master, run the workflow with `pr` empty. Prisma leaves previously applied migrations in the database even when their files are missing from the new release. A release with a contract migration blocks each release that does not include this migration. The manager then refuses the older version, keeps the current release active and keeps the refused upload pending. The owner must remove that upload (step 13). Show a version that includes the contract migration, or wait until master includes it.
+- If only **cleanup** failed, staging already shows the selected version. Do not start a new run. Delete the remaining artifact on the run page.
+- If a different job failed, read the status in the deploy log. Then select **Run workflow** again. Do not use **Re-run failed jobs**: the cleanup job has already deleted the release archive. A new run builds the current version with a new release ID.
+- If the status shows `Maintenance operation: deploy.` and the pending upload has the maintenance release ID, a new run replaces that release. No owner action is necessary.
+- If the status shows a different pending upload, the owner must deploy or remove it first (step 13).
+
+To return to master, run the workflow with `pr` empty. Prisma leaves previously applied migrations in the database even when their files are missing from the new release. A release with a contract migration blocks each release that does not include this migration. The manager then refuses the older version and keeps its upload pending. Check the status:
+
+- If maintenance is not active, the current release stays active. The owner must remove the refused upload (step 13). Show a version that includes the contract migration, or wait until master includes it.
+- If maintenance is active, staging is stopped. The owner must remove the refused upload and recover staging with a compatible release (step 13).
 
 Only one run of this workflow can deploy at a time. Do not start a manual staging operation during a run. The build job has no secrets and uses no dependency cache. The deploy job uses the trusted workflow commit and checks the archive files before it connects to staging. For a local rehearsal, set `STAGING_SSH_HOST`, `STAGING_SSH_PORT` and `STAGING_KNOWN_HOSTS` in the sender environment.
 
