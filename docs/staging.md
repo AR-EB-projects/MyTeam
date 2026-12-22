@@ -25,7 +25,9 @@ Python handles release checks and locks. Bash handles the gate, installer and bu
 
 The workflow builds the current GitHub test merge commit for a pull request. It waits for GitHub to calculate a current merge. Resolve merge conflicts before you run the workflow again. Forks and closed pull requests cause a refusal. A successful summary shows the selected version and commit. Production does not change.
 
-If a deploy fails, read the status in the deploy log. Follow step 13 if maintenance remains active or another upload is pending. Run the workflow again to retry an interrupted upload. To return to master, run it with `pr` empty. Prisma leaves previously applied migrations in the database even when their files are missing from the new release. Contract migrations can prevent a return to master. The owner can recover the synthetic database in step 13.
+If a run fails, read the status in the deploy log. Select **Run workflow** again to retry. Do not use **Re-run failed jobs**: the cleanup job has already deleted the release archive. A new run builds a new release ID. If a different upload is pending, the owner must deploy or remove it first (step 13). A newer release can replace the release of an interrupted deploy.
+
+To return to master, run the workflow with `pr` empty. Prisma leaves previously applied migrations in the database even when their files are missing from the new release. A release with a contract migration blocks each release that does not include this migration. The manager then refuses the older version, keeps the current release active and keeps the refused upload pending. The owner must remove that upload (step 13). Show a version that includes the contract migration, or wait until master includes it.
 
 Only one run of this workflow can deploy at a time. Do not start a manual staging operation during a run. The build job has no secrets and uses no dependency cache. The deploy job uses the trusted workflow commit and checks the archive files before it connects to staging. For a local rehearsal, set `STAGING_SSH_HOST`, `STAGING_SSH_PORT` and `STAGING_KNOWN_HOSTS` in the sender environment.
 
@@ -126,7 +128,7 @@ For **Show on staging**, use a separate Ed25519 key. Add one more line to `autho
 
 Anyone with write access to the repository can read repository secrets through a workflow. Thus the staging key permits only the four staging commands (`status`, `upload`, `deploy`, `rollback`). Remove the new public key line and delete the repository secret to remove workflow access.
 
-GitHub Free permits required environment reviewers and environment secrets for public repositories. These features are unavailable for private repositories on Free. The workflow uses a repository secret in both cases. Free private repositories have 500 MB of artifact storage. One release archive is approximately 350 MB. The cleanup job deletes the artifact after each run. Its retention period is one day.
+GitHub Free permits required environment reviewers and environment secrets for public repositories. These features are unavailable for private repositories on Free. The workflow uses a repository secret in both cases. Free private repositories have 500 MB of artifact storage. One release archive is approximately 350 MB. The cleanup job deletes the artifact at the end of each run. A forced cancellation can stop this job. Then delete the artifact on the run page or wait for the one-day retention period to end.
 
 ### 5. Add PostgreSQL access rules
 
@@ -354,7 +356,7 @@ Check `ssh deploy@staging.myteam7.com status`. The persistent maintenance record
 
 - If status shows `Maintenance operation: reset.`, repeat `reset`. Keep deployments paused until reset succeeds.
 - If status shows `Maintenance operation: seed.`, wait for the seed unit to finish and retry `seed`. If it fails again, deploy the displayed ID or use the standard recovery below. Deploy of the displayed or a newer ID warns that seed did not complete.
-- Retry the pending upload or `deploy <id>`. If upload says the ID exists, deploy that ID. For a rejected archive, obtain separate approval to remove that pending ID only. Use `sudo flock -n /srv/myteam/staging/lock rm -r -- /srv/myteam/staging/uploads/<id>` (substitute the actual ID).
+- Retry the pending upload or `deploy <id>`. If upload says the ID exists, deploy that ID. For a rejected archive or a refused release, obtain separate approval to remove that pending ID only. Use `sudo flock -n /srv/myteam/staging/lock rm -r -- /srv/myteam/staging/uploads/<id>` (substitute the actual ID).
 - After maintenance starts, wait for the migration or seed unit to finish. Deploy the displayed maintenance ID or upload and deploy a newer ID. Prisma runs `migrate deploy` again. It skips applied migrations and refuses after a failed migration.
 - If retry fails, use the standard synthetic-data recovery below. Never remove the maintenance flag to force a start.
 

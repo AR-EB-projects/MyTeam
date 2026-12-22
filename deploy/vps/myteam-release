@@ -206,13 +206,14 @@ def command(*args, capture=False, timeout=660):
 
 
 class Releases:
-    def __init__(self, base, hashes, run=command, sleep=time.sleep, process_cwd=None,
+    def __init__(self, base, hashes, run=command, sleep=time.sleep, clock=time.monotonic, process_cwd=None,
                  cache_owner=("myteam-staging", "myteam-staging"), trial_path=Path("/run/myteam-staging-trial"),
                  config=None, sync_files=os.sync):
         self.base = base
         self.hashes = hashes
         self.run = run
         self.sleep = sleep
+        self.clock = clock
         self.process_cwd = process_cwd or (lambda pid: Path(f"/proc/{pid}/cwd").resolve(strict=True))
         self.releases = base / "releases"
         self.uploads = base / "uploads"
@@ -399,10 +400,8 @@ class Releases:
 
     def healthy(self, release_id):
         expected = self.releases / release_id
-        deadline = time.monotonic() + 120
-        for attempt in range(30):
-            if time.monotonic() >= deadline:
-                break
+        deadline = self.clock() + 120
+        while self.clock() < deadline:
             try:
                 pid = self.run("/usr/bin/systemctl", "show", "--property=MainPID", "--value", SERVICE, capture=True, timeout=5).strip()
                 if pid.isdigit() and int(pid) > 1:
@@ -417,11 +416,7 @@ class Releases:
                             return True
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            if attempt < 29:
-                self.sleep(min(2, remaining))
+            self.sleep(2)
         return False
 
     def systemctl(self, action, unit=SERVICE):

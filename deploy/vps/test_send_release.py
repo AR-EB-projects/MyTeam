@@ -145,6 +145,12 @@ class SenderTests(unittest.TestCase):
         self.assertEqual(self.send()[0], ["status", f"deploy {ID}", "status", "curl"])
         self.set_state(maintenance="yes", operation="deploy", candidate=OTHER, active="no")
         self.test_normal_deploy()
+        self.set_state(maintenance="yes", operation="deploy", candidate=OTHER, pending=OTHER, active="no")
+        self.test_normal_deploy()
+        self.set_state(maintenance="yes", operation="deploy", candidate=ID, pending=ID, active="no")
+        self.assertEqual(self.send()[0], ["status", f"deploy {ID}", "status", "curl"])
+        self.set_state(maintenance="yes", operation="deploy", candidate=OTHER, pending=NEWER, active="no")
+        self.assertEqual(self.send(success=False)[0], ["status"])
         self.set_state(maintenance="yes", operation="deploy", candidate="none", active="no")
         self.test_normal_deploy()
 

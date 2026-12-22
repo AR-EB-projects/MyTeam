@@ -111,6 +111,10 @@ fi
 if [[ $current == "$id" && $maintenance == no && $active == yes ]]; then
     printf 'Release %s is already active.\n' "$id"
 else
+    # A newer upload replaces the leftover upload of an interrupted deploy.
+    if [[ $operation == deploy && $pending == "$candidate" && $id != "$candidate" ]]; then
+        pending=none
+    fi
     [[ $pending == none || $pending == "$id" ]] || fail "Upload pending: $pending. Ask the owner to resolve it as in step 13."
     if [[ $maintenance == no && ( $current == "$id" || $previous == "$id" ) ]]; then
         fail 'This release ID is already recorded. Run Show on staging again for a new ID.'

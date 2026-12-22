@@ -62,6 +62,8 @@ class ReleaseTests(unittest.TestCase):
         self.bad = set()
         self.bad_pages = {}
         self.running = None
+        self.now = 0
+        self.ready_at = 0
         self.migrations = []
         self.fail_migration = False
         self.fail_seed = False
@@ -70,9 +72,12 @@ class ReleaseTests(unittest.TestCase):
         self.fail_watcher = False
         self.watcher = None
         self.manager = release.Releases(self.base, self.hashes, run=self.run_command,
-                                        sleep=lambda _: None, process_cwd=self.process_cwd,
+                                        sleep=self.advance, clock=lambda: self.now, process_cwd=self.process_cwd,
                                         cache_owner=(os.getuid(), os.getgid()), trial_path=self.base / "trial",
                                         config=self.config, sync_files=lambda: None)
+
+    def advance(self, seconds):
+        self.now += seconds
 
     def write_config(self, extra=""):
         self.config.write_text("".join(f"{name}={value}\n" for name, value in self.values.items()) + extra)
@@ -146,7 +151,7 @@ class ReleaseTests(unittest.TestCase):
                     raise subprocess.CalledProcessError(1, args)
                 self.seeded = True
         if args[0].endswith("curl"):
-            if not self.running:
+            if not self.running or self.now < self.ready_at:
                 raise subprocess.CalledProcessError(1, args)
             if args[-1].endswith("/api/health"):
                 return json.dumps({"status": "unavailable" if self.running in self.bad else "ok"})
@@ -279,6 +284,16 @@ class ReleaseTests(unittest.TestCase):
         self.manager.process_cwd = lambda _: self.base / "wrong-directory"
         with self.assertRaisesRegex(release.Refusal, "No previous release"):
             self.manager.deploy(A)
+
+    def test_health_waits_for_slow_start(self):
+        self.upload(A)
+        self.ready_at = 118
+        self.manager.deploy(A)
+        self.assertEqual(self.running, A)
+        self.upload(B)
+        self.ready_at = self.now + 121
+        with self.assertRaises(release.Refusal):
+            self.manager.deploy(B)
 
     def test_manifest_and_checksum(self):
         with self.assertRaises(release.Refusal):
