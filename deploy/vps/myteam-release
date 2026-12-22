@@ -1,0 +1,453 @@
+#!/usr/bin/python3 -I
+"""Trusted staging release manager. Install this file separately from archives."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import stat
+import signal
+import syslog
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+ID = re.compile(r"[0-9]{8}-[0-9]{4}-[0-9a-f]{12}", re.ASCII)
+SHA = re.compile(r"[0-9a-f]{64}", re.ASCII)
+MAX_ARCHIVE = 512 * 1024**2
+MAX_EXPANDED = 3 * 1024**3
+MAX_MEMBERS = 150_000
+MARKER = "-- myteam: contract-approved"
+BASE = Path("/srv/myteam/staging")
+HASHES = Path("/etc/myteam/production-secret-hashes")
+SERVICE = "myteam-staging.service"
+ALLOW = {
+    "APP_ENV", "APP_BASE_URL", "DATABASE_URL", "DIRECT_URL", "IRISPAY_ENABLED",
+    "ADMIN_SESSION_SECRET", "CRON_SECRET", "PUSH_DELIVERY", "NEXT_PUBLIC_SITE_URL",
+}
+REQUIRED = ALLOW - {"PUSH_DELIVERY", "NEXT_PUBLIC_SITE_URL"}
+
+
+class Refusal(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise Refusal(message)
+
+
+def sha(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def private_file(path):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_gid == os.getegid()
+            and stat.S_IMODE(info.st_mode) == 0o600, "Private file owner or mode is invalid.")
+    require(info.st_size <= 1024**2, "Private file is too large.")
+    return path.read_bytes().decode("utf-8")
+
+
+def database_password(value, name):
+    # A restricted URI grammar avoids connector-specific destination overrides.
+    pattern = r"postgresql://myteam_staging:([A-Za-z0-9_-]{24,128})@127\.0\.0\.1:5432/myteam_staging(?:\?sslmode=disable)?"
+    match = re.fullmatch(pattern, value)
+    require(match is not None, f"Invalid {name}.")
+    return match[1]
+
+
+def check_config(config, hashes):
+    values = {}
+    for number, line in enumerate(private_file(config).split("\n"), 1):
+        if line == "" or (re.fullmatch(r"#[ -~]*", line) and not line.endswith("\\")):
+            continue
+        match = re.fullmatch(r"([A-Z][A-Z0-9_]*)=([!-~]+)", line)
+        require(match is not None, f"Invalid configuration syntax at line {number}.")
+        name, value = match.groups()
+        require(name in ALLOW, f"Configuration name refused: {name}.")
+        require(name not in values, f"Duplicate configuration name: {name}.")
+        require(not any(c in value for c in "'\"\\#$`"), f"Invalid configuration syntax: {name}.")
+        values[name] = value
+    for name in sorted(REQUIRED - values.keys()):
+        raise Refusal(f"Missing configuration name: {name}.")
+    for name, value in {
+        "APP_ENV": "staging", "APP_BASE_URL": "https://staging.myteam7.com",
+        "IRISPAY_ENABLED": "false", "PUSH_DELIVERY": "off",
+        "NEXT_PUBLIC_SITE_URL": "https://staging.myteam7.com",
+    }.items():
+        if name in values:
+            require(values[name] == value, f"Invalid {name}.")
+    passwords = {name: database_password(values[name], name) for name in ("DATABASE_URL", "DIRECT_URL")}
+    for name in ("ADMIN_SESSION_SECRET", "CRON_SECRET"):
+        require(len(values[name]) >= 32, f"Invalid {name} length.")
+    entries = private_file(hashes).splitlines()
+    require(entries and all(SHA.fullmatch(entry) for entry in entries), "Invalid production hash file.")
+    blocked = set(entries)
+    for name, value in values.items():
+        require(sha(value) not in blocked and sha(passwords.get(name, value)) not in blocked,
+                f"Production value refused: {name}.")
+
+
+def archive_path(name):
+    path = PurePosixPath(name)
+    require(name and path != PurePosixPath(".") and not path.is_absolute() and ".." not in path.parts
+            and all(not part.startswith(".env") for part in path.parts)
+            and not any(ord(c) < 32 or ord(c) == 127 for c in name), "Invalid archive path.")
+    return path
+
+
+def link_target(path, target):
+    require(target and not PurePosixPath(target).is_absolute()
+            and not any(ord(c) < 32 or ord(c) == 127 for c in target), "Invalid archive link.")
+    parts = list(path.parent.parts)
+    descending = False
+    for part in PurePosixPath(target).parts:
+        if part == "..":
+            require(parts and not descending, "Invalid archive link.")
+            parts.pop()
+        else:
+            descending = True
+            parts.append(part)
+    return archive_path("/".join(parts))
+
+
+def extract_archive(archive, destination, release_id):
+    """Inspect all entries before writing any file. Ignore archive ownership."""
+    with tarfile.open(archive, "r:gz") as tar:
+        members = {}
+        total = 0
+        for member in tar:
+            if member.name in {".", "./"} and member.isdir():
+                continue
+            path = archive_path(member.name)
+            require(path not in members and len(members) < MAX_MEMBERS, "Invalid archive entry count or duplicate.")
+            require(member.isdir() or member.isfile() or member.issym(), "Invalid archive entry type.")
+            require(not member.mode & 0o7000 and not member.issparse(), "Invalid archive permissions or format.")
+            require(member.size >= 0, "Invalid archive entry size.")
+            total += member.size
+            require(total <= MAX_EXPANDED, "Expanded archive is too large.")
+            members[path] = member
+        for path, member in members.items():
+            for parent in path.parents:
+                require(parent not in members or members[parent].isdir(), "Invalid archive parent.")
+            if member.issym():
+                target = link_target(path, member.linkname)
+                require(target in members and not members[target].issym(), "Invalid archive link target.")
+                require(all(part not in members or members[part].isdir() for part in target.parents), "Invalid archive link parent.")
+        manifest = members.get(PurePosixPath("RELEASE.json"))
+        require(manifest and manifest.isfile() and manifest.size <= 4096, "Invalid release manifest.")
+        metadata = json.load(tar.extractfile(manifest))
+        require(isinstance(metadata, dict) and metadata.get("id") == release_id
+                and metadata.get("environment") == "staging"
+                and metadata.get("platform") == "ubuntu-24.04" and metadata.get("node") == 22
+                and isinstance(metadata.get("commit"), str)
+                and re.fullmatch(r"[0-9a-f]{40}", metadata["commit"])
+                and release_id.endswith(metadata["commit"][:12]), "Release manifest does not match staging ID.")
+        for path, member in members.items():
+            target = destination.joinpath(*path.parts)
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif member.isfile():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with tar.extractfile(member) as source, target.open("xb") as output:
+                    shutil.copyfileobj(source, output)
+                target.chmod(0o555 if member.mode & 0o111 else 0o444)
+        for path, member in members.items():
+            if member.issym():
+                target = destination.joinpath(*path.parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.symlink_to(member.linkname)
+    for required in ("node_modules/next/dist/bin/next", "node_modules/prisma/build/index.js",
+                     ".next/BUILD_ID", "prisma/schema.prisma", "scripts/seed-synthetic.mjs"):
+        require((destination / required).is_file(), "Release file is missing.")
+    require((destination / "prisma/migrations").is_dir(), "Release migrations are missing.")
+    require(not (destination / ".next/cache").exists() and not (destination / ".next/cache").is_symlink(),
+            "Release must omit the runtime cache.")
+
+
+def sync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def command(*args, capture=False, timeout=660):
+    # Fixed executable paths and no caller-supplied environment reach root commands.
+    return subprocess.run(args, check=True, timeout=timeout, text=True,
+                          stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LANG": "C"}).stdout
+
+
+class Releases:
+    def __init__(self, base, hashes, run=command, sleep=time.sleep, process_cwd=None):
+        self.base = base
+        self.hashes = hashes
+        self.run = run
+        self.sleep = sleep
+        self.process_cwd = process_cwd or (lambda pid: Path(f"/proc/{pid}/cwd").resolve(strict=True))
+        self.releases = base / "releases"
+        self.uploads = base / "uploads"
+        self.cache = base / "shared/cache"
+
+    def locked(self):
+        lock = (self.base / "lock").open("a")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock.close()
+            raise Refusal("Staging release operation is already in progress.") from None
+        return lock
+
+    def pointer(self, name):
+        path = self.base / name
+        if not path.is_symlink():
+            require(not path.exists(), "Invalid release pointer.")
+            return None
+        target = os.readlink(path)
+        require(target.startswith("releases/") and ID.fullmatch(target[9:]) and (self.base / target).is_dir(),
+                "Invalid release pointer.")
+        return target[9:]
+
+    def switch(self, name, release_id):
+        path = self.base / name
+        if release_id is None:
+            path.unlink(missing_ok=True)
+            sync_directory(self.base)
+            return
+        temporary = self.base / f".{name}.new"
+        temporary.unlink(missing_ok=True)
+        temporary.symlink_to(f"releases/{release_id}")
+        temporary.replace(path)
+        sync_directory(self.base)
+
+    def upload(self, release_id, digest, stream):
+        # Only root writes the spool. The checksum and archive travel in one directory.
+        require(not (self.uploads / release_id).exists() and not (self.releases / release_id).exists(), "Release ID already exists.")
+        require(not any(self.uploads.iterdir()), "An upload is already pending. Owner review required.")
+        with tempfile.TemporaryDirectory(dir=self.uploads, prefix=".incoming-") as temporary:
+            folder = Path(temporary)
+            checksum = hashlib.sha256()
+            size = 0
+            with (folder / "archive").open("xb") as output:
+                while chunk := stream.read(1024**2):
+                    size += len(chunk)
+                    require(size <= MAX_ARCHIVE, "Archive is too large.")
+                    checksum.update(chunk)
+                    output.write(chunk)
+            require(size and checksum.hexdigest() == digest, "Archive checksum does not match.")
+            (folder / "sha256").write_text(digest)
+            folder.rename(self.uploads / release_id)
+        print(f"Uploaded {release_id}.")
+
+    def prepare(self, release_id):
+        source = self.uploads / release_id
+        target = self.releases / release_id
+        require(not target.exists(), "Release ID already exists.")
+        require(source.is_dir(), "Upload is missing.")
+        # Copy to a private directory before inspecting or extracting.
+        with tempfile.TemporaryDirectory(dir=self.releases, prefix=".prepare-") as temporary:
+            folder = Path(temporary)
+            snapshot = folder / "archive"
+            checksum = hashlib.sha256()
+            size = 0
+            with (source / "archive").open("rb") as incoming, snapshot.open("xb") as output:
+                while chunk := incoming.read(1024**2):
+                    size += len(chunk)
+                    require(size <= MAX_ARCHIVE, "Archive is too large.")
+                    checksum.update(chunk)
+                    output.write(chunk)
+            require(checksum.hexdigest() == (source / "sha256").read_text(), "Archive checksum does not match.")
+            release = folder / "release"
+            release.mkdir()
+            extract_archive(snapshot, release, release_id)
+            check_config(self.base / "shared/.env", self.hashes)
+            cache = self.cache / release_id
+            cache.mkdir(mode=0o700)
+            if os.geteuid() == 0:
+                shutil.chown(cache, user="myteam-staging", group="myteam-staging")
+            (release / ".next/cache").symlink_to(cache)
+            for directory, _, _ in os.walk(release):
+                Path(directory).chmod(0o755)
+            release.rename(target)
+        shutil.rmtree(source)
+
+    def contracts(self, release_id):
+        migrations = self.releases / release_id / "prisma/migrations"
+        result = {}
+        for migration in migrations.glob("*/migration.sql"):
+            sql = migration.read_text(encoding="utf-8")
+            if any(line.strip() == MARKER for line in sql.splitlines()):
+                result[migration.parent.name] = sha(sql)
+        return result
+
+    def barrier(self, release_id, record=False):
+        file = self.base / "contracts.json"
+        known = json.loads(file.read_text()) if file.exists() else {}
+        target = self.contracts(release_id)
+        require(all(target.get(name) == digest for name, digest in known.items()), "Contract migration prevents this release change.")
+        new = target != known
+        if record and new:
+            temporary = self.base / ".contracts.new"
+            with temporary.open("w") as output:
+                json.dump(target, output)
+                output.flush()
+                os.fsync(output.fileno())
+            temporary.replace(file)
+            sync_directory(self.base)
+        return new
+
+    def healthy(self, release_id):
+        expected = self.releases / release_id
+        for attempt in range(30):
+            try:
+                pid = self.run("/usr/bin/systemctl", "show", "--property=MainPID", "--value", SERVICE, capture=True, timeout=5).strip()
+                if pid.isdigit() and int(pid) > 1:
+                    cwd = self.process_cwd(pid)
+                    body = self.run("/usr/bin/curl", "--fail", "--silent", "--max-time", "2", "--max-filesize", "4096",
+                                    "http://127.0.0.1:3003/api/health", capture=True, timeout=4)
+                    if cwd == expected and json.loads(body) == {"status": "ok"}:
+                        return True
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+            if attempt < 29:
+                self.sleep(2)
+        return False
+
+    def systemctl(self, action, unit=SERVICE):
+        self.run("/usr/bin/systemctl", action, unit)
+
+    def activate(self, release_id, old, contract):
+        self.switch("previous", old)
+        self.switch("current", release_id)
+        try:
+            self.systemctl("restart")
+            if self.healthy(release_id):
+                print(f"Staging active: {release_id}.")
+                return
+        except (OSError, subprocess.SubprocessError):
+            pass
+        self.systemctl("stop")
+        if contract:
+            raise Refusal("Health failed. Contract migration prevents switch back. Staging stopped.")
+        self.switch("current", old)
+        self.switch("previous", release_id)
+        if old is None:
+            raise Refusal("First release failed. No previous release. Staging stopped.")
+        self.systemctl("start")
+        if not self.healthy(old):
+            self.systemctl("stop")
+            raise Refusal("Switch back failed health check. Staging stopped.")
+        raise Refusal(f"Health failed. Staging restored: {old}.")
+
+    def retain(self):
+        items = sorted((p for p in self.releases.iterdir() if ID.fullmatch(p.name) and p.is_dir()), reverse=True)
+        protected = {self.pointer("current"), self.pointer("previous")}
+        for item in items[5:]:
+            if item.name not in protected:
+                shutil.rmtree(item)
+                shutil.rmtree(self.cache / item.name, ignore_errors=True)
+                (self.base / "migrated" / item.name).unlink(missing_ok=True)
+
+    def deploy(self, release_id):
+        self.prepare(release_id)
+        try:
+            self.deploy_prepared(release_id)
+        finally:
+            self.retain()
+
+    def deploy_prepared(self, release_id):
+        old = self.pointer("current")
+        contract = self.barrier(release_id)
+        if old is not None:
+            try:
+                self.barrier(old)
+            except Refusal:
+                contract = True
+        self.systemctl("stop")
+        self.barrier(release_id, record=True)
+        migration_unit = f"myteam-staging-migrate@{release_id}.service"
+        try:
+            self.systemctl("start", migration_unit)
+        except subprocess.SubprocessError:
+            self.systemctl("stop", migration_unit)
+            raise Refusal("Migration failed. Staging stopped. Owner review required.") from None
+        (self.base / "migrated" / release_id).touch(mode=0o600)
+        self.activate(release_id, old, contract)
+
+    def rollback(self, release_id):
+        require((self.releases / release_id).is_dir() and (self.base / "migrated" / release_id).is_file(), "Successfully migrated release is missing.")
+        check_config(self.base / "shared/.env", self.hashes)
+        require(not self.barrier(release_id), "Rollback target has unapplied contract migrations.")
+        old = self.pointer("current")
+        require(old != release_id, "Release is already current.")
+        # An interrupted contract deploy can leave current at an incompatible release.
+        if old is not None:
+            self.barrier(old)
+        try:
+            self.activate(release_id, old, False)
+        finally:
+            self.retain()
+
+
+def upload_timeout(_signum, _frame):
+    raise Refusal("Upload timed out.")
+
+
+def verify_root_directories():
+    for folder in (Path("/srv"), BASE.parent, BASE, BASE / "releases", BASE / "uploads",
+                   BASE / "shared", BASE / "shared/cache", BASE / "migrated", HASHES.parent):
+        info = folder.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+                "Invalid staging directory owner or permissions.")
+    for folder in (BASE / "uploads", BASE / "migrated", HASHES.parent):
+        require(stat.S_IMODE(folder.stat().st_mode) == 0o700, "Invalid private directory permissions.")
+
+
+def main(args):
+    require(os.geteuid() == 0, "Run the installed release manager as root.")
+    require(args == ["status"] or args == ["check"] or
+            (len(args) == 2 and args[0] in {"deploy", "rollback"} and ID.fullmatch(args[1])) or
+            (len(args) == 3 and args[0] == "upload" and ID.fullmatch(args[1]) and SHA.fullmatch(args[2])),
+            "Invalid staging command.")
+    os.umask(0o077)
+    verify_root_directories()
+    manager = Releases(BASE, HASHES)
+    with manager.locked():
+        if args == ["status"]:
+            print(f"Staging current: {manager.pointer('current') or 'none'}; previous: {manager.pointer('previous') or 'none'}.")
+            try:
+                state = manager.run("/usr/bin/systemctl", "is-active", SERVICE, capture=True, timeout=5).strip()
+                print(f"Service active: {'yes' if state == 'active' else 'no'}.")
+            except subprocess.CalledProcessError:
+                print("Service active: no.")
+        elif args == ["check"]:
+            check_config(BASE / "shared/.env", HASHES)
+            print("Staging configuration accepted.")
+        elif args[0] == "upload":
+            signal.signal(signal.SIGALRM, upload_timeout)
+            signal.alarm(900)
+            manager.upload(args[1], args[2], sys.stdin.buffer)
+            signal.alarm(0)
+        else:
+            getattr(manager, args[0])(args[1])
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+        syslog.syslog(syslog.LOG_NOTICE, "Staging release operation succeeded: " + " ".join(sys.argv[1:3]))
+    except Refusal as error:
+        syslog.syslog(syslog.LOG_WARNING, "Staging release operation refused.")
+        print(str(error), file=sys.stderr)
+        sys.exit(1)
+    except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError):
+        syslog.syslog(syslog.LOG_ERR, "Staging release operation failed.")
+        print("Staging operation failed. Owner review required.", file=sys.stderr)
+        sys.exit(1)

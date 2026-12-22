@@ -40,6 +40,9 @@ jobs:
       - run: npm run typecheck
       - name: Unit tests
         run: npm test
+      - name: Staging release tests
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s deploy/vps -p 'test_*.py'
       # Independent checks run also after an earlier check failed, so that each reports its result.
       - name: Site URL check (source)
         if: ${{ !cancelled() }}

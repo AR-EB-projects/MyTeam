@@ -1,0 +1,36 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+[[ $EUID == 0 ]] || { echo 'Root required.' >&2; exit 1; }
+[[ $# == 0 || ( $# == 1 && $1 == --check ) ]] || exit 1
+check=${1-}
+base=/srv/myteam/staging
+ensure_directory() {
+    local directory=$1 mode=$2
+    if [[ ! -e $directory && ! -L $directory && $check != --check ]]; then
+        install -d -o root -g root -m "$mode" "$directory"
+    fi
+    [[ -d $directory && ! -L $directory && $(stat -c '%u:%g:%a' "$directory") == "0:0:$mode" ]] || {
+        echo "Invalid or missing directory: $directory" >&2
+        exit 1
+    }
+}
+if [[ $check != --check ]]; then
+    if ! getent passwd myteam-staging >/dev/null; then
+        useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin myteam-staging
+    fi
+    if ! getent passwd deploy >/dev/null; then
+        useradd --create-home --shell /bin/bash deploy
+    fi
+fi
+getent passwd myteam-staging deploy >/dev/null
+[[ $(id -u myteam-staging) != 0 && $(id -u deploy) != 0 ]]
+[[ $(id -Gn myteam-staging) == myteam-staging && $(id -Gn deploy) == deploy ]]
+[[ $(getent passwd myteam-staging | cut -d: -f6-7) == /nonexistent:/usr/sbin/nologin ]]
+for directory in /srv/myteam "$base" "$base/releases" "$base/shared" "$base/shared/cache" "$base/acme"; do
+    ensure_directory "$directory" 755
+done
+for directory in "$base/uploads" /etc/myteam "$base/migrated"; do
+    ensure_directory "$directory" 700
+done
+echo 'Staging users and folders present.'
