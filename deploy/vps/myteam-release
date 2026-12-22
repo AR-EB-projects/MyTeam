@@ -399,19 +399,29 @@ class Releases:
 
     def healthy(self, release_id):
         expected = self.releases / release_id
+        deadline = time.monotonic() + 120
         for attempt in range(30):
+            if time.monotonic() >= deadline:
+                break
             try:
                 pid = self.run("/usr/bin/systemctl", "show", "--property=MainPID", "--value", SERVICE, capture=True, timeout=5).strip()
                 if pid.isdigit() and int(pid) > 1:
                     cwd = self.process_cwd(pid)
-                    body = self.run("/usr/bin/curl", "--fail", "--silent", "--max-time", "2", "--max-filesize", "4096",
+                    body = self.run("/usr/bin/curl", "--disable", "--fail", "--silent", "--max-time", "2", "--max-filesize", "4096",
                                     "http://127.0.0.1:3003/api/health", capture=True, timeout=4)
                     if cwd == expected and json.loads(body) == {"status": "ok"}:
-                        return True
+                        if all(self.run("/usr/bin/curl", "--disable", "--silent", "--max-time", "2",
+                                        "--max-filesize", "1048576", "--output", "/dev/null",
+                                        "--write-out", "%{http_code}", f"http://127.0.0.1:3003{path}",
+                                        capture=True, timeout=4) == "200" for path in ("/", "/admin/login")):
+                            return True
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             if attempt < 29:
-                self.sleep(2)
+                self.sleep(min(2, remaining))
         return False
 
     def systemctl(self, action, unit=SERVICE):

@@ -60,6 +60,7 @@ class ReleaseTests(unittest.TestCase):
         self.hashes.chmod(0o600)
         self.calls = []
         self.bad = set()
+        self.bad_pages = {}
         self.running = None
         self.migrations = []
         self.fail_migration = False
@@ -147,7 +148,14 @@ class ReleaseTests(unittest.TestCase):
         if args[0].endswith("curl"):
             if not self.running:
                 raise subprocess.CalledProcessError(1, args)
-            return json.dumps({"status": "unavailable" if self.running in self.bad else "ok"})
+            if args[-1].endswith("/api/health"):
+                return json.dumps({"status": "unavailable" if self.running in self.bad else "ok"})
+            self.assertIn(args[-1], ("http://127.0.0.1:3003/", "http://127.0.0.1:3003/admin/login"))
+            self.assertIn("--max-filesize", args)
+            self.assertIn("--output", args)
+            self.assertIn("/dev/null", args)
+            self.assertNotIn("--location", args)
+            return self.bad_pages.get((self.running, args[-1]), "200")
         return None
 
     def process_cwd(self, _pid):
@@ -329,6 +337,20 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.running, A)
         self.assertEqual(self.manager.pointer("previous"), B)
         self.assertFalse(self.manager.trial_path.exists())
+
+    def test_page_failure_restores_previous_release(self):
+        self.upload(A)
+        self.manager.deploy(A)
+        for path, code in (("/", "500"), ("/admin/login", "302")):
+            with self.subTest(path=path, code=code):
+                self.upload(B)
+                self.bad_pages = {(B, "http://127.0.0.1:3003" + path): code}
+                with self.assertRaisesRegex(release.Refusal, "restored"):
+                    self.manager.deploy(B)
+                self.assertEqual(self.running, A)
+                self.assertEqual(self.manager.pointer("current"), A)
+                self.assertFalse(self.manager.flag.exists())
+                self.assertFalse((self.base / "releases" / B).exists())
 
     def test_contract(self):
         self.upload(A)

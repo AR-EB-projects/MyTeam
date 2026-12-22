@@ -1,0 +1,133 @@
+name: Show on staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Open pull request number (empty for current master)
+        type: string
+        required: false
+      allow_database_changes:
+        description: Allow new migrations (may require database recovery)
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: myteam-staging-deploy
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      commit: ${{ steps.select.outputs.commit }}
+      title: ${{ steps.select.outputs.title }}
+    steps:
+      - name: Require master
+        env:
+          WORKFLOW_REF: ${{ github.ref }}
+        run: |
+          if [[ $WORKFLOW_REF != refs/heads/master ]]; then
+            echo 'Run Show on staging from master.' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Select staging version
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          WORKFLOW_REF: ${{ github.ref }}
+          PR_NUMBER: ${{ inputs.pr }}
+          ALLOW_DATABASE_CHANGES: ${{ inputs.allow_database_changes }}
+        run: python3 scripts/ci/resolve_staging.py
+
+  build:
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Build release
+        run: |
+          mkdir "$RUNNER_TEMP/release"
+          deploy/vps/build-release "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staging-release
+          path: ${{ runner.temp }}/release
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  deploy:
+    needs: [resolve, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: staging-release
+          path: ${{ runner.temp }}/release
+      - name: Deploy to staging
+        id: send
+        env:
+          STAGING_SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
+          EXPECTED_COMMIT: ${{ needs.resolve.outputs.commit }}
+        run: deploy/vps/send-release "$RUNNER_TEMP/release" "$EXPECTED_COMMIT"
+      - name: Staging summary
+        if: always()
+        env:
+          TITLE: ${{ needs.resolve.outputs.title }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+          RESULT: ${{ steps.send.outcome }}
+        run: |
+          if [[ $RESULT == success ]]; then
+            printf 'Staging now shows %s.\n' "$TITLE"
+          else
+            printf 'Could not confirm %s on staging. See the deploy log.\n' "$TITLE"
+          fi >> "$GITHUB_STEP_SUMMARY"
+          printf '\nCommit: %s\n\nhttps://staging.myteam7.com\n\nProduction did not change.\n' "$COMMIT" >> "$GITHUB_STEP_SUMMARY"
+
+  cleanup:
+    needs: [resolve, build, deploy]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete release artifacts from this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          ids=$(gh api --paginate "repos/$REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100" --jq '.artifacts[].id')
+          for id in $ids; do
+            gh api --method DELETE "repos/$REPOSITORY/actions/artifacts/$id"
+          done

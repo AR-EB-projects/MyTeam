@@ -2,6 +2,10 @@
 
 GitHub Actions runs `.github/workflows/ci.yml`. The workflow has no secrets and only read access to the repository. It does not connect to the VPS.
 
+## Show on staging
+
+The manual **Show on staging** workflow runs from `master`. It builds current `master` or the current test merge commit of an open pull request in this repository. The build has no secrets or dependency cache. The deploy job sends the checked archive to staging only. The cleanup job deletes the artifact. See [Show a version on staging](staging.md#show-a-version-on-staging) for use and database recovery.
+
 ## Jobs
 
 | Job | When | What it checks |

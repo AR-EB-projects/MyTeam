@@ -16,6 +16,19 @@ Each unit is limited to 768 MiB and 256 tasks. The slice is limited to 1 GiB and
 
 Python handles release checks and locks. Bash handles the gate, installer and builder. Only trusted installed commands run as root. SSH permits `upload`, `deploy`, `rollback` and `status`. The root-only spool holds one upload. The manager checks and extracts the same open file under a lock. Limits are 512 MiB compressed, 3 GiB expanded and 150,000 entries. Reserve 10 GiB and 100,000 free inodes after extraction. Skip the inode check if the file system reports zero total inodes. Keep the last three healthy releases, current and previous. Remove failed releases after successful restoration. Keep the maintenance release until recovery.
 
+## Show a version on staging
+
+1. Open **Actions** in GitHub. Select **Show on staging** and then **Run workflow**.
+2. Select the `master` branch. In `pr`, enter the number of an open pull request to `master` in this repository. Leave `pr` empty to show current `master`.
+3. Select `allow_database_changes` only if you accept new database migrations. A migration can make database recovery necessary (step 13). Changes to existing migrations always cause a refusal.
+4. Click **Run workflow**. Wait for the jobs to finish. Read the staging summary and open `https://staging.myteam7.com` with the staging password.
+
+The workflow builds the current GitHub test merge commit for a pull request. It waits for GitHub to calculate a current merge. Resolve merge conflicts before you run the workflow again. Forks and closed pull requests cause a refusal. A successful summary shows the selected version and commit. Production does not change.
+
+If a deploy fails, read the status in the deploy log. Follow step 13 if maintenance remains active or another upload is pending. Run the workflow again to retry an interrupted upload. To return to master, run it with `pr` empty. Prisma leaves previously applied migrations in the database even when their files are missing from the new release. Contract migrations can prevent a return to master. The owner can recover the synthetic database in step 13.
+
+Only one run of this workflow can deploy at a time. Do not start a manual staging operation during a run. The build job has no secrets and uses no dependency cache. The deploy job uses the trusted workflow commit and checks the archive files before it connects to staging. For a local rehearsal, set `STAGING_SSH_HOST`, `STAGING_SSH_PORT` and `STAGING_KNOWN_HOSTS` in the sender environment.
+
 ## Owner procedure
 
 Get separate owner approval for each step. Work from trusted `deploy/vps` files unless instructed otherwise. Stop on unexpected output or a failed check. Keep the owner SSH session open. Never copy production data or secrets to staging.
@@ -107,7 +120,13 @@ sudo chown deploy:deploy /home/deploy/.ssh/authorized_keys &&
 sudo chmod 0600 /home/deploy/.ssh/authorized_keys
 ```
 
-Add the public key with `restrict`. Preserve approved keys. Keep the private key in build runner credentials. Run `ssh deploy@staging.myteam7.com status` from the runner. Expect current and previous `none`. Other SSH commands must fail. Undo by removing the new key. GitHub Free private repositories lack required environment reviewers and environment secrets. Use the approved release process.
+Add the public key with `restrict`. Preserve approved keys. Keep the private key in build runner credentials. Run `ssh deploy@staging.myteam7.com status` from the runner. Expect current and previous `none`. Other SSH commands must fail. Undo by removing the new key.
+
+For **Show on staging**, use a separate Ed25519 key. Add one more line to `authorized_keys` with `restrict` before the public key. Preserve the existing key for manual uploads. Add the private key as the GitHub Actions repository secret `STAGING_SSH_KEY`. In `deploy/vps/staging-known-hosts`, replace `STAGING_HOST_KEY` with the verified Ed25519 public host key. Get this key from the owner through a trusted channel. Install the updated `myteam-release` from reviewed files (step 3) before the first workflow run.
+
+Anyone with write access to the repository can read repository secrets through a workflow. Thus the staging key permits only the four staging commands (`status`, `upload`, `deploy`, `rollback`). Remove the new public key line and delete the repository secret to remove workflow access.
+
+GitHub Free permits required environment reviewers and environment secrets for public repositories. These features are unavailable for private repositories on Free. The workflow uses a repository secret in both cases. Free private repositories have 500 MB of artifact storage. One release archive is approximately 350 MB. The cleanup job deletes the artifact after each run. Its retention period is one day.
 
 ### 5. Add PostgreSQL access rules
 
@@ -294,7 +313,7 @@ Expect `Uploaded <id>.`. Then:
 ssh deploy@staging.myteam7.com "deploy <id>"
 ```
 
-Expect `Staging active: <id>.`. Check `ssh deploy@staging.myteam7.com status`. Expect no maintenance, the new current release and active service. The manager flushes release files, records maintenance, stops web, migrates, and checks health and process working directory. It clears maintenance only after health succeeds. On failure it restores both links and tries the old release if contract rules permit. Failed restoration leaves maintenance active. Undo with separate approval for `ssh deploy@staging.myteam7.com "rollback <previous-id>"`. Rollback changes code only. Contract records block incompatible releases.
+Expect `Staging active: <id>.`. Check `ssh deploy@staging.myteam7.com status`. Expect no maintenance, the new current release and active service. The manager flushes release files, records maintenance, stops web, migrates, and checks health, HTTP 200 on `/` and `/admin/login`, and the process working directory. It clears maintenance only after health succeeds. On failure it restores both links and tries the old release if contract rules permit. Failed restoration leaves maintenance active. Undo with separate approval for `ssh deploy@staging.myteam7.com "rollback <previous-id>"`. Rollback changes code only. Contract records block incompatible releases.
 
 ### 12. Check and seed staging
 
