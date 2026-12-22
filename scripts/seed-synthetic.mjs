@@ -66,7 +66,7 @@ async function seed(prisma) {
         });
       }
     }
-  });
+  }, { timeout: 60_000, maxWait: 10_000 });
 }
 
 async function main() {

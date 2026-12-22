@@ -1,0 +1,34 @@
+#!/bin/bash
+set -euo pipefail
+export LC_ALL=C
+[[ $EUID != 0 && $(id -un) != deploy ]] || { echo 'Build as an ordinary build user.' >&2; exit 1; }
+[[ $# == 1 ]] || { echo 'Usage: build-release OUTPUT_DIRECTORY' >&2; exit 1; }
+[[ $(node -p 'process.versions.node.split(".")[0]') == 22 ]] || { echo 'Node 22 required.' >&2; exit 1; }
+# Match the VPS native library and binary environment.
+grep -qx 'ID=ubuntu' /etc/os-release && grep -qx 'VERSION_ID="24.04"' /etc/os-release || { echo 'Ubuntu 24.04 required.' >&2; exit 1; }
+cd "$(git rev-parse --show-toplevel)"
+[[ -z $(git status --porcelain --untracked-files=all) ]] || { echo 'Clean commit required.' >&2; exit 1; }
+[[ -z $(find . -name '.env*' -print -quit) ]] || { echo 'Environment file found.' >&2; exit 1; }
+output=$(realpath "$1")
+[[ -d $output ]] || exit 1
+commit=$(git rev-parse HEAD)
+id="$(date -u +%Y%m%d-%H%M)-${commit:0:12}"
+[[ ! -e $output/$id.tar.gz && ! -e $output/$id.sha256 && ! -e $output/RELEASE.json ]] || { echo 'Output already exists.' >&2; exit 1; }
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/build" "$work/home"
+git archive "$commit" | tar -xf - -C "$work/build"
+cd "$work/build"
+env -i PATH="$PATH" HOME="$work/home" NEXT_TELEMETRY_DISABLED=1 npm ci --no-audit --no-fund
+env -i PATH="$PATH" HOME="$work/home" NEXT_TELEMETRY_DISABLED=1 APP_ENV=staging \
+    APP_BASE_URL=https://myteam7.com NEXT_PUBLIC_SITE_URL=https://myteam7.com \
+    DATABASE_URL=postgresql://build:build@127.0.0.1:1/build IRISPAY_ENABLED=false npm run build
+rm -rf .next/cache .next/dev
+[[ -z $(find . -name '.env*' -print -quit) ]] || { echo 'Environment file found.' >&2; exit 1; }
+printf '{"id":"%s","commit":"%s","platform":"ubuntu-24.04","node":22,"build":{"APP_ENV":"staging","APP_BASE_URL":"https://myteam7.com","NEXT_PUBLIC_SITE_URL":"https://myteam7.com","DATABASE_URL":"postgresql://build:build@127.0.0.1:1/build","IRISPAY_ENABLED":"false","NEXT_TELEMETRY_DISABLED":"1"}}\n' "$id" "$commit" > RELEASE.json
+tar --hard-dereference -czf "$work/$id.tar.gz" RELEASE.json .next node_modules public package.json package-lock.json next.config.ts prisma scripts/seed-synthetic.mjs scripts/ci/testDatabaseGuard.mjs e2e/fixtures.mjs
+[[ $(stat -c %s "$work/$id.tar.gz") -le 536870912 ]] || { echo 'Archive exceeds upload limit.' >&2; exit 1; }
+mv "$work/$id.tar.gz" "$output/"
+cp RELEASE.json "$output/"
+(cd "$output" && sha256sum "$id.tar.gz" > "$id.sha256")
+printf 'Built release %s\n' "$id"

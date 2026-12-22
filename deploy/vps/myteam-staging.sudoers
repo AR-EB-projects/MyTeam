@@ -1,0 +1,3 @@
+# The installed manager validates every argument. No environment override.
+Defaults:deploy env_reset, !setenv
+deploy ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/myteam-release status, /usr/local/sbin/myteam-release upload *, /usr/local/sbin/myteam-release deploy *, /usr/local/sbin/myteam-release rollback *

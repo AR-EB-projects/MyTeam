@@ -1,0 +1,8 @@
+# Install only after checking that deploy is reserved for staging.
+Match User deploy
+    ForceCommand /usr/local/sbin/myteam-gate
+    AuthenticationMethods publickey
+    DisableForwarding yes
+    PermitTTY no
+    PermitUserRC no
+Match all

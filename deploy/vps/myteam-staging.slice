@@ -1,0 +1,7 @@
+[Unit]
+Description=Aggregate resources for MyTeam staging
+
+[Slice]
+MemoryMax=1G
+TasksMax=384
+CPUWeight=25

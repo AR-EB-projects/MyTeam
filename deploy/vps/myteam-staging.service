@@ -1,0 +1,40 @@
+[Unit]
+Description=MyTeam staging web server
+After=network.target postgresql.service
+AssertPathExists=|!/srv/myteam/staging/maintenance
+AssertPathExists=|/run/myteam-staging-trial
+
+[Service]
+Type=simple
+User=myteam-staging
+Group=myteam-staging
+WorkingDirectory=/srv/myteam/staging/current
+EnvironmentFile=/srv/myteam/staging/shared/.env
+Environment=NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
+ExecStart=/usr/bin/node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3003
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+ProtectProc=invisible
+Slice=myteam-staging.slice
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=/root /var/www /var/backups /etc/myteam
+ReadWritePaths=/srv/myteam/staging/shared/cache
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=768M
+TasksMax=256
+CPUWeight=25
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
