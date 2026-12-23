@@ -343,6 +343,12 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(self.manager.pointer("current"), D)
         self.assertIsNone(self.manager.pending())
 
+    def test_restored_release_is_a_rollback_target_again(self):
+        self.interrupted_deploy()
+        (self.base / "healthy" / B).unlink()
+        self.manager.rollback()
+        self.assertTrue((self.base / "healthy" / B).is_file())
+
     def test_live_copy_is_never_replaced(self):
         self.interrupted_deploy()
         self.fail = {"pm2"}

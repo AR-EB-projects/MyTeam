@@ -10,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parents[2] / "scripts/ci"))
 from offer_release import check_ready, offer, changes, main
 from verify_release import REQUIRED_JOBS
+from check_rollback import check
 from release_data import ReadError, Refusal, MissingData, guard_deploy, last_production, workflow_runs
 
 ROOT = "repos/owner/repo"
@@ -66,7 +67,7 @@ class OfferTests(unittest.TestCase):
         self.writes = []
 
     def get(self, path):
-        return copy.deepcopy(self.data[path])
+        return copy.deepcopy(self.data[path.replace("&created=%3E%3D2026-12-22", "")])
 
     def write(self, path, method, body):
         self.writes.append((path, method, body))
@@ -212,6 +213,27 @@ class OfferTests(unittest.TestCase):
                 guard_deploy(ROOT, COMMIT, 74, self.get, repeat=repeat)
             self.data[f"{ROOT}/actions/runs/74"] = {"created_at": "2026-12-23T12:31:00Z"}
             guard_deploy(ROOT, COMMIT, 74, self.get, repeat=repeat)
+
+    def test_rollback_request(self):
+        owner = {"WORKFLOW_REF": "refs/heads/master", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "76",
+                 "ACTOR": "AtanasRaev", "TRIGGERING_ACTOR": "emilbankov"}
+        for change in ({"WORKFLOW_REF": "refs/heads/feature"}, {"GITHUB_RUN_ATTEMPT": "2"},
+                       {"ACTOR": "other"}, {"TRIGGERING_ACTOR": "other"}):
+            with self.subTest(change=change), self.assertRaisesRegex(Refusal, "Only release owners"):
+                check(ROOT, {**owner, **change}, self.get)
+        jobs = self.data[f"{ROOT}/actions/runs/72/jobs?filter=all&per_page=100"]["jobs"]
+        # The release ended at 12:00. It is a problem only if it failed after the request.
+        for conclusion, requested, refused in (("success", "11:59", False), ("failure", "11:59", True),
+                                               ("cancelled", "11:59", True), ("failure", "12:01", False),
+                                               ("skipped", "11:59", False)):
+            with self.subTest(conclusion=conclusion, requested=requested):
+                jobs[0] = deploy("deploy", conclusion)
+                self.data[f"{ROOT}/actions/runs/76"] = {"created_at": f"2026-12-23T{requested}:00Z"}
+                if refused:
+                    with self.assertRaisesRegex(Refusal, "A release failed after"):
+                        check(ROOT, owner, self.get)
+                else:
+                    check(ROOT, owner, self.get)
 
     def test_no_migrations(self):
         self.data[f"{ROOT}/compare/{PREVIOUS}...{COMMIT}?per_page=100"]["files"] = []

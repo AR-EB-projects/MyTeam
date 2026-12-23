@@ -287,8 +287,6 @@ process.exit(result.status === null ? 1 : result.status);"""
 
     def finish(self, state):
         candidate = state["candidate"]
-        (self.success / candidate).touch(mode=0o600)
-        sync_directory(self.success)
         previous = None
         if state["operation"] == "deploy":
             keep = state["current"] != candidate and (self.success / state["current"]).is_file()
@@ -297,11 +295,18 @@ process.exit(result.status === null ? 1 : result.status);"""
         self.clear_maintenance()
         self.retain()
 
+    def restarted(self, release_id):
+        if not self.restart(self.releases / release_id):
+            return False
+        (self.success / release_id).touch(mode=0o600)
+        sync_directory(self.success)
+        return True
+
     def restore_release(self, state):
         # Another deployment can have changed the database after this record.
         self.barrier(state["current"])
         self.restore(state)
-        if not self.restart(self.releases / state["current"]):
+        if not self.restarted(state["current"]):
             raise Refusal("Switch back failed health check. Ask the owner to recover production. Pending operation retained.")
         self.clear_maintenance()
         self.retain()
@@ -310,7 +315,7 @@ process.exit(result.status === null ? 1 : result.status);"""
         candidate = state["candidate"]
         self.barrier(candidate)
         self.switch("current", candidate)
-        if self.restart(self.releases / candidate):
+        if self.restarted(candidate):
             self.finish(state)
             return
         if state["contract"]:
@@ -403,7 +408,7 @@ process.exit(result.status === null ? 1 : result.status);"""
             # Remove the interrupted release only. If the release before it does not work, continue to previous.
             self.barrier(interrupted["current"])
             self.restore(interrupted)
-            if self.restart(self.releases / interrupted["current"]):
+            if self.restarted(interrupted["current"]):
                 # A second click must not go back one more version.
                 self.switch("previous", None)
                 self.clear_maintenance()
@@ -458,7 +463,7 @@ process.exit(result.status === null ? 1 : result.status);"""
         sync_directory(self.live.parent)
         self.live.symlink_to(self.base / "current")
         sync_directory(self.live.parent)
-        if not self.restart(self.releases / release_id):
+        if not self.restarted(release_id):
             self.restore_legacy()
             raise Refusal("Cutover health failed. Old production folder restored.")
         self.finish(state)

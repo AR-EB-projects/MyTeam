@@ -316,18 +316,9 @@ describe("production release workflow", () => {
     expect(job.steps.filter((step) => contains(step, hasSecret))).toEqual([send]);
     expect(send.env).toEqual({ PRODUCTION_SSH_KEY: "${{ secrets.PRODUCTION_SSH_KEY }}" });
     expect(send.run).toBe("deploy/vps/send-production rollback");
-    for (const [ref, actor, triggering, attempt, status] of [
-      ["refs/heads/master", "AtanasRaev", "emilbankov", "1", 0],
-      ["refs/heads/feature", "AtanasRaev", "emilbankov", "1", 1],
-      ["refs/heads/master", "other", "emilbankov", "1", 1],
-      ["refs/heads/master", "AtanasRaev", "other", "1", 1],
-      ["refs/heads/master", "AtanasRaev", "emilbankov", "2", 1],
-    ]) {
-      expect(spawnSync("bash", ["-c", auth.run], { env: {
-        ...process.env, PYTHONDONTWRITEBYTECODE: "1", WORKFLOW_REF: ref, ACTOR: actor,
-        TRIGGERING_ACTOR: triggering, GITHUB_RUN_ATTEMPT: attempt,
-      } }).status).toBe(status);
-    }
+    expect(auth.run).toBe("python3 scripts/ci/check_rollback.py");
+    expect(auth.env.GH_TOKEN).toBe("${{ github.token }}");
+    expect(job.permissions).toEqual({ contents: "read", actions: "read" });
   });
 
   it.each([["deploy", true], ["deploy", false], ["rollback", true], ["rollback", false], ["rollback", true, "down"]])

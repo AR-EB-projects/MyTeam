@@ -1,4 +1,5 @@
 """Read GitHub release data and check production deploy history."""
+from datetime import datetime, timedelta
 import json
 import re
 import subprocess
@@ -68,12 +69,14 @@ def workflow_runs(path, get):
     return items
 
 
-def deployments(root, get, commit=None, workflows=WORKFLOWS):
+def deployments(root, get, commit=None, workflows=WORKFLOWS, since=None):
     """Newest run first. Include previous attempts and deploy jobs whose caller is still running."""
     for workflow, event, name in workflows:
         query = f"event={event}&branch=master&per_page=100"
         if commit:
             query += f"&head_sha={commit}"
+        if since:
+            query += f"&created=%3E%3D{since}"
         runs = workflow_runs(f"{root}/actions/workflows/{workflow}/runs?{query}", get)
         for run in runs:
             if run["event"] != event or run["head_branch"] != "master":
@@ -121,13 +124,28 @@ def deploy_started(job, name="Deploy on VPS"):
     return bool(step.get("started_at") or step.get("conclusion") or job["conclusion"])
 
 
+def day_before(created):
+    # A run waits for the lock for minutes. One day is sufficient and keeps the list short.
+    return (datetime.fromisoformat(created) - timedelta(days=1)).date().isoformat()
+
+
+def guard_rollback(root, run_id, get):
+    """Run inside the production deploy lock. A failed release can restore the previous version itself."""
+    created = get(f"{root}/actions/runs/{run_id}")["created_at"]
+    for _, job in deployments(root, get, since=day_before(created)):
+        require(job["conclusion"] == "success" or not deploy_started(job)
+                or job["completed_at"] and job["completed_at"] < created,
+                "A release failed after this rollback was requested. Production can already show the previous "
+                "version. Check production. Start a new rollback only if it is still necessary.")
+
+
 def guard_deploy(root, commit, run_id, get, repeat=False):
     """Run inside the production deploy lock, before any production secret is used.
 
     Only the manual button can repeat a successful release of the same commit.
     """
     created = get(f"{root}/actions/runs/{run_id}")["created_at"]
-    for _, job in deployments(root, get, workflows=(ROLLBACK,)):
+    for _, job in deployments(root, get, workflows=(ROLLBACK,), since=day_before(created)):
         require(not deploy_started(job, ROLLBACK_STEP) or job["completed_at"] and job["completed_at"] < created,
                 "A rollback started after this release was requested. Check production and start a new release.")
     for _, job in deployments(root, get, commit):
