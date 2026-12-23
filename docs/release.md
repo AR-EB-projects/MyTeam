@@ -27,7 +27,7 @@ Both methods check the user, workflow commit, current master, staging release an
 2. Select `master` and click **Run workflow**. Only the two release owners can start this workflow.
 3. Check the summary for the release IDs before and after the rollback. Check the production changes.
 
-The button changes production to the previous healthy release if the contract migration check permits it. It does not restore the database. A successful rollback clears the previous release pointer. A second click cannot switch forward again. Start a new release with the manual **Release to production** button to release a commit that was released before. After rollback, a new release comment can report `unknown` for the changes since the last production release.
+The button changes production to the previous healthy release if the contract migration check permits it. It does not restore the database. A successful rollback clears the previous release pointer. A second click cannot switch forward again. If a release is in progress, the rollback waits for it and then removes that release. A release that was requested before a rollback is refused. Start a new one. Start a new release with the manual **Release to production** button to release a commit that was released before. After rollback, a new release comment can report `unknown` for the changes since the last production release.
 
 If the contract check refuses a rollback, make a pull request that corrects the problem. Keep the applied migration files. Add compatible migrations if necessary. Merge the pull request, check staging and CI, and release the new master commit.
 

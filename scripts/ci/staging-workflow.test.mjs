@@ -140,10 +140,12 @@ describe("CI on master", () => {
     const root = mkdtempSync(join(tmpdir(), "myteam-build-settings-"));
     try {
       mkdirSync(join(root, "src"));
-      writeFileSync(join(root, "src", "fixture.ts"), "process.env.NEW_SETTING; process.env.DATABASE_URL;");
+      writeFileSync(join(root, "src", "fixture.ts"), `process.env.NEW_SETTING; process.env.DATABASE_URL;
+process.env["BRACKET_SETTING"]; const { PICKED_SETTING, OTHER: renamed } = process.env;`);
       writeFileSync(join(root, "npm"), `#!/bin/bash
 set -eu
 [[ $* == 'run build' && $DATABASE_URL == fixed && $NEW_SETTING == myteam-build-setting-marker-NEW_SETTING ]]
+[[ $BRACKET_SETTING == *-BRACKET_SETTING && $PICKED_SETTING == *-PICKED_SETTING ]]
 [[ $APP_ENV == phase2b-normal-build-marker-073 && $VAPID_PRIVATE_KEY == myteam-build-setting-marker-VAPID_PRIVATE_KEY ]]
 mkdir .next
 printf '%s' '${leak ? "myteam-build-setting-marker-NEW_SETTING" : "no marker"}' > .next/file.bin
@@ -157,6 +159,20 @@ printf '%s' '${leak ? "myteam-build-setting-marker-NEW_SETTING" : "no marker"}' 
       rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+it("refuses an unknown file that reads a setting with a computed name", () => {
+  const root = mkdtempSync(join(tmpdir(), "myteam-build-settings-"));
+  try {
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "fixture.ts"), "process.env[name];");
+    const script = new URL("./build-settings.mjs", import.meta.url);
+    const result = spawnSync(process.execPath, [script.pathname], { cwd: root, encoding: "utf8" });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("computed name");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 describe("production release workflow", () => {
@@ -332,7 +348,8 @@ case "\${@: -1}" in
     live=yes
     [[ -f $STATE || ${before} == up ]] || live=no
     printf 'Pending operation: no.\nCut over: yes.\nLive runs current: %s.\n' "$live";;
-  'deploy ${b}'|rollback) touch "$STATE";;
+  rollback) touch "$STATE"; echo 'Production rolled back: ${b}.';;
+  'deploy ${b}') touch "$STATE";;
   *) exit 1;;
 esac
 `, { mode: 0o700 });

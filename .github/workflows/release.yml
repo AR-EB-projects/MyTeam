@@ -53,7 +53,7 @@ jobs:
   deploy:
     needs: verify
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 65
     concurrency:
       group: myteam-prod-deploy
       cancel-in-progress: false

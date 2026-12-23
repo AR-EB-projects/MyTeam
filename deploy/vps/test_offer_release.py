@@ -188,6 +188,28 @@ class OfferTests(unittest.TestCase):
         self.data[f"{ROOT}/actions/runs/72/jobs?filter=all&per_page=100"]["jobs"][0]["completed_at"] = "2026-12-23T13:00:00Z"
         self.assertEqual(last_production(ROOT, self.get), PREVIOUS)
 
+    def rollback_job(self, conclusion, started=True):
+        path = f"{ROOT}/actions/workflows/rollback-production.yml/runs?event=workflow_dispatch&branch=master&per_page=100"
+        self.data[path] = page("workflow_runs", [run(75, COMMIT, "workflow_dispatch")])
+        job = dict(deploy("rollback", conclusion), completed_at="2026-12-23T12:30:00Z")
+        job["steps"] = [dict(job["steps"][0], name="Roll back on VPS", conclusion=conclusion if started else "skipped")]
+        self.data[f"{ROOT}/actions/runs/75/jobs?filter=all&per_page=100"] = page("jobs", [job])
+
+    def test_unconfirmed_rollback_makes_last_production_unknown(self):
+        self.rollback_job("failure", started=False)
+        self.assertEqual(last_production(ROOT, self.get), PREVIOUS)
+        self.rollback_job("failure")
+        self.assertIsNone(last_production(ROOT, self.get))
+
+    def test_release_requested_before_a_rollback_is_refused(self):
+        self.rollback_job("success")
+        for repeat in (False, True):
+            self.data[f"{ROOT}/actions/runs/74"] = {"created_at": "2026-12-23T12:29:00Z"}
+            with self.assertRaisesRegex(Refusal, "A rollback started after"):
+                guard_deploy(ROOT, COMMIT, 74, self.get, repeat=repeat)
+            self.data[f"{ROOT}/actions/runs/74"] = {"created_at": "2026-12-23T12:31:00Z"}
+            guard_deploy(ROOT, COMMIT, 74, self.get, repeat=repeat)
+
     def test_no_migrations(self):
         self.data[f"{ROOT}/compare/{PREVIOUS}...{COMMIT}?per_page=100"]["files"] = []
         self.offer()

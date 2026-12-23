@@ -42,6 +42,7 @@ WORKFLOWS = (("release.yml", "workflow_dispatch", "deploy"),
 
 
 ROLLBACK = ("rollback-production.yml", "workflow_dispatch", "rollback")
+ROLLBACK_STEP = "Roll back on VPS"
 
 
 def complete(data, key):
@@ -93,7 +94,9 @@ def last_production(root, get):
         # The deploy lock runs releases in order. The newest successful run of each workflow is sufficient.
         latest = [next(((job["completed_at"], run["head_sha"], workflow == ROLLBACK)
                         for run, job in deployments(root, get, workflows=(workflow,))
-                        if job["status"] == "completed" and job["conclusion"] == "success"), None)
+                        if job["status"] == "completed" and (job["conclusion"] == "success" or
+                            # A rollback can change production and fail in a later check.
+                            workflow == ROLLBACK and deploy_started(job, ROLLBACK_STEP))), None)
                   for workflow in (*WORKFLOWS, ROLLBACK)]
         successful = [item for item in latest if item]
     except MissingData:
@@ -108,9 +111,9 @@ def last_production(root, get):
     return commits.pop() if len(commits) == 1 else None
 
 
-def deploy_started(job):
+def deploy_started(job, name="Deploy on VPS"):
     """Return false only if the VPS step did not run. Missing step data of a finished job is not proof."""
-    step = next((step for step in job["steps"] if step["name"] == "Deploy on VPS"), {})
+    step = next((step for step in job["steps"] if step["name"] == name), {})
     if "skipped" in (job["conclusion"], step.get("conclusion")):
         return False
     return bool(step.get("started_at") or step.get("conclusion") or job["conclusion"])
@@ -122,6 +125,9 @@ def guard_deploy(root, commit, run_id, get, repeat=False):
     Only the manual button can repeat a successful release of the same commit.
     """
     created = get(f"{root}/actions/runs/{run_id}")["created_at"]
+    for _, job in deployments(root, get, workflows=(ROLLBACK,)):
+        require(not deploy_started(job, ROLLBACK_STEP) or job["completed_at"] and job["completed_at"] < created,
+                "A rollback started after this release was requested. Check production and start a new release.")
     for _, job in deployments(root, get, commit):
         require(repeat or job["conclusion"] != "success", "This commit was already released. Use the manual Release to production button.")
         if deploy_started(job):

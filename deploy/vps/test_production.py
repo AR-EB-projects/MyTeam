@@ -53,6 +53,7 @@ class ProductionTests(unittest.TestCase):
         self.trial_process = None
         self.now = 0
         self.backup_number = 0
+        self.hourly = 0
         self.head = A[-12:] + "a" * 28
         self.manager = production.Production(self.base, self.stage, self.live, self.legacy, self.backups,
                                             run=self.run_command, config=self.config, clock=lambda: self.now,
@@ -112,7 +113,8 @@ class ProductionTests(unittest.TestCase):
             return
         if name == "systemctl":
             self.assertEqual(args[1:], ("stop", production.TRIAL))
-            self.trial_process = None
+            if "foreign" not in self.fail:
+                self.trial_process = None
             return
         if name == "curl":
             if ("3004" in args[-1] and "trial" in self.fail) or ("3000" in args[-1] and self.current_process.name in self.fail):
@@ -126,6 +128,8 @@ class ProductionTests(unittest.TestCase):
             if "no-dump" not in self.fail:
                 self.backup_number += 1
                 (self.backups / f"myteam_{self.backup_number}.dump").write_bytes(b"mock dump")
+            if 0 < self.backup_number <= self.hourly:
+                (self.backups / f"myteam_hourly_{self.backup_number}.dump").write_bytes(b"mock dump")
             return
         if name == "pg_restore":
             if "bad-dump" in self.fail:
@@ -136,6 +140,8 @@ class ProductionTests(unittest.TestCase):
                 raise self.error(args)
             return
         if name == "pm2":
+            if "pm2" in self.fail:
+                raise self.error(args)
             self.assertEqual(args[1:], ("restart", "my-team"))
             self.current_process = self.live.resolve(strict=True)
             return
@@ -181,6 +187,7 @@ class ProductionTests(unittest.TestCase):
         self.assert_old()
 
     def test_port_in_use(self):
+        self.fail.add("foreign")
         self.trial_process = self.root
         with self.assertRaisesRegex(release.Refusal, "port 3004 is in use"):
             self.manager.deploy(B)
@@ -285,9 +292,87 @@ class ProductionTests(unittest.TestCase):
         self.manager.record("deploy", C)
         self.manager.switch("current", C)
         self.manager.rollback()
-        self.assertEqual((self.manager.pointer("current"), self.manager.pointer("previous")), (B, A))
+        self.assertEqual((self.manager.pointer("current"), self.manager.pointer("previous")), (B, None))
         self.assertIsNone(self.manager.pending())
         self.assertTrue(self.manager.live_at(self.base / "releases" / B))
+        self.assertTrue(self.output.getvalue().endswith(f"Production rolled back: {B}.\n"))
+        with self.assertRaisesRegex(release.Refusal, "No healthy previous"):
+            self.manager.rollback()
+
+    def test_interrupted_rollback_continues_to_the_old_release(self):
+        for switched in (False, True):
+            with self.subTest(switched=switched):
+                self.manager.deploy(B)
+                self.manager.record("rollback", A)
+                if switched:
+                    self.manager.switch("current", A)
+                self.fail = {B}
+                self.manager.rollback()
+                self.assert_old()
+                self.assertIsNone(self.manager.pointer("previous"))
+                self.assertTrue(self.output.getvalue().endswith(f"Production rolled back: {A}.\n"))
+                self.fail = set()
+
+    def test_failed_contract_restart_keeps_the_running_folder(self):
+        self.manager.deploy(B)
+        self.manager.rollback()
+        self.make_release(self.stage, C, contract=True)
+        self.manager.staging.switch("current", C)
+        self.fail.add("pm2")
+        with self.assertRaisesRegex(release.Refusal, "New version kept"):
+            self.manager.deploy(C)
+        self.assertEqual(self.manager.pointer("current"), C)
+        self.assertTrue((self.base / "releases" / A).is_dir())
+        self.manager.retain()
+        self.assertTrue((self.base / "releases" / A).is_dir())
+        self.assertEqual(self.current_process, self.base / "releases" / A)
+
+    def test_cleanup_needs_a_known_live_folder(self):
+        self.make_release(self.base, C)
+        (self.base / "healthy" / C).unlink()
+        self.current_process, process = None, self.current_process
+        self.manager.retain()
+        self.assertTrue((self.base / "releases" / C).is_dir())
+        self.current_process = process
+        self.manager.retain()
+        self.assertFalse((self.base / "releases" / C).exists())
+
+    def test_stop_between_contract_migration_and_switch_is_visible(self):
+        self.make_release(self.stage, C, contract=True)
+        self.manager.staging.switch("current", C)
+        with patch.object(self.manager, "record", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.manager.deploy(C)
+        self.assertEqual(self.manager.pointer("current"), A)
+        self.manager.status()
+        self.assertIn("Pending operation: yes.", self.output.getvalue())
+        self.make_release(self.stage, A)
+        self.manager.staging.switch("current", A)
+        with self.assertRaisesRegex(release.Refusal, "Contract migration prevents"):
+            self.manager.deploy(A)
+        self.manager.staging.switch("current", C)
+        self.manager.deploy(C)
+        self.assertEqual(self.manager.pointer("current"), C)
+
+    def test_retry_stops_an_old_trial_and_removes_partial_copies(self):
+        partial = self.base / "releases/.prepare-old"
+        partial.mkdir()
+        self.trial_process = self.base / "releases" / B
+        real = os.statvfs
+        def space(path):
+            self.assertFalse(partial.exists())
+            return real(path)
+        with patch.object(production.os, "statvfs", space):
+            self.manager.copy_release(B)
+        self.assertIsNone(self.trial_process)
+        self.assertTrue((self.base / "releases" / B).is_dir())
+
+    def test_backup_at_the_same_time_as_the_hourly_backup(self):
+        self.hourly = 1
+        self.manager.backup()
+        self.assertEqual(self.backup_number, 2)
+        self.hourly = 9
+        with self.assertRaisesRegex(release.Refusal, "one new dump"):
+            self.manager.backup()
 
     def test_failed_rollback_restores_pre_rollback_version(self):
         self.manager.deploy(B)

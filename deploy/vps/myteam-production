@@ -142,16 +142,27 @@ class Production(Releases):
     def status(self):
         current = self.pointer("current")
         say(f"Production current: {current or 'none'}; previous: {self.pointer('previous') or 'none'}.")
-        say(f"Pending operation: {'yes' if self.pending() else 'no'}.")
+        incomplete = current and self.lacks_contract(current)
+        say(f"Pending operation: {'yes' if self.pending() or incomplete else 'no'}.")
         say(f"Cut over: {'yes' if self.cut_over() else 'no'}.")
         say(f"Live runs current: {'yes' if current and self.cut_over() and self.live_at(self.releases / current) else 'no'}.")
+
+    def lacks_contract(self, release_id):
+        # Contracts are recorded before Prisma runs. If the live release does not have one of them,
+        # a deployment stopped between the migration and the switch.
+        try:
+            self.barrier(release_id)
+        except Refusal:
+            return True
+        return False
 
     def copy_release(self, release_id):
         # Discard earlier failed copies before checking free space. Retain the requested
         # complete copy until staging confirms it is still the correct release.
+        self.end_trial()
         self.retain(extra_candidate=release_id)
         target = self.releases / release_id
-        with self.staging.locked(blocking=True):
+        with self.staging.locked(wait=300):
             require(self.staging.pointer("current") == release_id and
                     (self.staging.success / release_id).is_file() and not self.staging.maintenance(),
                     "Staging must show the healthy release ID without maintenance.")
@@ -163,6 +174,8 @@ class Production(Releases):
                                            (self.pending() or {}).get("candidate")},
                         "Cannot replace a live or previous release.")
                 shutil.rmtree(target)
+            for path in self.releases.glob(".prepare-*"):
+                shutil.rmtree(path)
             source = self.staging.releases / release_id
             space = os.statvfs(self.releases)
             blocks = inodes = 0
@@ -178,8 +191,6 @@ class Production(Releases):
                     "Insufficient disk space for production copy.")
             require(not space.f_files or space.f_favail >= INODE_RESERVE + inodes,
                     "Insufficient free inodes for production copy.")
-            for path in self.releases.glob(".prepare-*"):
-                shutil.rmtree(path)
             with tempfile.TemporaryDirectory(dir=self.releases, prefix=".prepare-") as temporary:
                 folder = Path(temporary) / "release"
                 shutil.copytree(source, folder, symlinks=True, ignore=lambda directory, _: {"cache"}
@@ -189,6 +200,17 @@ class Production(Releases):
                 self.sync_files()
                 folder.rename(target)
                 sync_directory(self.releases)
+
+    def end_trial(self):
+        # Also stops the trial of a manager that was killed. The unit may be collected already.
+        try:
+            self.run("/usr/bin/systemctl", "stop", TRIAL, timeout=25)
+        except (OSError, subprocess.SubprocessError):
+            # A collected unit has no listing. A failed stop must not be treated
+            # as success only because the process has not opened its port yet.
+            listing = self.run("/usr/bin/systemctl", "list-units", "--all", "--no-legend", "--plain",
+                               "--full", TRIAL, capture=True, timeout=5)
+            require(not listing.strip(), "Could not stop the trial. Ask the owner to check it.")
 
     def trial(self, release_id):
         require(not self.listeners(3004).strip(), "Trial port 3004 is in use.")
@@ -203,27 +225,24 @@ class Production(Releases):
         except (OSError, subprocess.SubprocessError):
             raise Refusal(f"Trial failed. Production did not change. See journalctl -u {TRIAL}.") from None
         finally:
-            # The unit may have exited and been collected already.
-            try:
-                self.run("/usr/bin/systemctl", "stop", TRIAL, timeout=25)
-            except (OSError, subprocess.SubprocessError):
-                # A collected unit has no listing. A failed stop must not be treated
-                # as success only because the process has not opened its port yet.
-                listing = self.run("/usr/bin/systemctl", "list-units", "--all", "--no-legend", "--plain",
-                                   "--full", TRIAL, capture=True, timeout=5)
-                require(not listing.strip(), "Could not stop the trial. Ask the owner to check it.")
+            self.end_trial()
         require(not self.listeners(3004).strip(), "Could not stop the trial. Ask the owner to check it.")
 
     def backup(self):
-        before = set(self.backups.glob("myteam_*.dump"))
         try:
-            self.run(BACKUP)
-            new = set(self.backups.glob("myteam_*.dump")) - before
+            # The hourly backup can start at the same time. Then two new files exist and a second try is alone.
+            for _ in range(2):
+                before = set(self.backups.glob("myteam_*.dump"))
+                self.run(BACKUP, timeout=300)
+                new = set(self.backups.glob("myteam_*.dump")) - before
+                if len(new) == 1:
+                    break
             require(len(new) == 1, "Backup did not create one new dump. Production did not change.")
             dump = new.pop()
             require(dump.is_file() and not dump.is_symlink() and dump.stat().st_size > 0,
                     "Backup dump is invalid. Production did not change.")
-            self.run("/usr/bin/pg_restore", "--list", str(dump))
+            # Convert the complete dump. A list reads only its table of contents.
+            self.run("/usr/bin/pg_restore", "--file=/dev/null", str(dump), timeout=300)
         except (OSError, subprocess.SubprocessError):
             raise Refusal("Backup failed. Production did not change.") from None
 
@@ -306,9 +325,10 @@ process.exit(result.status === null ? 1 : result.status);"""
         if state["operation"] in {"cutover", "leave"}:
             self.restore_legacy()
             say("Interrupted operation recovered. Old production folder restored.")
-        elif state["contract"]:
+        elif state["contract"] or state["operation"] == "rollback":
+            # Do not return to a release that the owner left, or that cannot use the database.
             self.activate(state)
-            say("Interrupted contract deployment completed.")
+            say(f"Interrupted {state['operation']} completed: {state['candidate']}.")
         else:
             self.restore_release(state)
             say("Interrupted release operation recovered. Previous live version restored.")
@@ -326,7 +346,8 @@ process.exit(result.status === null ? 1 : result.status);"""
         require(self.cut_over(), "Production cutover required. Ask the owner to run cutover.")
         old = self.pointer("current")
         require(old is not None, "Missing current release. Ask the owner to recover production.")
-        if old == release_id and (self.success / release_id).is_file() and self.healthy_at(self.releases / release_id):
+        if (old == release_id and (self.success / release_id).is_file() and not self.lacks_contract(old)
+                and self.healthy_at(self.releases / release_id)):
             say(f"Production already active: {release_id}.")
             return
         self.prepare(release_id)
@@ -348,11 +369,14 @@ process.exit(result.status === null ? 1 : result.status);"""
 
     def rollback(self):
         interrupted = self.pending()
+        undone = interrupted and interrupted["operation"] == "deploy" and not interrupted["contract"]
+        if undone:
+            # The recovery removes the interrupted release. A second click must not go back one more version.
+            self.set_maintenance({**interrupted, "previous": None})
         self.recover()
         require(self.cut_over(), "Production cutover required.")
-        if interrupted and interrupted["operation"] == "deploy" and not interrupted["contract"]:
-            # The recovery already removed the interrupted release. Do not go back one more version.
-            say(f"Production rolled back: {interrupted['current']}.")
+        if undone or (interrupted and interrupted["operation"] == "rollback"):
+            say(f"Production rolled back: {self.pointer('current')}.")
             return
         previous = self.pointer("previous")
         require(previous and (self.success / previous).is_file(), "No healthy previous release.")
@@ -419,12 +443,20 @@ process.exit(result.status === null ? 1 : result.status);"""
         say("Production restored to the old folder.")
 
     def retain(self, extra_candidate=None):
+        # After a failed restart an older release can still serve. Do not delete files if this is not clear.
+        try:
+            pids = re.findall(r"\bpid=([0-9]+)", self.listeners(3000))
+            running = {self.process_cwd(pid).name for pid in pids}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return
+        if not running:
+            return
         protected = {self.pointer("current"), self.pointer("previous")}
         state = self.pending() or {}
         protected.update(state.get(key) for key in ("current", "previous", "candidate"))
         healthy = sorted((p.name for p in self.success.iterdir() if ID.fullmatch(p.name)), reverse=True)
         extra = next((name for name in healthy if name not in protected), None)
-        protected.update((extra, extra_candidate))
+        protected.update((extra, extra_candidate, *running))
         for path in self.releases.iterdir():
             if ID.fullmatch(path.name) and path.name not in protected:
                 (self.success / path.name).unlink(missing_ok=True)

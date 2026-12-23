@@ -20,7 +20,7 @@ The production installer installs a private copy of `myteam-release`. Use review
 
 ## Dry run and cutover
 
-1. Check the full Git commit of the old production folder and its tracked files. Show that same commit on staging. Use its healthy release ID for the cutover. Check that the database has all migrations for this commit and that the old site is healthy.
+1. Check the full Git commit of the old production folder and its tracked files. Staging must show that same commit. Use its healthy release ID for the cutover. Do the cutover before the next merge to master, because a merge changes staging. If staging already shows a newer commit, do not continue. Ask for a staging rollback to the retained release with the old commit. Check that the database has all migrations for this commit and that the old site is healthy.
 2. Copy the production settings to the private folder. Use root to do this. Do not print the settings.
 
    ```bash
@@ -41,7 +41,7 @@ Use [Release to production](release.md) for normal releases. The manager holds t
 
 Run `myteam-production status` before you attempt recovery. If a normal release has a pending record, repeat the deploy with the same ID. The manager restores the old version and checks it before it continues. If a contract migration can have applied, it keeps the new version and checks it again. If recovery fails, inspect the PM2 logs and database state. Correct the cause before you start another release. A failed migration can change the database. A restore of a release does not restore database data.
 
-To edit settings, use `sudoedit /srv/myteam/production/shared/.env`. Keep root ownership and mode `0600`. Keep exactly one `APP_ENV=production` and a `DATABASE_URL`. Use a reviewed settings change and check production after `pm2 restart my-team`. The PM2 command must stay the same.
+To edit settings, use `sudoedit /srv/myteam/production/shared/.env`. Keep root ownership and mode `0600`. Keep exactly one `APP_ENV=production` and a `DATABASE_URL`. If you change a password or key, run `/usr/local/sbin/myteam-secret-hashes` again so that staging refuses the new value. Use a reviewed settings change and check production after `pm2 restart my-team`. The PM2 command must stay the same.
 
 ## Return to the old folder
 
