@@ -31,6 +31,10 @@ files("src", (file) => {
   for (const match of text.matchAll(/\{([^{}]*)\}\s*=\s*process\.env\b/g)) {
     for (const name of match[1].match(/\b[A-Z][A-Z0-9_]*\b/g) ?? []) names.add(name);
   }
+  if (computed[file]) {
+    // A helper in this file can read each name that the file contains.
+    for (const match of text.matchAll(/(["'`])([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\1/g)) names.add(match[2]);
+  }
   const indexed = text.match(/process\.env\s*(?:\?\.)?\[(?!\s*(["'`])[A-Z][A-Z0-9_]*\1\s*\])/g) ?? [];
   if (indexed.length !== (computed[file] ?? 0)) {
     throw new Error(`${file} reads a setting with a computed name. Add its names and the number of reads to build-settings.mjs.`);

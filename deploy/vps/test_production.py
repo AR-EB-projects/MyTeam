@@ -327,6 +327,61 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(self.current_process.name, C)
         self.assertIsNone(self.manager.pending())
 
+    def test_recovery_never_returns_to_a_release_without_a_new_contract(self):
+        self.interrupted_deploy()
+        self.fail = {B}
+        D = "20260101-0003-dddddddddddd"
+        self.make_release(self.stage, D, contract=True)
+        self.manager.staging.switch("current", D)
+        with patch.object(self.manager, "record", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.manager.deploy(D)
+        self.fail = set()
+        with self.assertRaisesRegex(release.Refusal, "Contract migration prevents"):
+            self.manager.rollback()
+        self.assertIsNotNone(self.manager.pending())
+        self.manager.deploy(D)
+        self.assertEqual(self.manager.pointer("current"), D)
+        self.assertIsNone(self.manager.pending())
+
+    def test_live_copy_is_never_replaced(self):
+        self.interrupted_deploy()
+        self.fail = {"pm2"}
+        with self.assertRaisesRegex(release.Refusal, "Switch back failed"):
+            self.manager.rollback()
+        folder = self.base / "releases" / C
+        before = folder.stat().st_ino
+        with self.assertRaises(release.Refusal):
+            self.manager.deploy(C)
+        self.assertEqual(self.current_process, folder)
+        self.assertEqual(folder.stat().st_ino, before)
+        self.fail = set()
+        self.manager.deploy(C)
+        self.assertEqual(self.manager.pointer("current"), C)
+
+    def test_repair_keeps_the_last_working_release_as_previous(self):
+        self.interrupted_deploy()
+        self.fail = {B}
+        self.manager.deploy(C)
+        self.assertEqual((self.manager.pointer("current"), self.manager.pointer("previous")), (C, A))
+        self.manager.rollback()
+        self.assert_old()
+
+    def test_same_release_finishes_a_pending_operation(self):
+        self.interrupted_deploy()
+        self.manager.switch("current", B)
+        self.current_process = self.base / "releases" / B
+        self.manager.staging.switch("current", B)
+        run, once = self.manager.run, [True]
+        def pm2_fails_once(*args, **kwargs):
+            if Path(args[0]).name == "pm2" and once:
+                once.pop()
+                raise self.error(args)
+            return run(*args, **kwargs)
+        self.manager.run = pm2_fails_once
+        self.manager.deploy(B)
+        self.assertEqual((self.manager.pointer("current"), self.manager.pointer("previous")), (B, A))
+        self.assertIsNone(self.manager.pending())
+
     def test_slow_release_stops_before_the_migration(self):
         backup = self.manager.backup
         def slow():

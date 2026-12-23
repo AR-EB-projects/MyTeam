@@ -178,6 +178,12 @@ class Production(Releases):
                 # A current or recorded release was published by an atomic rename, even if health failed.
                 return
             if target.exists():
+                try:
+                    live = target in self.live_folders()
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    raise Refusal("Cannot identify the live process. Ask the owner to check production.") from None
+                if live:
+                    return
                 require(release_id != self.pointer("previous"),
                         "Cannot replace a live or previous release.")
                 shutil.rmtree(target)
@@ -285,12 +291,15 @@ process.exit(result.status === null ? 1 : result.status);"""
         sync_directory(self.success)
         previous = None
         if state["operation"] == "deploy":
-            previous = state["current"] if state["current"] != candidate else state["previous"]
+            keep = state["current"] != candidate and (self.success / state["current"]).is_file()
+            previous = state["current"] if keep else state["previous"]
         self.switch("previous", previous)
         self.clear_maintenance()
         self.retain()
 
     def restore_release(self, state):
+        # Another deployment can have changed the database after this record.
+        self.barrier(state["current"])
         self.restore(state)
         if not self.restart(self.releases / state["current"]):
             raise Refusal("Switch back failed health check. Ask the owner to recover production. Pending operation retained.")
@@ -299,6 +308,7 @@ process.exit(result.status === null ? 1 : result.status);"""
 
     def activate(self, state):
         candidate = state["candidate"]
+        self.barrier(candidate)
         self.switch("current", candidate)
         if self.restart(self.releases / candidate):
             self.finish(state)
@@ -357,10 +367,14 @@ process.exit(result.status === null ? 1 : result.status);"""
             if not self.cut_over() or (self.pending() or {}).get("operation") in {"cutover", "leave"}:
                 raise
             say(str(error))
+            if self.pending():
+                # The current release did not start again. Do not keep it as the rollback target.
+                (self.success / self.pointer("current")).unlink(missing_ok=True)
+                sync_directory(self.success)
         require(self.cut_over(), "Production cutover required. Ask the owner to run cutover.")
         old = self.pointer("current")
         require(old is not None, "Missing current release. Ask the owner to recover production.")
-        if (old == release_id and (self.success / release_id).is_file() and not self.lacks_contract(old)
+        if (old == release_id and not self.pending() and (self.success / release_id).is_file() and not self.lacks_contract(old)
                 and self.healthy_at(self.releases / release_id)):
             say(f"Production already active: {release_id}.")
             return
@@ -387,6 +401,7 @@ process.exit(result.status === null ? 1 : result.status);"""
         interrupted = self.pending()
         if interrupted and interrupted["operation"] == "deploy" and not interrupted["contract"]:
             # Remove the interrupted release only. If the release before it does not work, continue to previous.
+            self.barrier(interrupted["current"])
             self.restore(interrupted)
             if self.restart(self.releases / interrupted["current"]):
                 # A second click must not go back one more version.

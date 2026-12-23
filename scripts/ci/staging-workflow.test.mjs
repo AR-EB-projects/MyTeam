@@ -142,10 +142,12 @@ describe("CI on master", () => {
       mkdirSync(join(root, "src"));
       writeFileSync(join(root, "src", "fixture.ts"), `process.env.NEW_SETTING; process.env.DATABASE_URL;
 process.env["BRACKET_SETTING"]; const { PICKED_SETTING, OTHER: renamed } = process.env;`);
+      mkdirSync(join(root, "src", "lib"));
+      writeFileSync(join(root, "src", "lib", "irispay.ts"), 'const read = (name) => process.env[name]; read("HELPER_SETTING");');
       writeFileSync(join(root, "npm"), `#!/bin/bash
 set -eu
 [[ $* == 'run build' && $DATABASE_URL == fixed && $NEW_SETTING == myteam-build-setting-marker-NEW_SETTING ]]
-[[ $BRACKET_SETTING == *-BRACKET_SETTING && $PICKED_SETTING == *-PICKED_SETTING ]]
+[[ $HELPER_SETTING == *-HELPER_SETTING && $BRACKET_SETTING == *-BRACKET_SETTING && $PICKED_SETTING == *-PICKED_SETTING ]]
 [[ $APP_ENV == phase2b-normal-build-marker-073 && $VAPID_PRIVATE_KEY == myteam-build-setting-marker-VAPID_PRIVATE_KEY ]]
 mkdir .next
 printf '%s' '${leak ? "myteam-build-setting-marker-NEW_SETTING" : "no marker"}' > .next/file.bin
