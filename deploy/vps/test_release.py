@@ -60,7 +60,10 @@ class ReleaseTests(unittest.TestCase):
         self.hashes.chmod(0o600)
         self.calls = []
         self.bad = set()
+        self.bad_pages = {}
         self.running = None
+        self.now = 0
+        self.ready_at = 0
         self.migrations = []
         self.fail_migration = False
         self.fail_seed = False
@@ -69,9 +72,12 @@ class ReleaseTests(unittest.TestCase):
         self.fail_watcher = False
         self.watcher = None
         self.manager = release.Releases(self.base, self.hashes, run=self.run_command,
-                                        sleep=lambda _: None, process_cwd=self.process_cwd,
+                                        sleep=self.advance, clock=lambda: self.now, process_cwd=self.process_cwd,
                                         cache_owner=(os.getuid(), os.getgid()), trial_path=self.base / "trial",
                                         config=self.config, sync_files=lambda: None)
+
+    def advance(self, seconds):
+        self.now += seconds
 
     def write_config(self, extra=""):
         self.config.write_text("".join(f"{name}={value}\n" for name, value in self.values.items()) + extra)
@@ -145,9 +151,16 @@ class ReleaseTests(unittest.TestCase):
                     raise subprocess.CalledProcessError(1, args)
                 self.seeded = True
         if args[0].endswith("curl"):
-            if not self.running:
+            if not self.running or self.now < self.ready_at:
                 raise subprocess.CalledProcessError(1, args)
-            return json.dumps({"status": "unavailable" if self.running in self.bad else "ok"})
+            if args[-1].endswith("/api/health"):
+                return json.dumps({"status": "unavailable" if self.running in self.bad else "ok"})
+            self.assertIn(args[-1], ("http://127.0.0.1:3003/", "http://127.0.0.1:3003/admin/login"))
+            self.assertIn("--max-filesize", args)
+            self.assertIn("--output", args)
+            self.assertIn("/dev/null", args)
+            self.assertNotIn("--location", args)
+            return self.bad_pages.get((self.running, args[-1]), "200")
         return None
 
     def process_cwd(self, _pid):
@@ -272,6 +285,16 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(release.Refusal, "No previous release"):
             self.manager.deploy(A)
 
+    def test_health_waits_for_slow_start(self):
+        self.upload(A)
+        self.ready_at = 118
+        self.manager.deploy(A)
+        self.assertEqual(self.running, A)
+        self.upload(B)
+        self.ready_at = self.now + 121
+        with self.assertRaises(release.Refusal):
+            self.manager.deploy(B)
+
     def test_manifest_and_checksum(self):
         with self.assertRaises(release.Refusal):
             self.manager.upload(A, "0" * 64, io.BytesIO(b"invalid"))
@@ -329,6 +352,20 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.running, A)
         self.assertEqual(self.manager.pointer("previous"), B)
         self.assertFalse(self.manager.trial_path.exists())
+
+    def test_page_failure_restores_previous_release(self):
+        self.upload(A)
+        self.manager.deploy(A)
+        for path, code in (("/", "500"), ("/admin/login", "302")):
+            with self.subTest(path=path, code=code):
+                self.upload(B)
+                self.bad_pages = {(B, "http://127.0.0.1:3003" + path): code}
+                with self.assertRaisesRegex(release.Refusal, "restored"):
+                    self.manager.deploy(B)
+                self.assertEqual(self.running, A)
+                self.assertEqual(self.manager.pointer("current"), A)
+                self.assertFalse(self.manager.flag.exists())
+                self.assertFalse((self.base / "releases" / B).exists())
 
     def test_contract(self):
         self.upload(A)

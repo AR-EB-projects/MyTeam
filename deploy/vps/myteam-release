@@ -206,13 +206,14 @@ def command(*args, capture=False, timeout=660):
 
 
 class Releases:
-    def __init__(self, base, hashes, run=command, sleep=time.sleep, process_cwd=None,
+    def __init__(self, base, hashes, run=command, sleep=time.sleep, clock=time.monotonic, process_cwd=None,
                  cache_owner=("myteam-staging", "myteam-staging"), trial_path=Path("/run/myteam-staging-trial"),
                  config=None, sync_files=os.sync):
         self.base = base
         self.hashes = hashes
         self.run = run
         self.sleep = sleep
+        self.clock = clock
         self.process_cwd = process_cwd or (lambda pid: Path(f"/proc/{pid}/cwd").resolve(strict=True))
         self.releases = base / "releases"
         self.uploads = base / "uploads"
@@ -399,19 +400,23 @@ class Releases:
 
     def healthy(self, release_id):
         expected = self.releases / release_id
-        for attempt in range(30):
+        deadline = self.clock() + 120
+        while self.clock() < deadline:
             try:
                 pid = self.run("/usr/bin/systemctl", "show", "--property=MainPID", "--value", SERVICE, capture=True, timeout=5).strip()
                 if pid.isdigit() and int(pid) > 1:
                     cwd = self.process_cwd(pid)
-                    body = self.run("/usr/bin/curl", "--fail", "--silent", "--max-time", "2", "--max-filesize", "4096",
+                    body = self.run("/usr/bin/curl", "--disable", "--fail", "--silent", "--max-time", "2", "--max-filesize", "4096",
                                     "http://127.0.0.1:3003/api/health", capture=True, timeout=4)
                     if cwd == expected and json.loads(body) == {"status": "ok"}:
-                        return True
+                        if all(self.run("/usr/bin/curl", "--disable", "--silent", "--max-time", "2",
+                                        "--max-filesize", "1048576", "--output", "/dev/null",
+                                        "--write-out", "%{http_code}", f"http://127.0.0.1:3003{path}",
+                                        capture=True, timeout=4) == "200" for path in ("/", "/admin/login")):
+                            return True
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
-            if attempt < 29:
-                self.sleep(2)
+            self.sleep(2)
         return False
 
     def systemctl(self, action, unit=SERVICE):
