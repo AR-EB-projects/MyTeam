@@ -1,0 +1,8 @@
+#!/bin/bash
+# Run only from the trusted workflow checkout.
+set -euo pipefail
+export LC_ALL=C
+source "$(dirname -- "$(realpath -- "$0")")/staging-ssh.sh"
+setup_staging_ssh
+read_status >&2
+printf '%s\n' "$current" "$maintenance" "$active"

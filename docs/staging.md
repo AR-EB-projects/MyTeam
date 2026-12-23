@@ -18,12 +18,16 @@ Python handles release checks and locks. Bash handles the gate, installer and bu
 
 ## Show a version on staging
 
+Each push to `master` starts **Show on staging**. New migrations on master can run on staging. Wait for the staging and CI results before you release to production.
+
+To show an open pull request or to build master again:
+
 1. Open **Actions** in GitHub. Select **Show on staging** and then **Run workflow**.
 2. Select the `master` branch. In `pr`, enter the number of an open pull request to `master` in this repository. Leave `pr` empty to show current `master`.
-3. Select `allow_database_changes` only if you accept new database migrations. A migration can make database recovery necessary (step 13). Changes to existing migrations always cause a refusal.
+3. For a pull request, select `allow_database_changes` only if you accept new database migrations. A migration can make database recovery necessary (step 13). Changes to existing migrations always cause a refusal.
 4. Click **Run workflow**. Wait for the jobs to finish. Read the staging summary and open `https://staging.myteam7.com` with the staging password.
 
-The workflow reads the current master and pull request commit SHAs. It uses Git to merge these two commits. The build job makes the same merge and checks its SHA before the build. Later changes to master or the pull request do not change the selected commits. Resolve merge conflicts before you run the workflow again. Forks and closed pull requests cause a refusal. A successful summary shows the selected version and commit. Production does not change.
+The workflow reads the current master and pull request commit SHAs. It uses Git to merge these two commits. The build job makes the same merge and checks its SHA before the build. Later changes to master or the pull request do not change the selected commits. Resolve merge conflicts before you run the workflow again. Forks and closed pull requests cause a refusal. A successful summary shows the selected version, commit and release ID. Use the ID for current master in [Release to production](release.md). For a pull request, merge it first and use the new master release ID. Production does not change.
 
 If a run fails, find the job that failed.
 

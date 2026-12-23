@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 SENDER = Path(__file__).with_name("send-release")
+STATUS = Path(__file__).with_name("staging-status")
 COMMIT = "a" * 40
 ID = "20260101-0001-" + COMMIT[:12]
 OTHER = "20260101-0000-" + "b" * 12
@@ -116,6 +117,26 @@ class SenderTests(unittest.TestCase):
     def test_normal_deploy(self):
         calls, _ = self.send()
         self.assertEqual(calls, ["status", f"upload {ID} {self.digest}", f"deploy {ID}", "status", "curl"])
+
+    def test_release_output_only_after_confirmation(self):
+        output = self.base / "github-output"
+        self.env["GITHUB_OUTPUT"] = str(output)
+        self.set_state(code="200")
+        self.send(success=False)
+        self.assertFalse(output.exists())
+        self.set_state(current=ID)
+        self.send()
+        self.assertEqual(output.read_text(), f"release={ID}\n")
+
+    def test_read_only_status(self):
+        self.set_state(current=ID, maintenance="yes", candidate=ID, operation="deploy", active="no")
+        result = subprocess.run([STATUS], env=self.env, text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f"{ID}\nyes\nno\n")
+        self.assertNotIn(KEY, result.stdout + result.stderr)
+        state = json.loads(self.state.read_text())
+        self.assertEqual(state["calls"], ["status"])
+        self.assertFalse(Path(state["key_file"]).exists())
 
     def test_same_id_active_and_pending(self):
         self.set_state(current=ID)

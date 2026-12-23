@@ -1,8 +1,14 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { load } from "js-yaml";
 import { describe, expect, it } from "vitest";
 
-const workflow = load(readFileSync(new URL("../../.github/workflows/staging.yml", import.meta.url), "utf8"));
+const workflowDir = new URL("../../.github/workflows/", import.meta.url);
+const workflows = Object.fromEntries(readdirSync(workflowDir)
+  .filter((name) => /\.ya?ml$/.test(name))
+  .map((name) => [name, load(readFileSync(new URL(name, workflowDir), "utf8"))]));
+const workflow = workflows["staging.yml"];
+const ci = workflows["ci.yml"];
+const release = workflows["release.yml"];
 const secretExpression = /\$\{\{[^}]*\bsecrets\b/i;
 const hasSecret = (value) => typeof value === "string" && (secretExpression.test(value) || value === "secrets");
 
@@ -15,8 +21,9 @@ function contains(value, predicate) {
 }
 
 describe("staging workflow security", () => {
-  it("only accepts workflow_dispatch", () => {
-    expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);
+  it("accepts manual runs and pushes to master", () => {
+    expect(Object.keys(workflow.on)).toEqual(["push", "workflow_dispatch"]);
+    expect(workflow.on.push.branches).toEqual(["master"]);
   });
 
   it("only exposes secrets in deploy", () => {
@@ -60,8 +67,8 @@ describe("staging workflow security", () => {
       GH_TOKEN: "${{ github.token }}",
       REPOSITORY: "${{ github.repository }}",
       WORKFLOW_REF: "${{ github.ref }}",
-      PR_NUMBER: "${{ inputs.pr }}",
-      ALLOW_DATABASE_CHANGES: "${{ inputs.allow_database_changes }}",
+      PR_NUMBER: "${{ inputs.pr || '' }}",
+      ALLOW_DATABASE_CHANGES: "${{ inputs.allow_database_changes || false }}",
     });
     const build = workflow.jobs.build;
     expect(build.permissions).toEqual({ contents: "read" });
@@ -83,7 +90,100 @@ describe("staging workflow security", () => {
       .toBe("${{ needs.resolve.outputs.commit }}");
   });
 
-  it("passes expression values through the environment instead of run scripts", () => {
-    expect(contains(workflow, (key, value) => key === "run" && /\$\{\{/.test(value))).toBe(false);
+  it("uses the trusted sender release ID in the summary", () => {
+    const summary = workflow.jobs.deploy.steps.find((step) => step.name === "Staging summary");
+    expect(summary.env.RELEASE).toBe("${{ steps.send.outputs.release }}");
+    expect(summary.run).toContain("Release to production");
+  });
+});
+
+
+describe("CI on master", () => {
+  it("runs all jobs on the merged commit and skips only PR-base checks", () => {
+    expect(Object.keys(ci.on)).toContain("push");
+    expect(ci.on.push?.["branches-ignore"]).toBeUndefined();
+    expect(ci.on.push.branches).toEqual(["**"]);
+    expect(Object.keys(ci.jobs)).toEqual(["basic", "build", "migrations", "db-tests", "e2e"]);
+    for (const [name, job] of Object.entries(ci.jobs)) {
+      if (name !== "basic") {
+        expect(job.if).toBe("github.event_name == 'pull_request' || github.ref == 'refs/heads/master'");
+      }
+      const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+      expect(checkout.with?.ref).toBeUndefined();
+    }
+    const migrations = ci.jobs.migrations.steps;
+    for (const name of ["Create the base database", "Check for new schema drift", "Check new migrations for contract statements"]) {
+      expect(migrations.find((step) => step.name === name).if).toContain("github.event_name == 'pull_request'");
+    }
+    expect(migrations.find((step) => step.name === "Apply all migrations to an empty database").if).toBeUndefined();
+    expect(ci.concurrency.group).toContain("github.sha");
+    expect(ci.concurrency["cancel-in-progress"]).toBe("${{ github.ref != 'refs/heads/master' }}");
+    expect(contains(ci, hasSecret)).toBe(false);
+  });
+});
+
+describe("production release workflow", () => {
+  it("replaces the push deployment with a manual workflow", () => {
+    expect(workflows["deploy.yml"]).toBeUndefined();
+    expect(release.name).toBe("Release to production");
+    expect(Object.keys(release.on)).toEqual(["workflow_dispatch"]);
+    expect(release.on.workflow_dispatch.inputs.release).toMatchObject({ required: true, type: "string" });
+    expect(release.concurrency).toEqual({ group: "myteam-prod-deploy", "cancel-in-progress": false });
+    expect(release.permissions).toEqual({});
+    expect(release.jobs.deploy.needs).toBe("verify");
+  });
+
+  it("only provides the staging key to verification and the VPS secrets to deploy", () => {
+    const { jobs, ...topLevel } = release;
+    const { verify, deploy, ...otherJobs } = jobs;
+    expect(contains({ topLevel, otherJobs }, hasSecret)).toBe(false);
+    const { steps: verifySteps, ...verifySettings } = verify;
+    expect(contains(verifySettings, hasSecret)).toBe(false);
+    const verification = verifySteps.filter((step) => contains(step, hasSecret));
+    expect(verification.map((step) => step.id)).toEqual(["verify"]);
+    expect(Object.values(verification[0].env).filter(hasSecret)).toEqual(["${{ secrets.STAGING_SSH_KEY }}"]);
+    expect(verification[0].env.ACTOR).toBe("${{ github.actor }}");
+    expect(verification[0].env.TRIGGERING_ACTOR).toBe("${{ github.triggering_actor }}");
+    const { steps, ...deploySettings } = deploy;
+    expect(contains(deploySettings, hasSecret)).toBe(false);
+    expect(steps.filter((step) => contains(step, hasSecret)).map((step) => step.name)).toEqual([
+      "Start SSH agent", "Deploy on VPS",
+    ]);
+    expect(steps[0].env.VERIFIED_ATTEMPT).toBe("${{ needs.verify.outputs.attempt }}");
+    expect(steps[0].run).toContain("GITHUB_RUN_ATTEMPT");
+    expect(steps.find((step) => step.name === "Start SSH agent").with["ssh-private-key"])
+      .toBe("${{ secrets.VPS_SSH_KEY }}");
+    const deployStep = steps.find((step) => step.name === "Deploy on VPS");
+    expect(deployStep.env).toEqual({
+      VPS_PORT: "${{ secrets.VPS_PORT }}", VPS_USER: "${{ secrets.VPS_USER }}", VPS_HOST: "${{ secrets.VPS_HOST }}",
+      EXPECTED_COMMIT: "${{ needs.verify.outputs.commit }}",
+    });
+    expect(deployStep.run).toContain("HostKeyAlias=staging.myteam7.com");
+    for (const [name, otherWorkflow] of Object.entries(workflows)) {
+      if (name !== "release.yml") {
+        expect(contains(otherWorkflow, (value) => typeof value === "string" && /\$\{\{[^}]*\bsecrets\b[^}]*VPS_/i.test(value))).toBe(false);
+      }
+    }
+  });
+
+  it("uses only trusted checkouts, pinned actions and no dependency cache", () => {
+    for (const job of Object.values(release.jobs)) {
+      expect(job["runs-on"]).toBe("ubuntu-24.04");
+      expect(job.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with).toEqual({
+        ref: "${{ github.workflow_sha }}", "persist-credentials": false,
+      });
+      expect(contains(job.steps, (value) => typeof value === "string" && (/^actions\/cache(?:[\/@]|$)/.test(value) || value === "cache"))).toBe(false);
+    }
+    for (const current of Object.values(workflows)) {
+      for (const job of Object.values(current.jobs)) {
+        for (const step of job.steps) {
+          if (step.uses) expect(step.uses).toMatch(/@[0-9a-f]{40}$/);
+        }
+      }
+    }
+  });
+
+  it("passes expression values through the environment in all workflows", () => {
+    expect(contains(workflows, (key, value) => key === "run" && /\$\{\{/.test(value))).toBe(false);
   });
 });

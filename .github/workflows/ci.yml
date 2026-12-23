@@ -1,12 +1,12 @@
 name: CI
 
-# Basic checks on each pushed branch. Full checks on each pull request to master.
+# Basic checks on each pushed branch. Full checks on master and pull requests to master.
 # The workflow has no secrets and only read access. Each database is a temporary
 # PostgreSQL 18 container on the GitHub runner. Nothing connects to the VPS.
 on:
   push:
-    branches-ignore:
-      - master
+    branches:
+      - '**'
   pull_request:
     branches:
       - master
@@ -15,8 +15,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}-${{ github.ref == 'refs/heads/master' && github.sha || 'latest' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 env:
   NEXT_TELEMETRY_DISABLED: "1"
@@ -53,7 +53,7 @@ jobs:
 
   build:
     name: build
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -79,7 +79,7 @@ jobs:
 
   migrations:
     name: migrations
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -108,21 +108,28 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Create the base database
-        run: docker exec ${{ job.services.postgres.id }} psql -U ci -d myteam_ci -c "CREATE DATABASE myteam_ci_base"
+        if: github.event_name == 'pull_request'
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: docker exec "$POSTGRES_CONTAINER" psql -U ci -d myteam_ci -c "CREATE DATABASE myteam_ci_base"
       - name: Apply all migrations to an empty database
         run: npx prisma migrate deploy
       - name: Check for new schema drift
+        if: github.event_name == 'pull_request'
         env:
+          BASE_REF: ${{ github.base_ref }}
           HEAD_DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/myteam_ci?sslmode=disable
           BASE_DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/myteam_ci_base?sslmode=disable
-        run: node scripts/ci/check-migration-drift.mjs origin/${{ github.base_ref }}
+        run: node scripts/ci/check-migration-drift.mjs "origin/$BASE_REF"
       - name: Check new migrations for contract statements
-        if: ${{ !cancelled() }}
-        run: node scripts/ci/check-migration-safety.mjs origin/${{ github.base_ref }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: node scripts/ci/check-migration-safety.mjs "origin/$BASE_REF"
 
   db-tests:
     name: db-tests
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -173,7 +180,7 @@ jobs:
 
   e2e:
     name: e2e
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     services:
