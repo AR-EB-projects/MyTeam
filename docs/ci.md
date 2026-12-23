@@ -16,7 +16,7 @@ Each push to `master` starts **Show on staging**. You can also start this workfl
 | `db-tests` | Push to master or pull request | The database tests, `test:finance-concurrency` and `test:training-migration` on PostgreSQL 18 |
 | `e2e` | Push to master or pull request | Playwright tests of the production build on PostgreSQL 18 with synthetic data, at 375 px and 1440 px |
 
-CI tests each commit pushed to master. A later master push does not cancel the CI run for an earlier commit. The [production release](release.md) requires all five jobs of the CI push run for current master to finish with success.
+CI tests each commit pushed to master. A later master push does not cancel the CI run for an earlier commit. The [production release](release.md) requires all five jobs of the CI push run for current master to finish with success. **Offer release** checks staging and CI when either workflow ends. It adds a release comment to the last merged pull request when the release is ready. **Approve release** checks the checkbox edit and calls the release workflow.
 
 Each database is a temporary `postgres:18` service container on the GitHub runner. The connection uses `sslmode=disable`, because `src/lib/db.ts` adds `sslmode=require` when the URL has no `sslmode`.
 

@@ -12,6 +12,8 @@ const workflows = Object.fromEntries(readdirSync(workflowDir)
 const workflow = workflows["staging.yml"];
 const ci = workflows["ci.yml"];
 const release = workflows["release.yml"];
+const offer = workflows["offer-release.yml"];
+const approve = workflows["approve-release.yml"];
 const secretExpression = /\$\{\{[^}]*\bsecrets\b/i;
 const hasSecret = (value) => typeof value === "string" && (secretExpression.test(value) || value === "secrets");
 
@@ -126,20 +128,27 @@ describe("CI on master", () => {
 });
 
 describe("production release workflow", () => {
-  it("replaces the push deployment with a manual workflow", () => {
+  it("keeps the manual workflow and permits an explicit reusable call", () => {
     expect(workflows["deploy.yml"]).toBeUndefined();
     expect(release.name).toBe("Release to production");
-    expect(Object.keys(release.on)).toEqual(["workflow_dispatch"]);
+    expect(Object.keys(release.on)).toEqual(["workflow_dispatch", "workflow_call"]);
+    expect(release.on.workflow_call.inputs.release).toMatchObject({ required: true, type: "string" });
+    expect(Object.keys(release.on.workflow_call.secrets).sort()).toEqual(
+      ["STAGING_SSH_KEY", "VPS_HOST", "VPS_PORT", "VPS_SSH_KEY", "VPS_USER"]);
+    expect(Object.values(release.on.workflow_call.secrets).every((secret) => secret.required === true)).toBe(true);
     expect(release.on.workflow_dispatch.inputs.release).toMatchObject({ required: true, type: "string" });
-    expect(release.concurrency).toEqual({ group: "myteam-prod-deploy", "cancel-in-progress": false });
+    expect(release.concurrency).toBeUndefined();
+    expect(release.jobs.deploy.concurrency).toEqual({ group: "myteam-prod-deploy", "cancel-in-progress": false, queue: "max" });
+    expect(approve.concurrency).toBeUndefined();
+    expect(approve.jobs.release.concurrency).toBeUndefined();
     expect(release.permissions).toEqual({});
     expect(release.jobs.deploy.needs).toBe("verify");
   });
 
-  it("only provides the staging key to verification and the VPS secrets to deploy", () => {
+  it("only provides the staging key to verification and the VPS secrets to the release path", () => {
     const { jobs, ...topLevel } = release;
     const { verify, deploy, ...otherJobs } = jobs;
-    expect(contains({ topLevel, otherJobs }, hasSecret)).toBe(false);
+    expect(contains({ ...topLevel, on: undefined, otherJobs }, hasSecret)).toBe(false);
     const { steps: verifySteps, ...verifySettings } = verify;
     expect(contains(verifySettings, hasSecret)).toBe(false);
     const verification = verifySteps.filter((step) => contains(step, hasSecret));
@@ -150,8 +159,12 @@ describe("production release workflow", () => {
     const { steps, ...deploySettings } = deploy;
     expect(contains(deploySettings, hasSecret)).toBe(false);
     expect(steps.filter((step) => contains(step, hasSecret)).map((step) => step.name)).toEqual([
-      "Start SSH agent", "Deploy on VPS",
+      "Verify again inside the deploy lock", "Start SSH agent", "Deploy on VPS",
     ]);
+    const recheck = steps.find((step) => step.name === "Verify again inside the deploy lock");
+    expect(recheck.run).toBe("python3 scripts/ci/verify_release.py --deploy");
+    expect(Object.values(recheck.env).filter(hasSecret)).toEqual(["${{ secrets.STAGING_SSH_KEY }}"]);
+    expect(steps.indexOf(recheck)).toBeLessThan(steps.findIndex((step) => step.name === "Start SSH agent"));
     expect(steps[0].env.VERIFIED_ATTEMPT).toBe("${{ needs.verify.outputs.attempt }}");
     expect(steps[0].run).toContain("GITHUB_RUN_ATTEMPT");
     expect(steps.find((step) => step.name === "Start SSH agent").with["ssh-private-key"])
@@ -163,7 +176,10 @@ describe("production release workflow", () => {
     });
     expect(deployStep.run).toContain("HostKeyAlias=staging.myteam7.com");
     for (const [name, otherWorkflow] of Object.entries(workflows)) {
-      if (name !== "release.yml") {
+      if (name === "approve-release.yml") {
+        expect(contains(otherWorkflow.jobs.check, hasSecret)).toBe(false);
+        expect(contains(otherWorkflow.jobs.result, hasSecret)).toBe(false);
+      } else if (name !== "release.yml") {
         expect(contains(otherWorkflow, (value) => typeof value === "string" && /\$\{\{[^}]*\bsecrets\b[^}]*VPS_/i.test(value))).toBe(false);
       }
     }
@@ -179,10 +195,60 @@ describe("production release workflow", () => {
     }
     for (const current of Object.values(workflows)) {
       for (const job of Object.values(current.jobs)) {
-        for (const step of job.steps) {
+        for (const step of job.steps ?? []) {
           if (step.uses) expect(step.uses).toMatch(/@[0-9a-f]{40}$/);
         }
       }
+    }
+  });
+
+  it("only offers releases from trusted master CI and staging completions", () => {
+    expect(offer.on).toEqual({ workflow_run: { workflows: ["CI", "Show on staging"], types: ["completed"], branches: ["master"] } });
+    expect(offer.permissions).toEqual({});
+    expect(offer.jobs.check.if).toContain("head_repository.full_name == github.repository");
+    expect(offer.jobs.check.if).toContain("head_branch == 'master'");
+    expect(offer.jobs.check.if).toContain("event == 'push'");
+    expect(offer.jobs.check.if).toContain("event == 'workflow_dispatch'");
+    expect(offer.concurrency.group).toContain(offer.jobs.check.if);
+    expect(offer.concurrency["cancel-in-progress"]).toBe(false);
+    expect(offer.jobs.check.permissions).toEqual({ contents: "read", actions: "read" });
+    expect(offer.jobs.post.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "write" });
+    expect(offer.jobs.post.needs).toBe("check");
+    expect(offer.jobs.post.if).toBe("needs.check.outputs.release != ''");
+    expect(contains(offer.jobs.post, hasSecret)).toBe(false);
+    expect(offer.jobs.check.steps.filter((step) => contains(step, hasSecret)).map((step) => step.id)).toEqual(["check"]);
+  });
+
+  it("checks a bot comment edit before it can call the release", () => {
+    expect(approve.on).toEqual({ issue_comment: { types: ["edited"] } });
+    expect(approve.permissions).toEqual({});
+    const { check, release: call, result } = approve.jobs;
+    expect(check.if).toContain("github.event.issue.pull_request");
+    expect(check.if).toContain("github.event.comment.user.login == 'github-actions[bot]'");
+    expect(check.if).toContain("<!-- myteam-production-release:");
+    expect(check.if).toContain("- [x] Release to production");
+    expect(check.if).toContain("github.run_attempt == 1");
+    expect(check.permissions).toEqual({ contents: "read", "pull-requests": "read" });
+    expect(call.needs).toBe("check");
+    expect(call.if).toBe("needs.check.outputs.allowed == 'true' && github.run_attempt == 1");
+    expect(call.uses).toBe("./.github/workflows/release.yml");
+    expect(call.with.release).toBe("${{ needs.check.outputs.release }}");
+    expect(call.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
+    expect(Object.keys(call.secrets).sort()).toEqual(Object.keys(release.on.workflow_call.secrets).sort());
+    for (const [name, value] of Object.entries(call.secrets)) {
+      expect(value).toBe("${{ secrets." + name + " }}");
+    }
+    expect(result.needs).toEqual(["check", "release"]);
+    expect(result.if).toContain("always()");
+    expect(result.if).toContain("github.run_attempt == 1");
+    expect(result.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "write" });
+    for (const job of [check, result, ...Object.values(offer.jobs)]) {
+      expect(job["runs-on"]).toBe("ubuntu-24.04");
+      expect(job.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with).toEqual({
+        ref: "${{ github.workflow_sha }}", "persist-credentials": false,
+      });
+      expect(contains(job.steps, (value) => typeof value === "string" && value.includes("github.event.comment"))).toBe(false);
+      expect(contains(job.steps, (value) => typeof value === "string" && value.includes("github.event.workflow_run"))).toBe(false);
     }
   });
 

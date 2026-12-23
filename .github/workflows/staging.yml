@@ -125,7 +125,7 @@ jobs:
           if [[ $RESULT == success ]]; then
             printf 'Staging now shows %s.\n\nRelease ID: `%s`\n' "$TITLE" "$RELEASE"
             if [[ -z $HEAD_SHA ]]; then
-              printf '\nWhen CI passes, enter this ID in **Release to production**.\n'
+              printf '\nWhen CI passes, use the release comment on the merged pull request. Use this ID in **Release to production** if there is no comment.\n'
             else
               printf '\nMerge the pull request and use the new master release ID.\n'
             fi
