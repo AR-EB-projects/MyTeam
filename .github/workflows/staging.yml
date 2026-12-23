@@ -1,6 +1,9 @@
 name: Show on staging
 
 on:
+  push:
+    branches:
+      - master
   workflow_dispatch:
     inputs:
       pr:
@@ -49,8 +52,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           WORKFLOW_REF: ${{ github.ref }}
-          PR_NUMBER: ${{ inputs.pr }}
-          ALLOW_DATABASE_CHANGES: ${{ inputs.allow_database_changes }}
+          PR_NUMBER: ${{ inputs.pr || '' }}
+          ALLOW_DATABASE_CHANGES: ${{ inputs.allow_database_changes || false }}
         run: python3 scripts/ci/resolve_staging.py
 
   build:
@@ -116,9 +119,16 @@ jobs:
           TITLE: ${{ needs.resolve.outputs.title }}
           COMMIT: ${{ needs.resolve.outputs.commit }}
           RESULT: ${{ steps.send.outcome }}
+          RELEASE: ${{ steps.send.outputs.release }}
+          HEAD_SHA: ${{ needs.resolve.outputs.head_sha }}
         run: |
           if [[ $RESULT == success ]]; then
-            printf 'Staging now shows %s.\n' "$TITLE"
+            printf 'Staging now shows %s.\n\nRelease ID: `%s`\n' "$TITLE" "$RELEASE"
+            if [[ -z $HEAD_SHA ]]; then
+              printf '\nWhen CI passes, enter this ID in **Release to production**.\n'
+            else
+              printf '\nMerge the pull request and use the new master release ID.\n'
+            fi
           else
             printf 'Could not confirm %s on staging. See the deploy log.\n' "$TITLE"
           fi >> "$GITHUB_STEP_SUMMARY"

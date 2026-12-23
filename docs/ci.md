@@ -4,17 +4,19 @@ GitHub Actions runs `.github/workflows/ci.yml`. The workflow has no secrets and 
 
 ## Show on staging
 
-The manual **Show on staging** workflow runs from `master`. It builds current `master` or merges the selected master and open pull request commits with Git. The resolve and build jobs fetch the exact commits into new Git repositories. The merge uses a fixed commit message, identity and dates. The resolve job checks migration changes in the merge result. The build job checks the merge SHA before it checks out the files. Each fetch uses a read-only token in its environment, also for a private repository. The build has no secrets or dependency cache. The deploy job sends the checked archive to staging only. The cleanup job deletes the artifact. See [Show a version on staging](staging.md#show-a-version-on-staging) for use and database recovery.
+Each push to `master` starts **Show on staging**. You can also start this workflow manually from `master`. It builds current `master` or merges the selected master and open pull request commits with Git. The resolve and build jobs fetch the exact commits into new Git repositories. The merge uses a fixed commit message, identity and dates. The resolve job checks migration changes in the merge result. The build job checks the merge SHA before it checks out the files. Each fetch uses a read-only token in its environment, also for a private repository. The build has no secrets or dependency cache. The deploy job sends the checked archive to staging only. The cleanup job deletes the artifact. See [Show a version on staging](staging.md#show-a-version-on-staging) for use and database recovery.
 
 ## Jobs
 
 | Job | When | What it checks |
 | --- | --- | --- |
-| `basic` | Each push to a branch other than `master`, and each pull request to `master` | `npm ci`, `prisma generate`, lint, type check, unit tests, site URL check of the source |
-| `build` | Pull request | `npm run build` without a database or secrets, then the site URL check of the browser code |
-| `migrations` | Pull request | All migrations on an empty PostgreSQL 18 database, new schema drift, contract statements in new migrations |
-| `db-tests` | Pull request | The database tests, `test:finance-concurrency` and `test:training-migration` on PostgreSQL 18 |
-| `e2e` | Pull request | Playwright tests of the production build on PostgreSQL 18 with synthetic data, at 375 px and 1440 px |
+| `basic` | Each branch push and each pull request to `master` | `npm ci`, `prisma generate`, lint, type check, unit tests, site URL check of the source |
+| `build` | Push to master or pull request | `npm run build` without a database or secrets, then the site URL check of the browser code |
+| `migrations` | Push to master or pull request | All migrations on an empty PostgreSQL 18 database. On pull requests, also check new schema drift and contract statements in new migrations. |
+| `db-tests` | Push to master or pull request | The database tests, `test:finance-concurrency` and `test:training-migration` on PostgreSQL 18 |
+| `e2e` | Push to master or pull request | Playwright tests of the production build on PostgreSQL 18 with synthetic data, at 375 px and 1440 px |
+
+CI tests each commit pushed to master. A later master push does not cancel the CI run for an earlier commit. The [production release](release.md) requires all five jobs of the CI push run for current master to finish with success.
 
 Each database is a temporary `postgres:18` service container on the GitHub runner. The connection uses `sslmode=disable`, because `src/lib/db.ts` adds `sslmode=require` when the URL has no `sslmode`.
 
@@ -39,7 +41,7 @@ Put `-- myteam: contract-approved` on a separate line outside quoted text and bl
 
 ## Site URL check
 
-One build runs on staging and production. Next.js puts `NEXT_PUBLIC_*` values into the build. `scripts/ci/check-site-urls.mjs` allows these values only in the metadata files `src/app/layout.tsx`, `src/app/robots.ts` and `src/app/sitemap.ts`. It refuses fixed `https://myteam7.com` URLs in the source and in the browser code. Server code that writes links reads `APP_BASE_URL` at runtime (`src/lib/appBaseUrl.ts`).
+Staging and production use separate builds of the same commit. `deploy/vps/build-release` makes the staging build. The VPS script builds the commit again for production. A later phase will use one build for both, so the build must not contain a fixed site address. Next.js puts `NEXT_PUBLIC_*` values into the build. `scripts/ci/check-site-urls.mjs` allows these values only in the metadata files `src/app/layout.tsx`, `src/app/robots.ts` and `src/app/sitemap.ts`. It refuses fixed `https://myteam7.com` URLs in the source and in the browser code. Server code that writes links reads `APP_BASE_URL` at runtime (`src/lib/appBaseUrl.ts`).
 
 ## Run the checks locally
 
