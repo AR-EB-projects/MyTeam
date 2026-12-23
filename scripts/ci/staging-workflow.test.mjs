@@ -56,6 +56,13 @@ describe("staging workflow security", () => {
       head_sha: "${{ steps.select.outputs.head_sha }}",
       title: "${{ steps.select.outputs.title }}",
     });
+    expect(resolve.steps.find((step) => step.id === "select").env).toEqual({
+      GH_TOKEN: "${{ github.token }}",
+      REPOSITORY: "${{ github.repository }}",
+      WORKFLOW_REF: "${{ github.ref }}",
+      PR_NUMBER: "${{ inputs.pr }}",
+      ALLOW_DATABASE_CHANGES: "${{ inputs.allow_database_changes }}",
+    });
     const build = workflow.jobs.build;
     expect(build.permissions).toEqual({ contents: "read" });
     const recreate = build.steps[1];

@@ -1,4 +1,5 @@
 """Resolve staging versions in temporary Git repositories. No network requests."""
+import base64
 import copy
 import os
 from pathlib import Path
@@ -125,7 +126,20 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 2)
 
     def test_fetch_does_not_store_credentials(self):
-        resolver.prepare(self.target, self.origin.as_uri(), "test-token", self.master, self.head)
+        original = subprocess.check_output
+        headers = {}
+
+        def record(command, **options):
+            name = next(item for item in command if item in ("init", "fetch", "merge-tree", "commit-tree"))
+            headers[name] = options["env"].get("GIT_CONFIG_VALUE_0")
+            self.assertNotIn("test-token", " ".join(map(str, command)))
+            return original(command, **options)
+
+        with patch("subprocess.check_output", record):
+            resolver.prepare(self.target, self.origin.as_uri(), "test-token", self.master, self.head)
+        expected = base64.b64encode(b"x-access-token:test-token").decode()
+        self.assertEqual(headers, {"init": None, "fetch": f"AUTHORIZATION: basic {expected}",
+                                   "merge-tree": None, "commit-tree": None})
         config = (self.target / ".git/config").read_text()
         self.assertNotIn("extraheader", config)
         self.assertNotIn("credential", config)
@@ -157,6 +171,11 @@ class ResolveTests(unittest.TestCase):
                     self.resolve()
         self.assertFalse(self.target.exists())
 
+    def test_unknown_pr_has_clear_message(self):
+        with patch("subprocess.check_output", side_effect=subprocess.CalledProcessError(1, "gh")):
+            with self.assertRaisesRegex(resolver.Refusal, "Check the pull request number"):
+                resolver.api("repos/owner/repo/pulls/999")
+
     def test_conflict(self):
         self.write("shared.txt", "PR\n")
         self.update_head()
@@ -187,8 +206,26 @@ class ResolveTests(unittest.TestCase):
         self.write("docs with spaces\nand newline.md", "text\n")
         self.update_head()
         self.resolve(target=self.root / "ordinary")
-        migration = "prisma/migrations/new with spaces\nand newline/migration.sql"
-        self.write(migration, "new SQL\n")
+        ordinary = self.head
+        for name in ("new\nline", "new space"):
+            with self.subTest(name=name):
+                self.write(f"prisma/migrations/{name}/migration.sql", "new SQL\n")
+                self.update_head()
+                with self.assertRaisesRegex(resolver.Refusal, "unsupported character"):
+                    self.resolve(allow=True, target=self.root / name.replace("\n", "-"))
+                self.git("reset", "--hard", ordinary)
+        self.write("prisma/migrations/new/migration.sql", "new SQL\n")
+        self.update_head()
+        with self.assertRaisesRegex(resolver.Refusal, "step 13"):
+            self.resolve()
+        self.resolve(allow=True, target=self.root / "allowed")
+
+    def test_file_moved_into_migrations_needs_opt_in(self):
+        self.advance_master("draft.sql", "draft SQL\n" * 20)
+        self.git("merge", "--no-edit", "master")
+        target = self.origin / "prisma/migrations/moved/migration.sql"
+        target.parent.mkdir(parents=True)
+        (self.origin / "draft.sql").rename(target)
         self.update_head()
         with self.assertRaisesRegex(resolver.Refusal, "step 13"):
             self.resolve()

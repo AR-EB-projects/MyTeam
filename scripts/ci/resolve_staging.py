@@ -24,7 +24,10 @@ def sha(value):
 
 
 def api(path):
-    return json.loads(subprocess.check_output(["gh", "api", path], timeout=15))
+    try:
+        return json.loads(subprocess.check_output(["gh", "api", path], timeout=15))
+    except subprocess.CalledProcessError as error:
+        raise Refusal("GitHub did not return the requested data. Check the pull request number and try again.") from error
 
 
 def git(directory, *args, extra_env=None):
@@ -76,9 +79,12 @@ def check_files(directory, master, commit, allow_database_changes):
     migrations = []
     for status, name in zip(changes[::2], changes[1::2]):
         if name == b"prisma/migrations" or name.startswith(b"prisma/migrations/"):
-            migrations.append(status)
-    require(all(status == b"A" for status in migrations),
+            migrations.append((status, name))
+    require(all(status == b"A" for status, _ in migrations),
             "An existing migration changed. Keep existing migrations and add a new migration.")
+    # The release archive check refuses control characters. Refuse them before the build.
+    require(all(re.fullmatch(rb"[A-Za-z0-9_./-]+", name) for _, name in migrations),
+            "A new migration file name has an unsupported character.")
     require(not migrations or allow_database_changes,
             "Database changes require allow_database_changes. The owner may need to recover the staging database (docs/staging.md step 13).")
 
