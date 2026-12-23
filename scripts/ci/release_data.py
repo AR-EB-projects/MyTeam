@@ -1,0 +1,114 @@
+"""Read GitHub release data and check production deploy history."""
+import json
+import re
+import subprocess
+
+RELEASERS = {"atanasraev", "emilbankov"}
+RELEASE_PATTERN = r"[0-9]{8}-[0-9]{4}-[0-9a-f]{12}"
+
+
+class Refusal(Exception):
+    pass
+
+
+class ReadError(Exception):
+    pass
+
+
+class MissingData(ReadError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise Refusal(message)
+
+
+def api(path):
+    try:
+        result = subprocess.run(["gh", "api", "--method", "GET", path], capture_output=True,
+                                text=True, check=True, timeout=30)
+        return json.loads(result.stdout)
+    except subprocess.CalledProcessError as error:
+        if "(HTTP 404)" in error.stderr:
+            raise MissingData("GitHub data is missing.") from error
+        raise ReadError("Cannot read GitHub data. Check the CI run and try again.") from error
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        raise ReadError("Cannot read GitHub data. Check the CI run and try again.") from error
+
+
+WORKFLOWS = (("release.yml", "workflow_dispatch", "deploy"),
+             ("approve-release.yml", "issue_comment", "release / deploy"))
+
+
+def complete(data, key):
+    items = data[key]
+    if data["total_count"] != len(items):
+        raise MissingData("GitHub list is incomplete.")
+    return items
+
+
+def workflow_runs(path, get):
+    data = get(path)
+    count = data["total_count"]
+    if count >= 1000:
+        raise MissingData("GitHub run list reached its search limit.")
+    items = data["workflow_runs"]
+    for page in range(2, (count + 99) // 100 + 1):
+        next_page = get(f"{path}&page={page}")
+        if next_page["total_count"] != count:
+            raise MissingData("GitHub run list changed during the read.")
+        items.extend(next_page["workflow_runs"])
+    if len(items) != count or len({run["id"] for run in items}) != count:
+        raise MissingData("GitHub run list is incomplete.")
+    return items
+
+
+def deployments(root, get, commit=None):
+    """Include previous attempts and deploy jobs whose caller is still running."""
+    for workflow, event, name in WORKFLOWS:
+        query = f"event={event}&branch=master&per_page=100"
+        if commit:
+            query += f"&head_sha={commit}"
+        runs = workflow_runs(f"{root}/actions/workflows/{workflow}/runs?{query}", get)
+        for run in runs:
+            if run["event"] != event or run["head_branch"] != "master":
+                continue
+            if commit and run["head_sha"] != commit:
+                continue
+            jobs = complete(get(f"{root}/actions/runs/{run['id']}/jobs?filter=all&per_page=100"), "jobs")
+            for job in jobs:
+                if job["name"] == name:
+                    yield run, job
+
+
+def last_production(root, get):
+    try:
+        successful = [(job["completed_at"], run["head_sha"]) for run, job in deployments(root, get)
+                      if job["status"] == "completed" and job["conclusion"] == "success"]
+    except MissingData:
+        return None
+    if not successful:
+        return None
+    if any(not date or not re.fullmatch(r"[0-9a-f]{40}", commit) for date, commit in successful):
+        raise ReadError("Invalid production deploy data.")
+    date = max(date for date, _ in successful)
+    commits = {commit for completed, commit in successful if completed == date}
+    return commits.pop() if len(commits) == 1 else None
+
+
+def deploy_started(job):
+    if job["conclusion"] == "skipped":
+        return False
+    return any(step["name"] == "Deploy on VPS" and step.get("conclusion") != "skipped"
+               and step.get("started_at") for step in job["steps"])
+
+
+def guard_deploy(root, commit, run_id, get):
+    """Run inside the production deploy lock, before any production secret is used."""
+    created = get(f"{root}/actions/runs/{run_id}")["created_at"]
+    for _, job in deployments(root, get, commit):
+        require(job["conclusion"] != "success", "This commit is already in production.")
+        if deploy_started(job):
+            require(job["completed_at"] and job["completed_at"] < created,
+                    "A deployment started while this release was pending. Check production and start a new release.")

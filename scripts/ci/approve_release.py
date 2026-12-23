@@ -1,0 +1,124 @@
+"""Check an exact checkbox edit and update only the same comment."""
+import json
+import os
+import re
+import subprocess
+import sys
+
+from release_data import (RELEASERS, RELEASE_PATTERN, ReadError, Refusal, api,
+                          complete, deploy_started, require)
+
+MARKER = "<!-- myteam-production-release:"
+BOX = "- [ ] Release to production"
+TICK = "- [x] Release to production"
+BOT = "github-actions[bot]"
+RESULT_PREFIX = "Release result: "
+
+
+def marker(release):
+    return f"{MARKER} {release} -->"
+
+
+def read_event():
+    with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
+        return json.load(file)
+
+
+def approval(event):
+    comment = event["comment"]
+    require(event["action"] == "edited" and "pull_request" in event["issue"]
+            and comment["user"]["login"] == BOT, "This is not a release comment edit.")
+    old = event["changes"]["body"]["from"]
+    new = comment["body"]
+    markers = re.findall(rf"^{re.escape(MARKER)} ({RELEASE_PATTERN}) -->$", old, re.MULTILINE)
+    require(len(markers) == 1 and old.count(MARKER) == 1, "Invalid release marker.")
+    require(old.splitlines().count(BOX) == 1 and
+            len(re.findall(r"^\s*[-+*]\s+\[[ xX]\]", old, re.MULTILINE)) == 1,
+            "Expected one unticked release box.")
+    require(new == old.replace(BOX, TICK, 1), "Only the release box can change.")
+    require(type(comment["id"]) is int and comment["id"] > 0, "Invalid comment ID.")
+    return markers[0]
+
+
+def check_live(root, event, get):
+    release = approval(event)
+    comment = event["comment"]
+    current = get(f"{root}/issues/comments/{comment['id']}")
+    require(current["user"]["login"] == BOT and current["body"] == comment["body"]
+            and current["updated_at"] == comment["updated_at"],
+            "The release comment changed. Read the current comment.")
+    return release
+
+
+def authorized(actor, triggering_actor):
+    return actor.lower() in RELEASERS and triggering_actor.lower() in RELEASERS
+
+
+def write_comment(path, method, body):
+    subprocess.run(["gh", "api", "--method", method, path, "--input", "-"],
+                   input=json.dumps({"body": body}), text=True, capture_output=True, check=True, timeout=30)
+
+
+def finish(root, event, actor, result, run_url, get, write, started=False):
+    """Return false if a person changed the comment while this run was active."""
+    try:
+        check_live(root, event, get)
+    except Refusal:
+        return False
+    old = event["changes"]["body"]["from"]
+    lines = [line for line in old.splitlines() if not line.startswith(RESULT_PREFIX)]
+    if result == "success":
+        require(authorized(actor, actor), "Unexpected release owner.")
+        lines = [f"Released to production by {actor}. [Run]({run_url})" if line == BOX else line
+                 for line in lines]
+    else:
+        reason = ("failed during release: check production before you try again" if started
+                  else "refused before any change")
+        lines.append(f"{RESULT_PREFIX}{reason}. [Run]({run_url})")
+    write(f"{root}/issues/comments/{event['comment']['id']}", "PATCH", "\n".join(lines))
+    return True
+
+
+def production_started(root, run_id, attempt, get):
+    # If the jobs cannot be read, use the failure class that requires a production check.
+    try:
+        jobs = complete(get(f"{root}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"), "jobs")
+        deploy = [job for job in jobs if job["name"] == "release / deploy"]
+        if deploy:
+            return any(deploy_started(job) for job in deploy)
+        # A failed verification can leave no deploy job in the API response.
+        return not any(job["name"] == "release / verify" and job["conclusion"] == "failure"
+                       for job in jobs)
+    except (ReadError, KeyError, TypeError):
+        return True
+
+
+def main():
+    try:
+        root = f"repos/{os.environ['REPOSITORY']}"
+        event = read_event()
+        actor = os.environ["ACTOR"]
+        if sys.argv[1:] == ["--finish"]:
+            result = os.environ["RELEASE_RESULT"]
+            run_id, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
+            started = result not in ("success", "skipped") and production_started(root, run_id, attempt, api)
+            url = f"https://github.com/{os.environ['REPOSITORY']}/actions/runs/{run_id}/attempts/{attempt}"
+            if not finish(root, event, actor, result, url, api, write_comment, started):
+                print("The comment changed. Read the run result and the current comment.")
+            return 0 if result == "success" else 1
+
+        release = check_live(root, event, api)
+        allowed = authorized(actor, os.environ["TRIGGERING_ACTOR"])
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            output.write(f"release={release}\nallowed={str(allowed).lower()}\n")
+    except Refusal as error:
+        print(f"Approval refused. {error}", file=sys.stderr)
+        return 1
+    except (ReadError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        print(f"Cannot process the release comment. {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

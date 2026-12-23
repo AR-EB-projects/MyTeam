@@ -1,11 +1,11 @@
 """Check production release verification with fake GitHub and staging data."""
 import copy
 from pathlib import Path
-import runpy
-from types import SimpleNamespace
+import sys
 import unittest
 
-verifier = SimpleNamespace(**runpy.run_path(str(Path(__file__).parents[2] / "scripts/ci/verify_release.py")))
+sys.path.insert(0, str(Path(__file__).parents[2] / "scripts/ci"))
+import verify_release as verifier
 REPO = "owner/repo"
 COMMIT = "a" * 40
 RELEASE = "20261223-1234-" + COMMIT[:12]
@@ -40,7 +40,7 @@ class VerifyTests(unittest.TestCase):
 
     def verify(self, **changes):
         args = dict(repository=REPO, ref="refs/heads/master", actor="AtanasRaev",
-                    triggering_actor="EMILBANKOV", release=RELEASE, get=self.api, status=self.staging)
+                    triggering_actor="EMILBANKOV", release=RELEASE, workflow_commit=COMMIT, get=self.api, status=self.staging)
         return verifier.verify(**dict(args, **changes))
 
     def test_success_and_case_insensitive_owners(self):
@@ -54,10 +54,18 @@ class VerifyTests(unittest.TestCase):
                                  ({"actor": "other"}, "owners"),
                                  ({"triggering_actor": "other"}, "owners"),
                                  ({"release": "bad"}, "format"),
-                                 ({"release": RELEASE + "\n"}, "format")):
+                                 ({"release": RELEASE + " extra"}, "format")):
             with self.subTest(changes=changes), self.assertRaisesRegex(verifier.Refusal, message):
                 self.verify(**changes)
         self.assertEqual(self.calls, [])
+
+    def test_release_spaces(self):
+        self.assertEqual(self.verify(release=" " + RELEASE + " "), COMMIT)
+
+    def test_old_workflow_commit(self):
+        with self.assertRaisesRegex(verifier.Refusal, "Workflow commit"):
+            self.verify(workflow_commit="b" * 40)
+        self.assertEqual(len(self.calls), 1)
 
     def test_id_must_match_master(self):
         with self.assertRaisesRegex(verifier.Refusal, "does not match current master"):
