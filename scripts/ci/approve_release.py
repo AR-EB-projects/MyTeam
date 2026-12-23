@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from release_data import (RELEASERS, RELEASE_PATTERN, ReadError, Refusal, api,
-                          deploy_started, deployments, require)
+                          complete, deploy_started, deployments, require)
 
 MARKER = "<!-- myteam-production-release:"
 BOX = "- [ ] Release to production"
@@ -87,18 +87,26 @@ def finish(root, event, actor, result, run_url, get, write, state="refused"):
     return True
 
 
-def production_state(root, commit, run_id, get):
-    """Use every deploy of this commit. Another run can release it while this run waits."""
+def production_state(root, commit, run_id, call_skipped, get):
+    """Return the state and the run that explains it. Another run can release the commit while this run waits."""
     try:
-        jobs = [(run["id"] == run_id, job) for run, job in deployments(root, get, commit)]
-        if any(own and deploy_started(job) for own, job in jobs):
-            return "failed"
-        if any(job["conclusion"] == "success" for _, job in jobs):
-            return "released"
-        return "failed" if any(deploy_started(job) for _, job in jobs) else "refused"
+        jobs = [(run["id"], job) for run, job in deployments(root, get, commit)]
+        own = [job for number, job in jobs if number == run_id]
+        if not own and not call_skipped:
+            # A missing deploy job is not proof. The failed check that comes before it is proof.
+            checks = complete(get(f"{root}/actions/runs/{run_id}/jobs?filter=all&per_page=100"), "jobs")
+            if not any(job["name"] == "release / verify" and job["conclusion"] == "failure" for job in checks):
+                return "failed", run_id
+        if any(deploy_started(job) for job in own):
+            return "failed", run_id
+        for state, found in (("released", lambda job: job["conclusion"] == "success"), ("failed", deploy_started)):
+            for number, job in jobs:
+                if found(job):
+                    return state, number
+        return "refused", run_id
     except (ReadError, KeyError, TypeError):
         # Without data, use the result that requires a production check.
-        return "failed"
+        return "failed", run_id
 
 
 def main():
@@ -108,9 +116,12 @@ def main():
         actor = os.environ["ACTOR"]
         if sys.argv[1:] == ["--finish"]:
             result = os.environ["RELEASE_RESULT"]
-            run_id, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
-            state = production_state(root, os.environ["GITHUB_SHA"], int(run_id), api)
-            url = f"https://github.com/{os.environ['REPOSITORY']}/actions/runs/{run_id}/attempts/{attempt}"
+            run_id = os.environ["GITHUB_RUN_ID"]
+            commit, state, number = os.environ["GITHUB_SHA"], "refused", int(run_id)
+            # The checks always refuse a release of another commit. Do not report the state of this commit for it.
+            if result != "success" and approval(event).endswith(f"-{commit[:12]}"):
+                state, number = production_state(root, commit, number, result == "skipped", api)
+            url = f"https://github.com/{os.environ['REPOSITORY']}/actions/runs/{number}"
             if not finish(root, event, actor, result, url, api, write_comment, state):
                 print("The comment changed. Read the run result and the current comment.")
             return 0 if result == "success" else 1
