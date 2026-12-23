@@ -546,6 +546,10 @@ class ProductionTests(unittest.TestCase):
 
 
 class CommandTests(unittest.TestCase):
+    def test_command_path_has_system_tools(self):
+        path = production.command("/bin/bash", "-c", 'printf %s "$PATH"', capture=True)
+        self.assertEqual(path.split(":"), ["/usr/sbin", "/usr/bin", "/sbin", "/bin"])
+
     def test_command_error_does_not_include_output(self):
         with self.assertRaises(subprocess.CalledProcessError) as error:
             production.command("/bin/bash", "-c", f"printf {SECRET}; printf {SECRET} >&2; exit 1", capture=True)

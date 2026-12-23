@@ -33,10 +33,11 @@ def command(*args, capture=False, timeout=660, cwd=None, lock_fd=None):
     # Keep the operation lock held if the manager is killed while a command runs.
     # Run commands in their own process groups so timeouts also stop their children.
     # PM2 can start its daemon. The daemon must not hold the lock after this operation.
+    # The owner's backup script uses runuser, which is in /usr/sbin.
     descriptors = () if lock_fd is None or args[0] == PM2 else (lock_fd,)
     with subprocess.Popen(args, cwd=cwd, text=True, start_new_session=True, pass_fds=descriptors,
                           stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LANG": "C",
+                          stderr=subprocess.DEVNULL, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C",
                           "HOME": "/root", "PM2_HOME": "/root/.pm2"}) as process:
         try:
             output, _ = process.communicate(timeout=timeout)
