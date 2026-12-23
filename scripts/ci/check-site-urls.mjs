@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // Files that may read NEXT_PUBLIC_* values: metadata for search engines only.
-export const PUBLIC_ENV_ALLOWED_FILES = new Set(["src/app/layout.tsx", "src/app/robots.ts", "src/app/sitemap.ts"]);
+export const PUBLIC_ENV_ALLOWED_FILES = new Set(["src/app/layout.tsx", "src/app/robots.ts", "src/app/sitemap.ts", "src/app/(site)/_site/siteUrl.server.ts"]);
 // An absolute production URL (an email address such as office@myteam7.com is not a URL).
 export const PRODUCTION_URL = /(?:https?:)?\/\/(?:www\.)?myteam7\.com\b/i;
 // A read of a NEXT_PUBLIC_* value. A comment that only names the variable is not a read.

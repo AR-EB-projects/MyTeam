@@ -1,23 +1,18 @@
 import type { MetadataRoute } from "next";
+import { SITE_URL } from "./(site)/_site/siteUrl.server";
 
-function getSiteUrl(): string {
-  return (
-    process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
-    process.env.APP_BASE_URL?.trim() ||
-    ""
-  );
-}
+/** Public pages only. The app (admin, member profiles, API) is never listed. */
+export const PUBLIC_PAGES: { path: string; priority: number; changeFrequency: "weekly" | "monthly" | "yearly" }[] = [
+  { path: "/", priority: 1, changeFrequency: "weekly" },
+  { path: "/funkcii", priority: 0.9, changeFrequency: "monthly" },
+  { path: "/za-roditeli", priority: 0.8, changeFrequency: "monthly" },
+  { path: "/ceni", priority: 0.8, changeFrequency: "monthly" },
+  { path: "/vaprosi", priority: 0.7, changeFrequency: "monthly" },
+  { path: "/zashto", priority: 0.6, changeFrequency: "yearly" },
+  { path: "/privacy", priority: 0.2, changeFrequency: "yearly" },
+  { path: "/terms", priority: 0.2, changeFrequency: "yearly" },
+];
 
 export default function sitemap(): MetadataRoute.Sitemap {
-  const siteUrl = getSiteUrl();
-  if (!siteUrl) return [];
-  const now = new Date();
-
-  return [
-    { url: `${siteUrl}/`, lastModified: now, changeFrequency: "weekly", priority: 1 },
-    { url: `${siteUrl}/zashto`, lastModified: now, changeFrequency: "weekly", priority: 0.8 },
-    { url: `${siteUrl}/funkcii`, lastModified: now, changeFrequency: "weekly", priority: 0.8 },
-    { url: `${siteUrl}/privacy`, lastModified: now, changeFrequency: "yearly", priority: 0.2 },
-    { url: `${siteUrl}/terms`, lastModified: now, changeFrequency: "yearly", priority: 0.2 },
-  ];
+  return PUBLIC_PAGES.map((page) => ({ url: `${SITE_URL}${page.path === "/" ? "/" : page.path}`, changeFrequency: page.changeFrequency, priority: page.priority }));
 }

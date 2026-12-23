@@ -1,30 +1,9 @@
 import type { MetadataRoute } from "next";
-
-function getSiteUrl(): string {
-  return (
-    process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
-    process.env.APP_BASE_URL?.trim() ||
-    ""
-  );
-}
+import { SITE_URL } from "./(site)/_site/siteUrl.server";
 
 export default function robots(): MetadataRoute.Robots {
-  const siteUrl = getSiteUrl();
-
-  const base: MetadataRoute.Robots = {
-    rules: [
-      {
-        userAgent: "*",
-        allow: ["/", "/zashto", "/funkcii", "/privacy", "/terms"],
-        disallow: ["/admin/", "/member/", "/api/"],
-      },
-    ],
+  return {
+    rules: [{ userAgent: "*", allow: "/", disallow: ["/admin/", "/member/", "/api/"] }],
+    ...(SITE_URL ? { sitemap: `${SITE_URL}/sitemap.xml` } : {}),
   };
-
-  if (siteUrl) {
-    base.sitemap = `${siteUrl}/sitemap.xml`;
-    base.host = siteUrl;
-  }
-
-  return base;
 }

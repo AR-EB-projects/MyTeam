@@ -21,18 +21,13 @@ function resolveMetadataBase(): URL | undefined {
 
 export const metadata: Metadata = {
   metadataBase: resolveMetadataBase(),
-  applicationName: "My Team",
-  title: "MyTeam – интелигентна платформа за управление на спортен клуб",
-  description: "Управлявайте членството, плащанията и тренировъчния график на клуба. Автоматизация на такси, QR достъп и партньорски отстъпки.",
-  alternates: {
-    canonical: "/",
-    languages: {
-      bg: "/",
-    },
-  },
+  applicationName: "MyTeam7",
+  // Public pages set their own title, description and canonical address in (site).
+  title: "MyTeam7 – софтуер за управление на спортен клуб",
+  description: "Такси и онлайн плащане, напомняния, график, присъствия и клубна карта с отстъпки за спортни клубове и школи.",
   openGraph: {
-    title: "MyTeam – интелигентна платформа за управление на спортен клуб",
-    description: "Управлявайте членството, плащанията и тренировъчния график на клуба. Автоматизация на такси, QR достъп и партньорски отстъпки.",
+    title: "MyTeam7 – софтуер за управление на спортен клуб",
+    description: "Такси и онлайн плащане, напомняния, график, присъствия и клубна карта с отстъпки за спортни клубове и школи.",
     locale: "bg_BG",
     type: "website",
   },
@@ -70,15 +65,6 @@ export const viewport: Viewport = {
   userScalable: false,
 };
 
-const structuredData = JSON.stringify({
-  "@context": "https://schema.org",
-  "@type": "Organization",
-  "name": "My Team",
-  "url": process.env.NEXT_PUBLIC_SITE_URL || "https://myteam.example",
-  "logo": `${process.env.NEXT_PUBLIC_SITE_URL || "https://myteam.example"}/myteam-logo.webp`,
-  "description": "MyTeam помага на спортни клубове да управляват членството, таксите и тренировките си."
-});
-
 export default function RootLayout({
   children,
 }: {
@@ -91,10 +77,6 @@ export default function RootLayout({
         <PwaClientBootstrap />
         <GDPRConsent />
         <MicrosoftClarity />
-        <script
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: structuredData }}
-        />
         {children}
       </body>
     </html>
