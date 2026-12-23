@@ -19,16 +19,27 @@ Use the button if there is no release comment (for example, after a direct push 
 3. Select `master`. Enter the ID in `release` and click **Run workflow**.
 4. Wait for success. Check the production changes.
 
-Both methods check the user, workflow commit, current master, staging release and CI results. The deploy job repeats the checks before it uses production credentials. It checks master again on the VPS before it starts `/root/deploy-my-team.sh`. The workflow then checks the production commit and `/api/health`. Do not merge another pull request or change staging during a release. A change to master during the script can deploy a different commit and cause the final check to fail.
+Both methods check the user, workflow commit, current master, staging release and CI results. The deploy job repeats the checks in the production lock. The server copies the healthy staging release. It runs a trial with production settings, checks a new database backup and applies migrations while the old version serves. It then changes the release link, restarts the PM2 process and checks the listening process and three pages. The workflow checks the production release ID and the public `/api/health` page.
 
-## Undo a release
+## Roll back production
 
-1. Make a pull request that reverts the change. Keep applied migration files. Add a compatible migration if necessary.
-2. Merge the pull request. Wait for staging and CI.
-3. Check staging and release the new master commit.
+1. Open **Actions** in GitHub. Select **Roll back production** and click **Run workflow**.
+2. Select `master` and click **Run workflow**. Only the two release owners can start this workflow.
+3. Check the summary for the release IDs before and after the rollback. Check the production changes.
+
+The button changes production to the previous healthy release if the contract migration check permits it. It does not restore the database. A successful rollback clears the previous release pointer. A second click cannot switch forward again. Start a new release with the manual **Release to production** button to release a commit that was released before. After rollback, a new release comment can report `unknown` for the changes since the last production release.
+
+If the contract check refuses a rollback, make a pull request that corrects the problem. Keep the applied migration files. Add compatible migrations if necessary. Merge the pull request, check staging and CI, and release the new master commit.
 
 ## If the release fails
 
-Read the job log. If verification fails, correct the cause and tick the box again. If deployment or the health check fails, ask the owner to check production and migrations before you start another release. Production can have changed. The workflow does not restore the previous commit or database automatically.
+Read the job log.
 
-Use the current comment or **Run workflow** for a new release. A tick on an outdated comment changes nothing and removes its box. Do not re-run an approval. A re-run of only the deploy job fails if its verification is from an earlier attempt. Do not use any **Re-run** option on old **Deploy to VPS** runs. GitHub uses the old workflow and it can deploy current master without these checks.
+- Verification, trial or backup failure leaves the live site in place. Correct the cause before you start another release.
+- Migration failure leaves the old version running. The database can have changed. Ask the owner to check the migrations.
+- `Health failed. Production restored` means the previous live release passed the health check again. Check the site and correct the cause of the failure.
+- `Switch back failed health check` means the manager could not confirm the old version. Ask the owner to recover production.
+- `Contract migration prevents switch back` means the manager must keep the new version. Ask the owner to recover production with a compatible release.
+- A lost connection can leave an operation in progress. Ask the owner to check `myteam-production status` before you start another release.
+
+Use the current comment or **Run workflow** for a new release. A tick on an outdated comment removes its box. Do not re-run an approval or a rollback. A re-run of only the deploy job fails if its verification is from an earlier attempt. Do not use any **Re-run** option on old release workflows. See the [owner procedure](production.md) for cutover and recovery.

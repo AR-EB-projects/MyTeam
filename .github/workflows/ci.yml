@@ -33,7 +33,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
+          package-manager-cache: false
       - run: npm ci
       - run: npx prisma generate
       - run: npm run lint
@@ -65,13 +65,12 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
+          package-manager-cache: false
       - run: npm ci
       - name: Negative client import builds
         run: node scripts/ci/check-integration-boundary.mjs --negative
-      - run: npm run build
-        env:
-          APP_ENV: phase2b-normal-build-marker-073
+      - name: Build and check runtime settings
+        run: node scripts/ci/build-settings.mjs
       - name: Integration policy client bundle boundary
         run: node scripts/ci/check-integration-boundary.mjs --build .next
       - name: Site URL check (browser code)
@@ -105,7 +104,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
+          package-manager-cache: false
       - run: npm ci
       - name: Create the base database
         if: github.event_name == 'pull_request'
@@ -153,7 +152,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
+          package-manager-cache: false
       - run: npm ci
       - run: npx prisma migrate deploy
       - name: Database tests
@@ -204,7 +203,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
+          package-manager-cache: false
       - run: npm ci
       - name: Install Chromium for Playwright
         run: npx playwright install --with-deps chromium

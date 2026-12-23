@@ -43,10 +43,7 @@ jobs:
       release: ${{ needs.check.outputs.release }}
     secrets:
       STAGING_SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
-      VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-      VPS_PORT: ${{ secrets.VPS_PORT }}
-      VPS_USER: ${{ secrets.VPS_USER }}
-      VPS_HOST: ${{ secrets.VPS_HOST }}
+      PRODUCTION_SSH_KEY: ${{ secrets.PRODUCTION_SSH_KEY }}
 
   result:
     needs: [check, release]

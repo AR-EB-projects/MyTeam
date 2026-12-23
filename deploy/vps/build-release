@@ -17,7 +17,26 @@ id="$(date -u +%Y%m%d-%H%M)-${commit:0:12}"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/build" "$work/home"
-git archive "$commit" | tar -xf - -C "$work/build"
+git ls-tree -r --name-only -z "$commit" > "$work/tree"
+git check-attr --source="$commit" -z --stdin export-subst < "$work/tree" > "$work/attributes"
+git archive "$commit" > "$work/source.tar"
+python3 -I - "$work" <<'CHECK'
+import pathlib
+import sys
+import tarfile
+
+work = pathlib.Path(sys.argv[1])
+expected = set((work / "tree").read_bytes().split(b"\0")[:-1])
+attributes = (work / "attributes").read_bytes().split(b"\0")[:-1]
+if any(value not in (b"unspecified", b"unset") for value in attributes[2::3]):
+    sys.exit("export-subst is not permitted in release source.")
+with tarfile.open(work / "source.tar") as archive:
+    actual = {member.name.encode("utf-8", "surrogateescape") for member in archive if not member.isdir()}
+if actual != expected:
+    sys.exit("Release archive file list differs from the Git tree.")
+CHECK
+tar -xf "$work/source.tar" -C "$work/build"
+rm "$work/source.tar"
 cd "$work/build"
 env -i PATH="$PATH" HOME="$work/home" NEXT_TELEMETRY_DISABLED=1 npm ci --no-audit --no-fund
 env -i PATH="$PATH" HOME="$work/home" NEXT_TELEMETRY_DISABLED=1 APP_ENV=staging \

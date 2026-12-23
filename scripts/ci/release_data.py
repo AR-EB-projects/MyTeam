@@ -41,6 +41,9 @@ WORKFLOWS = (("release.yml", "workflow_dispatch", "deploy"),
              ("approve-release.yml", "issue_comment", "release / deploy"))
 
 
+ROLLBACK = ("rollback-production.yml", "workflow_dispatch", "rollback")
+
+
 def complete(data, key):
     items = data[key]
     if data["total_count"] != len(items):
@@ -88,19 +91,20 @@ def deployments(root, get, commit=None, workflows=WORKFLOWS):
 def last_production(root, get):
     try:
         # The deploy lock runs releases in order. The newest successful run of each workflow is sufficient.
-        latest = [next(((job["completed_at"], run["head_sha"])
+        latest = [next(((job["completed_at"], run["head_sha"], workflow == ROLLBACK)
                         for run, job in deployments(root, get, workflows=(workflow,))
                         if job["status"] == "completed" and job["conclusion"] == "success"), None)
-                  for workflow in WORKFLOWS]
+                  for workflow in (*WORKFLOWS, ROLLBACK)]
         successful = [item for item in latest if item]
     except MissingData:
         return None
     if not successful:
         return None
-    if any(not date or not re.fullmatch(r"[0-9a-f]{40}", commit) for date, commit in successful):
+    if any(not date or not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit)
+           for date, commit, _ in successful):
         raise ReadError("Invalid production deploy data.")
-    date = max(date for date, _ in successful)
-    commits = {commit for completed, commit in successful if completed == date}
+    date = max(date for date, _, _ in successful)
+    commits = {None if rollback else commit for completed, commit, rollback in successful if completed == date}
     return commits.pop() if len(commits) == 1 else None
 
 
@@ -119,7 +123,7 @@ def guard_deploy(root, commit, run_id, get, repeat=False):
     """
     created = get(f"{root}/actions/runs/{run_id}")["created_at"]
     for _, job in deployments(root, get, commit):
-        require(repeat or job["conclusion"] != "success", "This commit is already in production.")
+        require(repeat or job["conclusion"] != "success", "This commit was already released. Use the manual Release to production button.")
         if deploy_started(job):
             require(job["completed_at"] and job["completed_at"] < created,
                     "A deployment started while this release was pending. Check production and start a new release.")

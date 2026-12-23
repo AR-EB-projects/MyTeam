@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+export LC_ALL=C
+id='[0-9]{8}-[0-9]{4}-[0-9a-f]{12}'
+command=${SSH_ORIGINAL_COMMAND-}
+if [[ $command =~ ^deploy\ ($id)$ ]]; then
+    exec /usr/bin/sudo -n -- /usr/local/sbin/myteam-production deploy "${BASH_REMATCH[1]}"
+elif [[ $command == status || $command == rollback ]]; then
+    exec /usr/bin/sudo -n -- /usr/local/sbin/myteam-production "$command"
+fi
+printf '%s\n' 'Invalid production command.' >&2
+exit 1

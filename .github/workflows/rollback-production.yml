@@ -1,0 +1,42 @@
+name: Roll back production
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  rollback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: myteam-prod-deploy
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Check rollback authorization
+        env:
+          WORKFLOW_REF: ${{ github.ref }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import sys
+          sys.path.insert(0, 'scripts/ci')
+          from release_data import RELEASERS
+          if (os.environ['WORKFLOW_REF'] != 'refs/heads/master'
+              or os.environ['GITHUB_RUN_ATTEMPT'] != '1'
+              or any(os.environ[name].lower() not in RELEASERS for name in ('ACTOR', 'TRIGGERING_ACTOR'))):
+              sys.exit('Only release owners can start a new rollback from master.')
+          PY
+      - name: Roll back on VPS
+        env:
+          PRODUCTION_SSH_KEY: ${{ secrets.PRODUCTION_SSH_KEY }}
+        run: deploy/vps/send-production rollback

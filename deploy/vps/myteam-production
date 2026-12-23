@@ -1,0 +1,461 @@
+#!/usr/bin/python3 -I
+"""Manage production with a private copy of the staging release primitives."""
+from functools import partial
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+
+LIBRARY = "/usr/local/lib/myteam-production"
+BASE = Path("/srv/myteam/production")
+STAGING = Path("/srv/myteam/staging")
+LIVE = Path("/var/www/MyTeam")
+LEGACY = Path("/var/www/MyTeam.before-5b")
+BACKUPS = Path("/var/backups/postgres")
+BACKUP = "/root/backup_postgres.sh"
+PM2 = "/usr/bin/pm2"
+TRIAL = "myteam-production-trial.service"
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, LIBRARY)
+from myteam_release import (Releases, Refusal, require, ID, DISK_RESERVE, INODE_RESERVE,
+                            private_file, sync_directory)
+
+
+def command(*args, capture=False, timeout=660, cwd=None, lock_fd=None):
+    # Keep the operation lock held if the manager is killed while a command runs.
+    # Run commands in their own process groups so timeouts also stop their children.
+    descriptors = () if lock_fd is None else (lock_fd,)
+    with subprocess.Popen(args, cwd=cwd, text=True, start_new_session=True, pass_fds=descriptors,
+                          stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LANG": "C",
+                          "HOME": "/root", "PM2_HOME": "/root/.pm2"}) as process:
+        try:
+            output, _ = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            raise
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, args)
+        return output
+
+
+def say(message, file=sys.stdout):
+    try:
+        print(message, file=file, flush=True)
+    except OSError:
+        pass
+
+
+def check_config(path):
+    # Accept standard dotenv assignments, including quoted multiline values.
+    assignment = re.compile(r"^[^\S\r\n]*(?:export[^\S\r\n]+)?([\w.-]+)[^\S\r\n]*(?:=[^\S\r\n]*|:[^\S\r\n]+)"
+                            r"(\'(?:\\.|[^\'])*\'|\"(?:\\.|[^\"])*\"|`[^`]*`|[^\r\n#]*)"
+                            r"[ \t]*(?:#[^\n]*)?\r?$", re.MULTILINE)
+    values = {}
+    for match in assignment.finditer(private_file(path)):
+        name, value = match.groups()
+        if name in {"APP_ENV", "DATABASE_URL"}:
+            require(name not in values, f"Duplicate {name}.")
+            value = value.strip()
+            if value[:1] in ("'", '"', '`') and value[-1:] == value[:1]:
+                value = value[1:-1]
+            values[name] = value
+    require(values.get("APP_ENV") == "production", "APP_ENV must be production.")
+    require(values.get("DATABASE_URL", "").strip(), "DATABASE_URL is missing.")
+
+
+class Production(Releases):
+    def __init__(self, base=BASE, staging=STAGING, live=LIVE, legacy=LEGACY,
+                 backups=BACKUPS, run=command, **kwargs):
+        super().__init__(base, None, run=run, **kwargs)
+        self.staging = Releases(staging, None)
+        self.live = live
+        self.legacy = legacy
+        self.backups = backups
+        self.flag = base / "pending.json"
+        self.leave_blocked = base / "leave-blocked"
+
+    def cut_over(self):
+        return self.live.is_symlink() and os.readlink(self.live) == str(self.base / "current")
+
+    def pending(self):
+        if not self.flag.exists():
+            return None
+        state = json.loads(self.flag.read_text())
+        require(isinstance(state, dict) and set(state) == {"operation", "current", "previous", "candidate", "contract"}
+                and state["operation"] in {"deploy", "rollback", "cutover", "leave"}
+                and type(state["contract"]) is bool
+                and all(state[key] is None or (isinstance(state[key], str) and ID.fullmatch(state[key]))
+                        for key in ("current", "previous", "candidate")), "Invalid production pending record.")
+        return state
+
+    def record(self, operation, candidate, contract=False):
+        state = {"operation": operation, "current": self.pointer("current"),
+                 "previous": self.pointer("previous"), "candidate": candidate, "contract": contract}
+        self.set_maintenance(state)
+        return state
+
+    def listeners(self, port):
+        return self.run("/usr/bin/ss", "-H", "-ltnp", f"sport = :{port}", capture=True, timeout=5)
+
+    def live_at(self, folder, port=3000):
+        try:
+            rows = self.listeners(port).splitlines()
+            pids = [re.findall(r"\bpid=([0-9]+)", row) for row in rows]
+            return bool(rows) and all(ids and all(self.process_cwd(pid) == folder.resolve(strict=True)
+                                                  for pid in ids) for ids in pids)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+
+    def healthy_at(self, folder, port=3000):
+        deadline = self.clock() + 120
+        while self.clock() < deadline:
+            try:
+                url = f"http://127.0.0.1:{port}"
+                if self.live_at(folder, port):
+                    body = self.run("/usr/bin/curl", "--disable", "--fail", "--silent", "--max-time", "2",
+                                    "--max-filesize", "4096", url + "/api/health", capture=True, timeout=4)
+                    if json.loads(body) == {"status": "ok"} and all(
+                        self.run("/usr/bin/curl", "--disable", "--silent", "--max-time", "2", "--max-filesize", "1048576",
+                                 "--output", "/dev/null", "--write-out", "%{http_code}", url + page,
+                                 capture=True, timeout=4) == "200" for page in ("/", "/admin/login")):
+                        if self.live_at(folder, port):
+                            return True
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+            self.sleep(2)
+        return False
+
+    def status(self):
+        current = self.pointer("current")
+        say(f"Production current: {current or 'none'}; previous: {self.pointer('previous') or 'none'}.")
+        say(f"Pending operation: {'yes' if self.pending() else 'no'}.")
+        say(f"Cut over: {'yes' if self.cut_over() else 'no'}.")
+        say(f"Live runs current: {'yes' if current and self.cut_over() and self.live_at(self.releases / current) else 'no'}.")
+
+    def copy_release(self, release_id):
+        # Discard earlier failed copies before checking free space. Retain the requested
+        # complete copy until staging confirms it is still the correct release.
+        self.retain(extra_candidate=release_id)
+        target = self.releases / release_id
+        with self.staging.locked(blocking=True):
+            require(self.staging.pointer("current") == release_id and
+                    (self.staging.success / release_id).is_file() and not self.staging.maintenance(),
+                    "Staging must show the healthy release ID without maintenance.")
+            if target.is_dir() and ((self.success / release_id).is_file() or release_id == self.pointer("current")):
+                # A current release was published by an atomic rename, even if health failed.
+                return
+            if target.exists():
+                require(release_id not in {self.pointer("current"), self.pointer("previous"),
+                                           (self.pending() or {}).get("candidate")},
+                        "Cannot replace a live or previous release.")
+                shutil.rmtree(target)
+            source = self.staging.releases / release_id
+            space = os.statvfs(self.releases)
+            blocks = inodes = 0
+            for directory, folders, files in os.walk(source):
+                if Path(directory) == source / ".next":
+                    folders[:] = [name for name in folders if name != "cache"]
+                    files = [name for name in files if name != "cache"]
+                for name in folders + files:
+                    info = (Path(directory) / name).lstat()
+                    inodes += 1
+                    blocks += (info.st_size + space.f_frsize - 1) // space.f_frsize
+            require(space.f_bavail * space.f_frsize >= DISK_RESERVE + (blocks + inodes) * space.f_frsize,
+                    "Insufficient disk space for production copy.")
+            require(not space.f_files or space.f_favail >= INODE_RESERVE + inodes,
+                    "Insufficient free inodes for production copy.")
+            for path in self.releases.glob(".prepare-*"):
+                shutil.rmtree(path)
+            with tempfile.TemporaryDirectory(dir=self.releases, prefix=".prepare-") as temporary:
+                folder = Path(temporary) / "release"
+                shutil.copytree(source, folder, symlinks=True, ignore=lambda directory, _: {"cache"}
+                                if Path(directory) == source / ".next" else set())
+                (folder / ".next/cache").mkdir(mode=0o700)
+                (folder / ".env").symlink_to(self.config)
+                self.sync_files()
+                folder.rename(target)
+                sync_directory(self.releases)
+
+    def trial(self, release_id):
+        require(not self.listeners(3004).strip(), "Trial port 3004 is in use.")
+        folder = self.releases / release_id
+        try:
+            self.run("/usr/bin/systemd-run", "--collect", "--property=Type=exec", "--property=RuntimeMaxSec=180",
+                     "--property=TimeoutStopSec=10", "--property=KillMode=control-group",
+                     "--property=StandardOutput=null", "--property=StandardError=null",
+                     "--setenv=PATH=/usr/bin:/bin", f"--unit={TRIAL}", f"--working-directory={folder}",
+                     "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "HOME=/root", "LANG=C",
+                     "/usr/bin/npm", "start", "--", "-H", "127.0.0.1", "-p", "3004", timeout=20)
+            require(self.healthy_at(folder, 3004), "Trial health failed. Production did not change.")
+        except (OSError, subprocess.SubprocessError):
+            raise Refusal("Trial failed. Production did not change.") from None
+        finally:
+            # The unit may have exited and been collected already.
+            try:
+                self.run("/usr/bin/systemctl", "stop", TRIAL, timeout=25)
+            except (OSError, subprocess.SubprocessError):
+                # A collected unit has no listing. A failed stop must not be treated
+                # as success only because the process has not opened its port yet.
+                listing = self.run("/usr/bin/systemctl", "list-units", "--all", "--no-legend", "--plain",
+                                   "--full", TRIAL, capture=True, timeout=5)
+                require(not listing.strip(), "Could not stop the trial. Ask the owner to check it.")
+        require(not self.listeners(3004).strip(), "Could not stop the trial. Ask the owner to check it.")
+
+    def backup(self):
+        before = set(self.backups.glob("myteam_*.dump"))
+        try:
+            self.run(BACKUP)
+            new = set(self.backups.glob("myteam_*.dump")) - before
+            require(len(new) == 1, "Backup did not create one new dump. Production did not change.")
+            dump = new.pop()
+            require(dump.is_file() and not dump.is_symlink() and dump.stat().st_size > 0,
+                    "Backup dump is invalid. Production did not change.")
+            self.run("/usr/bin/pg_restore", "--list", str(dump))
+        except (OSError, subprocess.SubprocessError):
+            raise Refusal("Backup failed. Production did not change.") from None
+
+    def migrations(self, release_id):
+        return {str(p.relative_to(self.releases / release_id)): hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in (self.releases / release_id / "prisma/migrations").glob("*/migration.sql")}
+
+    def prisma(self, folder, operation):
+        # Load the same settings as Next. Use DIRECT_URL for Prisma when present.
+        script = """require('@next/env').loadEnvConfig(process.cwd(), false, {info(){}, error(){}});
+if (process.env.DIRECT_URL) process.env.DATABASE_URL = process.env.DIRECT_URL;
+const result = require('node:child_process').spawnSync(process.execPath,
+  ['node_modules/prisma/build/index.js', 'migrate', process.argv[1]], {stdio:'inherit'});
+process.exit(result.status === null ? 1 : result.status);"""
+        self.run("/usr/bin/node", "-e", script, operation, cwd=folder)
+
+    def migrate(self, release_id):
+        try:
+            self.prisma(self.releases / release_id, "deploy")
+        except (OSError, subprocess.SubprocessError):
+            raise Refusal("Migration failed. The old version still runs. The database can have changed. Ask the owner to check it.") from None
+
+    def restart(self, folder):
+        try:
+            self.run(PM2, "restart", "my-team", timeout=60)
+            return self.healthy_at(folder)
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def finish(self, state):
+        candidate = state["candidate"]
+        (self.success / candidate).touch(mode=0o600)
+        sync_directory(self.success)
+        previous = None
+        if state["operation"] == "deploy":
+            previous = state["current"] if state["current"] != candidate else state["previous"]
+        self.switch("previous", previous)
+        self.clear_maintenance()
+        self.retain()
+
+    def restore_release(self, state):
+        self.restore(state)
+        if not self.restart(self.releases / state["current"]):
+            raise Refusal("Switch back failed health check. Ask the owner to recover production. Pending operation retained.")
+        self.clear_maintenance()
+        self.retain()
+
+    def activate(self, state):
+        candidate = state["candidate"]
+        self.switch("current", candidate)
+        if self.restart(self.releases / candidate):
+            self.finish(state)
+            return
+        if state["contract"]:
+            self.switch("previous", None)
+            self.clear_maintenance()
+            self.retain()
+            raise Refusal("Health failed. Contract migration prevents switch back. New version kept. Ask the owner to recover production.")
+        self.restore_release(state)
+        raise Refusal(f"Health failed. Production restored: {state['current']}.")
+
+    def restore_legacy(self):
+        if self.legacy.is_dir() and not self.legacy.is_symlink():
+            require((not self.live.exists() and not self.live.is_symlink()) or self.cut_over(), "Unexpected live folder. Ask the owner to check it.")
+            if self.cut_over():
+                self.live.unlink()
+                sync_directory(self.live.parent)
+            self.legacy.rename(self.live)
+            sync_directory(self.live.parent)
+        require(self.live.is_dir() and not self.live.is_symlink(), "Old production folder is missing.")
+        require(self.restart(self.live), "Old production folder restored but health failed. Ask the owner to recover production.")
+        self.switch("current", None)
+        self.switch("previous", None)
+        self.clear_maintenance()
+
+    def recover(self):
+        state = self.pending()
+        if not state:
+            return
+        if state["operation"] in {"cutover", "leave"}:
+            self.restore_legacy()
+            say("Interrupted operation recovered. Old production folder restored.")
+        elif state["contract"]:
+            self.activate(state)
+            say("Interrupted contract deployment completed.")
+        else:
+            self.restore_release(state)
+            say("Interrupted release operation recovered. Previous live version restored.")
+
+    def prepare(self, release_id):
+        require(not self.pending(), "Pending operation. Repeat the interrupted command before a trial.")
+        self.copy_release(release_id)
+        check_config(self.config)
+        self.barrier(release_id)
+        self.trial(release_id)
+        say(f"Production trial passed: {release_id}.")
+
+    def deploy(self, release_id):
+        self.recover()
+        require(self.cut_over(), "Production cutover required. Ask the owner to run cutover.")
+        old = self.pointer("current")
+        require(old is not None, "Missing current release. Ask the owner to recover production.")
+        if old == release_id and (self.success / release_id).is_file() and self.healthy_at(self.releases / release_id):
+            say(f"Production already active: {release_id}.")
+            return
+        self.prepare(release_id)
+        contract = self.barrier(release_id)
+        try:
+            self.barrier(old)
+        except Refusal:
+            contract = True
+        self.backup()
+        # Record possible irreversible changes before Prisma can apply them. A failed
+        # or interrupted migration is not proof that the database is unchanged.
+        if self.migrations(release_id) != self.migrations(old):
+            self.leave_blocked.touch(mode=0o600)
+            sync_directory(self.base)
+        self.barrier(release_id, record=True)
+        self.migrate(release_id)
+        self.activate(self.record("deploy", release_id, contract))
+        say(f"Production active: {release_id}.")
+
+    def rollback(self):
+        self.recover()
+        require(self.cut_over(), "Production cutover required.")
+        previous = self.pointer("previous")
+        require(previous and (self.success / previous).is_file(), "No healthy previous release.")
+        check_config(self.config)
+        require(not self.barrier(previous), "Rollback target has unapplied contract migrations.")
+        self.barrier(self.pointer("current"))
+        self.activate(self.record("rollback", previous))
+        say(f"Production rolled back: {previous}.")
+
+    def cutover(self, release_id):
+        self.recover()
+        if self.cut_over() and self.pointer("current") == release_id and self.healthy_at(self.releases / release_id):
+            say(f"Production already cut over: {release_id}.")
+            return
+        require(self.live.is_dir() and not self.live.is_symlink() and not self.legacy.exists()
+                and not self.legacy.is_symlink(), "Expected the old production folder and no saved folder.")
+        self.copy_release(release_id)
+        manifest = json.loads((self.releases / release_id / "RELEASE.json").read_text())
+        commit = self.run("/usr/bin/git", "rev-parse", "HEAD", cwd=self.live, capture=True).strip()
+        require(re.fullmatch(r"[0-9a-f]{40}", commit) and commit == manifest["commit"], "Old production HEAD does not match the release commit.")
+        require(not self.run("/usr/bin/git", "status", "--porcelain", "--untracked-files=no", cwd=self.live, capture=True).strip(),
+                "Old production has tracked local changes.")
+        source = self.live / ".env"
+        info = source.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid(), "Old settings must be a root regular file.")
+        with tempfile.TemporaryDirectory(dir=self.config.parent, prefix=".settings-") as temporary:
+            settings = Path(temporary) / "settings"
+            shutil.copyfile(source, settings)
+            settings.chmod(0o600)
+            check_config(settings)
+            with settings.open("rb") as file:
+                os.fsync(file.fileno())
+            settings.replace(self.config)
+            sync_directory(self.config.parent)
+        self.barrier(release_id, record=True)
+        self.trial(release_id)
+        self.backup()
+        state = self.record("cutover", release_id)
+        self.switch("current", release_id)
+        self.live.rename(self.legacy)
+        sync_directory(self.live.parent)
+        self.live.symlink_to(self.base / "current")
+        sync_directory(self.live.parent)
+        if not self.restart(self.releases / release_id):
+            self.restore_legacy()
+            raise Refusal("Cutover health failed. Old production folder restored.")
+        self.finish(state)
+        say(f"Production cut over: {release_id}.")
+
+    def leave(self):
+        self.recover()
+        if not self.cut_over():
+            require(self.live.is_dir() and not self.live.is_symlink(), "Old production folder is missing.")
+            say("Production uses the old folder.")
+            return
+        require(not self.leave_blocked.exists(), "Migrations can have changed since cutover. Cannot prove leave is safe.")
+        require(self.legacy.is_dir() and not self.legacy.is_symlink(), "Old production folder is missing.")
+        try:
+            self.prisma(self.legacy, "status")
+        except (OSError, subprocess.SubprocessError):
+            raise Refusal("Cannot confirm the old database migrations. Cannot prove leave is safe.") from None
+        self.record("leave", None)
+        self.restore_legacy()
+        say("Production restored to the old folder.")
+
+    def retain(self, extra_candidate=None):
+        protected = {self.pointer("current"), self.pointer("previous")}
+        state = self.pending() or {}
+        protected.update(state.get(key) for key in ("current", "previous", "candidate"))
+        healthy = sorted((p.name for p in self.success.iterdir() if ID.fullmatch(p.name)), reverse=True)
+        extra = next((name for name in healthy if name not in protected), None)
+        protected.update((extra, extra_candidate))
+        for path in self.releases.iterdir():
+            if ID.fullmatch(path.name) and path.name not in protected:
+                (self.success / path.name).unlink(missing_ok=True)
+                sync_directory(self.success)
+                shutil.rmtree(path)
+        sync_directory(self.releases)
+
+
+def main(args):
+    require(os.geteuid() == 0, "Run the installed production manager as root.")
+    require(args in (["status"], ["rollback"], ["leave"]) or
+            (len(args) == 2 and args[0] in {"deploy", "prepare", "cutover"} and ID.fullmatch(args[1])),
+            "Invalid production command.")
+    os.umask(0o077)
+    for path in (BASE.parent.parent, BASE.parent, BASE, BASE / "releases", BASE / "healthy", BASE / "shared"):
+        info = path.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+                "Invalid production directory owner or permissions.")
+    manager = Production()
+    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGPIPE):
+        signal.signal(sig, signal.SIG_IGN)
+    with manager.locked(blocking=True) as lock:
+        manager.run = partial(command, lock_fd=lock.fileno())
+        try:
+            getattr(manager, args[0])(*args[1:])
+        finally:
+            if args[0] in {"deploy", "rollback", "cutover", "leave"} and not manager.pending():
+                manager.retain()
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except Refusal as error:
+        say(str(error), sys.stderr)
+        sys.exit(1)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        say("Production operation failed. Ask the owner to check status and recover production.", sys.stderr)
+        sys.exit(1)

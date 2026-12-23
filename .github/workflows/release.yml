@@ -16,13 +16,7 @@ on:
     secrets:
       STAGING_SSH_KEY:
         required: true
-      VPS_SSH_KEY:
-        required: true
-      VPS_PORT:
-        required: true
-      VPS_USER:
-        required: true
-      VPS_HOST:
+      PRODUCTION_SSH_KEY:
         required: true
 
 permissions: {}
@@ -38,6 +32,7 @@ jobs:
     outputs:
       commit: ${{ steps.verify.outputs.commit }}
       attempt: ${{ steps.verify.outputs.attempt }}
+      release: ${{ steps.verify.outputs.release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,7 +53,7 @@ jobs:
   deploy:
     needs: verify
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 50
     concurrency:
       group: myteam-prod-deploy
       cancel-in-progress: false
@@ -90,42 +85,11 @@ jobs:
           RELEASE: ${{ inputs.release }}
           STAGING_SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
         run: python3 scripts/ci/verify_release.py --deploy
-      - name: Start SSH agent
-        uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
-        with:
-          ssh-private-key: ${{ secrets.VPS_SSH_KEY }}
       - name: Deploy on VPS
         env:
-          VPS_PORT: ${{ secrets.VPS_PORT }}
-          VPS_USER: ${{ secrets.VPS_USER }}
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          EXPECTED_COMMIT: ${{ needs.verify.outputs.commit }}
-        run: |
-          [[ $EXPECTED_COMMIT =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid verified commit.' >&2; exit 1; }
-          ssh -F /dev/null -T -p "$VPS_PORT" -l "$VPS_USER" \
-            -o BatchMode=yes -o ForwardAgent=no -o ClearAllForwardings=yes \
-            -o StrictHostKeyChecking=yes -o HostKeyAlias=staging.myteam7.com \
-            -o "UserKnownHostsFile=$GITHUB_WORKSPACE/deploy/vps/staging-known-hosts" \
-            -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 \
-            -o UpdateHostKeys=no -o ConnectTimeout=10 -- "$VPS_HOST" "bash -s -- $EXPECTED_COMMIT" <<'REMOTE'
-          set -euo pipefail
-          expected=$1
-          cd /var/www/MyTeam
-          if ! master=$(git ls-remote --exit-code origin refs/heads/master 2>/dev/null) ||
-            [[ $master != "$expected"$'\t'refs/heads/master ]]; then
-            echo 'Master changed after verification or cannot be read. Start a new release.' >&2
-            exit 1
-          fi
-          # The rest of this script is on stdin. Do not let the deploy script read it.
-          if ! /root/deploy-my-team.sh < /dev/null; then
-            echo 'Production deploy script failed. Ask the owner to check production.' >&2
-            exit 1
-          fi
-          if ! head=$(git rev-parse HEAD) || [[ $head != "$expected" ]]; then
-            echo 'Production HEAD does not match the verified commit. Ask the owner to check production.' >&2
-            exit 1
-          fi
-          REMOTE
+          PRODUCTION_SSH_KEY: ${{ secrets.PRODUCTION_SSH_KEY }}
+          RELEASE: ${{ needs.verify.outputs.release }}
+        run: deploy/vps/send-production deploy "$RELEASE"
       - name: Check production health
         run: |
           export HEALTH_BODY

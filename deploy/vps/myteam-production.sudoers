@@ -1,0 +1,2 @@
+Defaults:deploy-production env_reset, !setenv
+deploy-production ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/myteam-production status, /usr/local/sbin/myteam-production deploy *, /usr/local/sbin/myteam-production rollback

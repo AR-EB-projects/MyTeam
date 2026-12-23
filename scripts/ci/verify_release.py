@@ -93,7 +93,7 @@ def main():
             if os.environ["GITHUB_EVENT_NAME"] == "issue_comment":
                 check_live(root, event, api)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            output.write(f"commit={commit}\nattempt={attempt}\n")
+            output.write(f"commit={commit}\nattempt={attempt}\nrelease={release}\n")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
             summary.write(f"Verified staging release `{release}` and CI for `{commit}`.\n")
     except (Refusal, ReadError, KeyError, ValueError, OSError, TypeError) as error:

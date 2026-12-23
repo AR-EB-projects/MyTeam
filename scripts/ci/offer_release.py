@@ -72,7 +72,7 @@ def offer(root, commit, release, get, write):
         return "The release comment already exists."
     previous = last_production(root, get)
     if previous == commit:
-        return "This commit is already in production."
+        return "This commit was already released. Use the manual Release to production button."
     prs, migrations = changes(root, previous, commit, get)
     body = "\n".join([
         marker(release),
@@ -87,7 +87,7 @@ def offer(root, commit, release, get, write):
     if master_sha(root, get) != commit:
         return "Master changed. Wait for the current staging release and CI."
     if any(job["conclusion"] == "success" for _, job in deployments(root, get, commit)):
-        return "This commit is already in production."
+        return "This commit was already released. Use the manual Release to production button."
     write(f"{root}/issues/{number}/comments", "POST", body)
     return f"Release comment added to pull request #{number}."
 
