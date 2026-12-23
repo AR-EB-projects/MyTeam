@@ -94,14 +94,16 @@ def last_production(root, get):
         # The deploy lock runs releases in order. The newest successful run of each workflow is sufficient.
         latest = [next(((job["completed_at"], run["head_sha"], workflow == ROLLBACK)
                         for run, job in deployments(root, get, workflows=(workflow,))
-                        if job["status"] == "completed" and (job["conclusion"] == "success" or
-                            # A rollback can change production and fail in a later check.
-                            workflow == ROLLBACK and deploy_started(job, ROLLBACK_STEP))), None)
+                        # A rollback can change production before it ends, or fail in a later check.
+                        if (deploy_started(job, ROLLBACK_STEP) if workflow == ROLLBACK else
+                            job["status"] == "completed" and job["conclusion"] == "success")), None)
                   for workflow in (*WORKFLOWS, ROLLBACK)]
         successful = [item for item in latest if item]
     except MissingData:
         return None
     if not successful:
+        return None
+    if any(rollback and not date for date, _, rollback in successful):
         return None
     if any(not date or not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit)
            for date, commit, _ in successful):

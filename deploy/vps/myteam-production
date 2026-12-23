@@ -111,12 +111,19 @@ class Production(Releases):
     def listeners(self, port):
         return self.run("/usr/bin/ss", "-H", "-ltnp", f"sport = :{port}", capture=True, timeout=5)
 
+    def live_folders(self, port=3000):
+        """Return the folder of each process on this port. Raise an error if one process is unknown."""
+        folders = set()
+        for row in self.listeners(port).splitlines():
+            pids = re.findall(r"\bpid=([0-9]+)", row)
+            if not pids:
+                raise ValueError("Unknown process.")
+            folders.update(self.process_cwd(pid) for pid in pids)
+        return folders
+
     def live_at(self, folder, port=3000):
         try:
-            rows = self.listeners(port).splitlines()
-            pids = [re.findall(r"\bpid=([0-9]+)", row) for row in rows]
-            return bool(rows) and all(ids and all(self.process_cwd(pid) == folder.resolve(strict=True)
-                                                  for pid in ids) for ids in pids)
+            return self.live_folders(port) == {folder.resolve(strict=True)}
         except (OSError, ValueError, subprocess.SubprocessError):
             return False
 
@@ -166,12 +173,12 @@ class Production(Releases):
             require(self.staging.pointer("current") == release_id and
                     (self.staging.success / release_id).is_file() and not self.staging.maintenance(),
                     "Staging must show the healthy release ID without maintenance.")
-            if target.is_dir() and ((self.success / release_id).is_file() or release_id == self.pointer("current")):
-                # A current release was published by an atomic rename, even if health failed.
+            if target.is_dir() and ((self.success / release_id).is_file() or
+                                    release_id in {self.pointer("current"), (self.pending() or {}).get("candidate")}):
+                # A current or recorded release was published by an atomic rename, even if health failed.
                 return
             if target.exists():
-                require(release_id not in {self.pointer("current"), self.pointer("previous"),
-                                           (self.pending() or {}).get("candidate")},
+                require(release_id != self.pointer("previous"),
                         "Cannot replace a live or previous release.")
                 shutil.rmtree(target)
             for path in self.releases.glob(".prepare-*"):
@@ -333,8 +340,8 @@ process.exit(result.status === null ? 1 : result.status);"""
             self.restore_release(state)
             say("Interrupted release operation recovered. Previous live version restored.")
 
-    def prepare(self, release_id):
-        require(not self.pending(), "Pending operation. Repeat the interrupted command before a trial.")
+    def prepare(self, release_id, repair=False):
+        require(repair or not self.pending(), "Pending operation. Repeat the interrupted command before a trial.")
         self.copy_release(release_id)
         check_config(self.config)
         self.barrier(release_id)
@@ -342,7 +349,14 @@ process.exit(result.status === null ? 1 : result.status);"""
         say(f"Production trial passed: {release_id}.")
 
     def deploy(self, release_id):
-        self.recover()
+        started = self.clock()
+        try:
+            self.recover()
+        except Refusal as error:
+            # A new release must be able to repair a site that is down.
+            if not self.cut_over() or (self.pending() or {}).get("operation") in {"cutover", "leave"}:
+                raise
+            say(str(error))
         require(self.cut_over(), "Production cutover required. Ask the owner to run cutover.")
         old = self.pointer("current")
         require(old is not None, "Missing current release. Ask the owner to recover production.")
@@ -350,13 +364,15 @@ process.exit(result.status === null ? 1 : result.status);"""
                 and self.healthy_at(self.releases / release_id)):
             say(f"Production already active: {release_id}.")
             return
-        self.prepare(release_id)
+        self.prepare(release_id, repair=True)
         contract = self.barrier(release_id)
         try:
             self.barrier(old)
         except Refusal:
             contract = True
         self.backup()
+        # The SSH client must still be connected when the last step ends.
+        require(self.clock() - started < 1500, "The release took too long before the migration. Production did not change.")
         # Record possible irreversible changes before Prisma can apply them. A failed
         # or interrupted migration is not proof that the database is unchanged.
         if self.migrations(release_id) != self.migrations(old):
@@ -369,15 +385,22 @@ process.exit(result.status === null ? 1 : result.status);"""
 
     def rollback(self):
         interrupted = self.pending()
-        undone = interrupted and interrupted["operation"] == "deploy" and not interrupted["contract"]
-        if undone:
-            # The recovery removes the interrupted release. A second click must not go back one more version.
-            self.set_maintenance({**interrupted, "previous": None})
-        self.recover()
+        if interrupted and interrupted["operation"] == "deploy" and not interrupted["contract"]:
+            # Remove the interrupted release only. If the release before it does not work, continue to previous.
+            self.restore(interrupted)
+            if self.restart(self.releases / interrupted["current"]):
+                # A second click must not go back one more version.
+                self.switch("previous", None)
+                self.clear_maintenance()
+                self.retain()
+                say(f"Production rolled back: {interrupted['current']}.")
+                return
+        else:
+            self.recover()
+            if interrupted and interrupted["operation"] == "rollback":
+                say(f"Production rolled back: {self.pointer('current')}.")
+                return
         require(self.cut_over(), "Production cutover required.")
-        if undone or (interrupted and interrupted["operation"] == "rollback"):
-            say(f"Production rolled back: {self.pointer('current')}.")
-            return
         previous = self.pointer("previous")
         require(previous and (self.success / previous).is_file(), "No healthy previous release.")
         check_config(self.config)
@@ -388,7 +411,7 @@ process.exit(result.status === null ? 1 : result.status);"""
 
     def cutover(self, release_id):
         self.recover()
-        if self.cut_over() and self.pointer("current") == release_id and self.healthy_at(self.releases / release_id):
+        if self.cut_over() and self.pointer("current") == release_id and not self.lacks_contract(release_id) and self.healthy_at(self.releases / release_id):
             say(f"Production already cut over: {release_id}.")
             return
         require(self.live.is_dir() and not self.live.is_symlink() and not self.legacy.exists()
@@ -445,8 +468,7 @@ process.exit(result.status === null ? 1 : result.status);"""
     def retain(self, extra_candidate=None):
         # After a failed restart an older release can still serve. Do not delete files if this is not clear.
         try:
-            pids = re.findall(r"\bpid=([0-9]+)", self.listeners(3000))
-            running = {self.process_cwd(pid).name for pid in pids}
+            running = {folder.name for folder in self.live_folders()}
         except (OSError, ValueError, subprocess.SubprocessError):
             return
         if not running:
@@ -457,11 +479,17 @@ process.exit(result.status === null ? 1 : result.status);"""
         healthy = sorted((p.name for p in self.success.iterdir() if ID.fullmatch(p.name)), reverse=True)
         extra = next((name for name in healthy if name not in protected), None)
         protected.update((extra, extra_candidate, *running))
-        for path in self.releases.iterdir():
-            if ID.fullmatch(path.name) and path.name not in protected:
-                (self.success / path.name).unlink(missing_ok=True)
-                sync_directory(self.success)
-                shutil.rmtree(path)
+        remove = [path for path in self.releases.iterdir() if ID.fullmatch(path.name) and path.name not in protected]
+        if remove:
+            # A trial of a manager that was killed can still use one of these folders.
+            try:
+                self.end_trial()
+            except (Refusal, OSError, subprocess.SubprocessError):
+                return
+        for path in remove:
+            (self.success / path.name).unlink(missing_ok=True)
+            sync_directory(self.success)
+            shutil.rmtree(path)
         sync_directory(self.releases)
 
 
@@ -478,7 +506,11 @@ def main(args):
     manager = Production()
     for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGPIPE):
         signal.signal(sig, signal.SIG_IGN)
-    with manager.locked(blocking=True) as lock:
+    try:
+        lock = manager.locked(wait=600)
+    except Refusal:
+        raise Refusal("Another production operation is in progress. Wait for it and check status.") from None
+    with lock:
         manager.run = partial(command, lock_fd=lock.fileno())
         try:
             getattr(manager, args[0])(*args[1:])

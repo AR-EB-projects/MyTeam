@@ -200,6 +200,9 @@ class OfferTests(unittest.TestCase):
         self.assertEqual(last_production(ROOT, self.get), PREVIOUS)
         self.rollback_job("failure")
         self.assertIsNone(last_production(ROOT, self.get))
+        self.data[f"{ROOT}/actions/runs/75/jobs?filter=all&per_page=100"]["jobs"][0].update(
+            status="in_progress", conclusion=None, completed_at=None)
+        self.assertIsNone(last_production(ROOT, self.get))
 
     def test_release_requested_before_a_rollback_is_refused(self):
         self.rollback_job("success")

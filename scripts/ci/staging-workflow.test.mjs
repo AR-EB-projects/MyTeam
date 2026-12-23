@@ -161,11 +161,14 @@ printf '%s' '${leak ? "myteam-build-setting-marker-NEW_SETTING" : "no marker"}' 
   });
 });
 
-it("refuses an unknown file that reads a setting with a computed name", () => {
+it.each([
+  ["fixture.ts", "process.env[name];"], ["fixture.ts", 'process.env["NEW_" + "SETTING"];'],
+  ["fixture.ts", "process.env[`NEW_${name}`];"], ["instrumentation.ts", "process.env[a]; process.env[b];"],
+])("refuses an unreviewed computed setting name in %s: %s", (name, source) => {
   const root = mkdtempSync(join(tmpdir(), "myteam-build-settings-"));
   try {
     mkdirSync(join(root, "src"));
-    writeFileSync(join(root, "src", "fixture.ts"), "process.env[name];");
+    writeFileSync(join(root, "src", name), source);
     const script = new URL("./build-settings.mjs", import.meta.url);
     const result = spawnSync(process.execPath, [script.pathname], { cwd: root, encoding: "utf8" });
     expect(result.status).toBe(1);

@@ -9,8 +9,8 @@ const names = new Set([
   "VAPID_PUBLIC_KEY", "VAPID_SUBJECT", "PUSH_DELIVERY", "PUSH_TEST_EXPIRES_AT",
 ]);
 const fixed = new Set(["DATABASE_URL", "NEXT_PUBLIC_SITE_URL", "NEXT_TELEMETRY_DISABLED", "NODE_ENV", "NEXT_RUNTIME"]);
-// These files read computed names. The list above must contain all of their names.
-const computed = new Set(["src/instrumentation.ts", "src/lib/brevoContacts.ts", "src/lib/irispay.ts", "src/lib/push/vapid.ts"]);
+// The number of reviewed reads with a computed name. The list above must contain all of their names.
+const computed = { "src/instrumentation.ts": 1, "src/lib/brevoContacts.ts": 1, "src/lib/irispay.ts": 1, "src/lib/push/vapid.ts": 1 };
 const prefix = "myteam-build-setting-marker-";
 const appMarker = "phase2b-normal-build-marker-073";
 
@@ -25,14 +25,15 @@ function files(directory, visit) {
 files("src", (file) => {
   if (!/\.[cm]?[jt]sx?$/.test(file) || /\.test\./.test(file)) return;
   const text = readFileSync(file, "utf8");
-  for (const match of text.matchAll(/\b(?:process\.env|env)(?:\??\.|\s*(?:\?\.)?\[\s*["'`])([A-Z][A-Z0-9_]*)\b/g)) {
-    names.add(match[1]);
+  for (const match of text.matchAll(/\b(?:process\.env|env)(?:\??\.([A-Z][A-Z0-9_]*)\b|\s*(?:\?\.)?\[\s*(["'`])([A-Z][A-Z0-9_]*)\2\s*\])/g)) {
+    names.add(match[1] ?? match[3]);
   }
   for (const match of text.matchAll(/\{([^{}]*)\}\s*=\s*process\.env\b/g)) {
     for (const name of match[1].match(/\b[A-Z][A-Z0-9_]*\b/g) ?? []) names.add(name);
   }
-  if (/process\.env\s*(?:\?\.)?\[\s*[^"'`\s]/.test(text) && !computed.has(file)) {
-    throw new Error(`${file} reads a setting with a computed name. Add its names to build-settings.mjs.`);
+  const indexed = text.match(/process\.env\s*(?:\?\.)?\[(?!\s*(["'`])[A-Z][A-Z0-9_]*\1\s*\])/g) ?? [];
+  if (indexed.length !== (computed[file] ?? 0)) {
+    throw new Error(`${file} reads a setting with a computed name. Add its names and the number of reads to build-settings.mjs.`);
   }
 });
 const env = { ...process.env };

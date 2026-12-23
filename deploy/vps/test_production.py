@@ -299,6 +299,44 @@ class ProductionTests(unittest.TestCase):
         with self.assertRaisesRegex(release.Refusal, "No healthy previous"):
             self.manager.rollback()
 
+    def interrupted_deploy(self):
+        self.manager.deploy(B)
+        self.make_release(self.stage, C)
+        self.manager.staging.switch("current", C)
+        self.manager.copy_release(C)
+        self.manager.record("deploy", C)
+        self.manager.switch("current", C)
+        self.current_process = self.base / "releases" / C
+
+    def test_rollback_continues_to_previous_if_the_restored_release_is_down(self):
+        self.interrupted_deploy()
+        self.fail = {A, B}
+        with self.assertRaisesRegex(release.Refusal, "Switch back failed"):
+            self.manager.rollback()
+        self.fail = {B}
+        self.manager.rollback()
+        self.assert_old()
+        self.assertIsNone(self.manager.pointer("previous"))
+        self.assertTrue(self.output.getvalue().endswith(f"Production rolled back: {A}.\n"))
+
+    def test_new_release_repairs_a_site_that_cannot_be_restored(self):
+        self.interrupted_deploy()
+        self.fail = {B}
+        self.manager.deploy(C)
+        self.assertEqual(self.manager.pointer("current"), C)
+        self.assertEqual(self.current_process.name, C)
+        self.assertIsNone(self.manager.pending())
+
+    def test_slow_release_stops_before_the_migration(self):
+        backup = self.manager.backup
+        def slow():
+            backup()
+            self.now += 1500
+        with patch.object(self.manager, "backup", slow), self.assertRaisesRegex(release.Refusal, "too long"):
+            self.manager.deploy(B)
+        self.assertFalse(any(Path(args[0]).name == "node" for args in self.calls))
+        self.assert_old()
+
     def test_interrupted_rollback_continues_to_the_old_release(self):
         for switched in (False, True):
             with self.subTest(switched=switched):
@@ -334,6 +372,13 @@ class ProductionTests(unittest.TestCase):
         self.manager.retain()
         self.assertTrue((self.base / "releases" / C).is_dir())
         self.current_process = process
+        rows = self.manager.listeners(3000)
+        with patch.object(self.manager, "listeners", lambda port: rows + "LISTEN 0 511 [::]:3000\n"):
+            self.manager.retain()
+        self.assertTrue((self.base / "releases" / C).is_dir())
+        with patch.object(self.manager, "end_trial", side_effect=release.Refusal("Could not stop the trial.")):
+            self.manager.retain()
+        self.assertTrue((self.base / "releases" / C).is_dir())
         self.manager.retain()
         self.assertFalse((self.base / "releases" / C).exists())
 
