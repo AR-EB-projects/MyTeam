@@ -1,4 +1,7 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { load } from "js-yaml";
 import { describe, expect, it } from "vitest";
 
@@ -180,6 +183,37 @@ describe("production release workflow", () => {
           if (step.uses) expect(step.uses).toMatch(/@[0-9a-f]{40}$/);
         }
       }
+    }
+  });
+
+  // Run the real server script on temporary repositories. The fake deploy script reads all of stdin.
+  it.each([
+    ["the deployed commit is correct", "git fetch -q origin master && git reset -q --hard origin/master", 0, /^$/],
+    ["the deployed commit is wrong", "true", 1, /Production HEAD does not match/],
+    ["the deploy script fails", "false", 1, /deploy script failed/],
+  ])("checks the server commit when %s", (_name, deployCommand, exitCode, message) => {
+    const root = mkdtempSync(join(tmpdir(), "myteam-release-"));
+    try {
+      const git = (cwd, ...args) => execFileSync("git", [
+        "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args,
+      ], { cwd, encoding: "utf8" }).trim();
+      git(root, "init", "-q", "-b", "master", "origin");
+      const origin = join(root, "origin");
+      git(origin, "commit", "-q", "--allow-empty", "-m", "old");
+      git(root, "clone", "-q", "origin", "server");
+      git(origin, "commit", "-q", "--allow-empty", "-m", "new");
+      const script = join(root, "deploy.sh");
+      writeFileSync(script, `#!/bin/bash\ncat > /dev/null\n${deployCommand}\n`, { mode: 0o700 });
+      const { run } = release.jobs.deploy.steps.find((step) => step.name === "Deploy on VPS");
+      const remote = run.match(/<<'REMOTE'\n([\s\S]*?)\nREMOTE(?:\n|$)/)[1]
+        .replace("/var/www/MyTeam", join(root, "server")).replace("/root/deploy-my-team.sh", script);
+      const result = spawnSync("bash", ["-s", "--", git(origin, "rev-parse", "HEAD")], {
+        input: `${remote}\n`, encoding: "utf8",
+      });
+      expect(result.stderr).toMatch(message);
+      expect(result.status).toBe(exitCode);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
