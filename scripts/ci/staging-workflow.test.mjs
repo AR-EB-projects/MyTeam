@@ -37,7 +37,53 @@ describe("staging workflow security", () => {
     expect(setup.with["package-manager-cache"]).toBe(false);
   });
 
-  it("does not put input or event expressions in run scripts", () => {
-    expect(contains(workflow, (key, value) => key === "run" && /\$\{\{[^}]*(?:\binputs\b|\bgithub\s*\.\s*event)/i.test(value))).toBe(false);
+  it("checks out the trusted workflow commit without stored credentials", () => {
+    for (const job of ["resolve", "build", "deploy"]) {
+      const checkouts = workflow.jobs[job].steps.filter((step) => step.uses?.startsWith("actions/checkout@"));
+      expect(checkouts).toHaveLength(1);
+      expect(checkouts[0].with).toEqual({
+        ref: "${{ github.workflow_sha }}",
+        "persist-credentials": false,
+      });
+    }
+  });
+
+  it("makes the selected commit before running the build from the new checkout", () => {
+    const resolve = workflow.jobs.resolve;
+    expect(resolve.outputs).toEqual({
+      commit: "${{ steps.select.outputs.commit }}",
+      master_sha: "${{ steps.select.outputs.master_sha }}",
+      head_sha: "${{ steps.select.outputs.head_sha }}",
+      title: "${{ steps.select.outputs.title }}",
+    });
+    expect(resolve.steps.find((step) => step.id === "select").env).toEqual({
+      GH_TOKEN: "${{ github.token }}",
+      REPOSITORY: "${{ github.repository }}",
+      WORKFLOW_REF: "${{ github.ref }}",
+      PR_NUMBER: "${{ inputs.pr }}",
+      ALLOW_DATABASE_CHANGES: "${{ inputs.allow_database_changes }}",
+    });
+    const build = workflow.jobs.build;
+    expect(build.permissions).toEqual({ contents: "read" });
+    const recreate = build.steps[1];
+    expect(recreate.run).toBe("python3 scripts/ci/resolve_staging.py --build");
+    expect(recreate.env).toEqual({
+      GH_TOKEN: "${{ github.token }}",
+      REPOSITORY: "${{ github.repository }}",
+      MASTER_SHA: "${{ needs.resolve.outputs.master_sha }}",
+      HEAD_SHA: "${{ needs.resolve.outputs.head_sha }}",
+      EXPECTED_COMMIT: "${{ needs.resolve.outputs.commit }}",
+    });
+    const release = build.steps.find((step) => step.name === "Build release");
+    expect(build.steps.indexOf(release)).toBeGreaterThan(build.steps.indexOf(recreate));
+    expect(release["working-directory"]).toBe("${{ runner.temp }}/staging-source");
+    expect(release.run).toContain('deploy/vps/build-release "$RUNNER_TEMP/release"');
+    expect(build.steps.filter((step) => step.env?.GH_TOKEN)).toEqual([recreate]);
+    expect(workflow.jobs.deploy.steps.find((step) => step.id === "send").env.EXPECTED_COMMIT)
+      .toBe("${{ needs.resolve.outputs.commit }}");
+  });
+
+  it("passes expression values through the environment instead of run scripts", () => {
+    expect(contains(workflow, (key, value) => key === "run" && /\$\{\{/.test(value))).toBe(false);
   });
 });

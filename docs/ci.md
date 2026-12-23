@@ -4,7 +4,7 @@ GitHub Actions runs `.github/workflows/ci.yml`. The workflow has no secrets and 
 
 ## Show on staging
 
-The manual **Show on staging** workflow runs from `master`. It builds current `master` or the current test merge commit of an open pull request in this repository. The build has no secrets or dependency cache. The deploy job sends the checked archive to staging only. The cleanup job deletes the artifact. See [Show a version on staging](staging.md#show-a-version-on-staging) for use and database recovery.
+The manual **Show on staging** workflow runs from `master`. It builds current `master` or merges the selected master and open pull request commits with Git. The resolve and build jobs fetch the exact commits into new Git repositories. The merge uses a fixed commit message, identity and dates. The resolve job checks migration changes in the merge result. The build job checks the merge SHA before it checks out the files. Each fetch uses a read-only token in its environment, also for a private repository. The build has no secrets or dependency cache. The deploy job sends the checked archive to staging only. The cleanup job deletes the artifact. See [Show a version on staging](staging.md#show-a-version-on-staging) for use and database recovery.
 
 ## Jobs
 

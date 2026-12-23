@@ -27,6 +27,8 @@ jobs:
       pull-requests: read
     outputs:
       commit: ${{ steps.select.outputs.commit }}
+      master_sha: ${{ steps.select.outputs.master_sha }}
+      head_sha: ${{ steps.select.outputs.head_sha }}
       title: ${{ steps.select.outputs.title }}
     steps:
       - name: Require master
@@ -60,13 +62,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.resolve.outputs.commit }}
+          ref: ${{ github.workflow_sha }}
           persist-credentials: false
+      - name: Make the selected commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          MASTER_SHA: ${{ needs.resolve.outputs.master_sha }}
+          HEAD_SHA: ${{ needs.resolve.outputs.head_sha }}
+          EXPECTED_COMMIT: ${{ needs.resolve.outputs.commit }}
+        run: python3 scripts/ci/resolve_staging.py --build
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           package-manager-cache: false
       - name: Build release
+        working-directory: ${{ runner.temp }}/staging-source
         run: |
           mkdir "$RUNNER_TEMP/release"
           deploy/vps/build-release "$RUNNER_TEMP/release"
