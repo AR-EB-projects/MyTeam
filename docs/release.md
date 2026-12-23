@@ -4,7 +4,7 @@ A push to `master` updates staging and starts CI. AtanasRaev and emilbankov can 
 
 ## Release procedure
 
-1. Wait for **Show on staging** and the **CI** push run for current master. Make sure all five CI jobs pass.
+1. Wait for **Show on staging** and the **CI** push run for current master. Make sure all five CI jobs pass. If a job fails, you can use **Re-run failed jobs** in CI. The release check then accepts the earlier results of the other jobs because they tested the same commit.
 2. Open `https://staging.myteam7.com`. Check the changes.
 3. Copy the release ID from the staging summary.
 4. Open **Actions** in GitHub. Select **Release to production** and click **Run workflow**.

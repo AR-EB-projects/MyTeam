@@ -41,7 +41,7 @@ Put `-- myteam: contract-approved` on a separate line outside quoted text and bl
 
 ## Site URL check
 
-One build runs on staging and production. Next.js puts `NEXT_PUBLIC_*` values into the build. `scripts/ci/check-site-urls.mjs` allows these values only in the metadata files `src/app/layout.tsx`, `src/app/robots.ts` and `src/app/sitemap.ts`. It refuses fixed `https://myteam7.com` URLs in the source and in the browser code. Server code that writes links reads `APP_BASE_URL` at runtime (`src/lib/appBaseUrl.ts`).
+Staging and production use separate builds of the same commit. `deploy/vps/build-release` makes the staging build. The VPS script builds the commit again for production. A later phase will use one build for both, so the build must not contain a fixed site address. Next.js puts `NEXT_PUBLIC_*` values into the build. `scripts/ci/check-site-urls.mjs` allows these values only in the metadata files `src/app/layout.tsx`, `src/app/robots.ts` and `src/app/sitemap.ts`. It refuses fixed `https://myteam7.com` URLs in the source and in the browser code. Server code that writes links reads `APP_BASE_URL` at runtime (`src/lib/appBaseUrl.ts`).
 
 ## Run the checks locally
 
