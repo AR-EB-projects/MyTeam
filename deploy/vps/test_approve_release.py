@@ -5,8 +5,8 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "scripts/ci"))
-from approve_release import approval, authorized, check_live, finish, marker, BOX, TICK, production_started
-from verify_release import Refusal
+from approve_release import approval, authorized, check_live, finish, marker, BOX, TICK, production_state
+from release_data import ReadError, Refusal
 
 ROOT = "repos/owner/repo"
 RELEASE = "20261223-1234-" + "a" * 12
@@ -15,7 +15,7 @@ URL = "https://github.com/owner/repo/actions/runs/1/attempts/1"
 
 class ApprovalTests(unittest.TestCase):
     def setUp(self):
-        self.old = f"{marker(RELEASE)}\nRelease ID: {RELEASE}\n{BOX}"
+        self.old = f"{marker(RELEASE)}\nRelease ID: `{RELEASE}`\n{BOX}"
         self.event = {"action": "edited", "issue": {"pull_request": {}},
                       "changes": {"body": {"from": self.old}},
                       "comment": {"id": 123, "user": {"login": "github-actions[bot]"},
@@ -37,12 +37,14 @@ class ApprovalTests(unittest.TestCase):
         self.assertFalse(authorized("AtanasRaev", "other"))
 
     def test_browser_line_endings(self):
-        for side in ("new", "both"):
+        for side in ("new", "both", "event only"):
             event = copy.deepcopy(self.event)
             event["comment"]["body"] = event["comment"]["body"].replace("\n", "\r\n")
             if side == "both":
                 event["changes"]["body"]["from"] = self.old.replace("\n", "\r\n")
             self.live = copy.deepcopy(event["comment"])
+            if side == "event only":
+                self.live["body"] = self.live["body"].replace("\r\n", "\n")
             with self.subTest(side=side):
                 self.assertEqual(check_live(ROOT, event, self.get), RELEASE)
                 self.assertTrue(finish(ROOT, event, "AtanasRaev", "success", URL, self.get, self.write))
@@ -75,30 +77,60 @@ class ApprovalTests(unittest.TestCase):
         self.assertFalse(finish(ROOT, self.event, "AtanasRaev", "success", URL, self.get, self.write))
 
     def test_success_and_failure_classes(self):
-        for result, started, expected in (("success", True, "Released to production by AtanasRaev"),
-                                          ("failure", False, "refused before any change"),
-                                          ("failure", True, "failed during release: check production before you try again")):
-            with self.subTest(result=result, started=started):
-                self.assertTrue(finish(ROOT, self.event, "AtanasRaev", result, URL, self.get, self.write, started))
+        for result, state, expected in (("success", "failed", "Released to production by AtanasRaev"),
+                                        ("failure", "refused", "refused before any change"),
+                                        ("failure", "released", "Already released to production"),
+                                        ("failure", "failed", "failed during release: check production before you try again")):
+            with self.subTest(result=result, state=state):
+                self.assertTrue(finish(ROOT, self.event, "AtanasRaev", result, URL, self.get, self.write, state))
                 path, method, body = self.writes[-1]
                 self.assertEqual((path, method), (f"{ROOT}/issues/comments/123", "PATCH"))
                 self.assertIn(expected, body)
                 self.assertIn(URL, body)
                 self.assertNotIn(TICK, body)
-                self.assertEqual(BOX in body, result != "success")
+                self.assertEqual(BOX in body, result != "success" and state != "released")
 
-    def test_failure_class_from_job_steps(self):
-        def jobs(items):
-            return lambda _path: {"total_count": len(items), "jobs": items}
-        self.assertFalse(production_started(ROOT, "1", "1", jobs([
-            {"name": "release / verify", "conclusion": "failure"}])))
-        for conclusion in ("success", "failure", "cancelled"):
-            self.assertTrue(production_started(ROOT, "1", "1", jobs([
-                {"name": "release / deploy", "conclusion": "failure",
-                 "steps": [{"name": "Deploy on VPS", "conclusion": conclusion, "started_at": "now"}]}])))
-        self.assertFalse(production_started(ROOT, "1", "1", jobs([
-            {"name": "release / deploy", "conclusion": "skipped", "steps": []}])))
-        self.assertTrue(production_started(ROOT, "1", "1", jobs([])))
+    def state(self, *runs):
+        """Give each run as (run ID, job conclusion, VPS step or None)."""
+        commit = "a" * 40
+        data = {f"{ROOT}/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=master&per_page=100&head_sha={commit}":
+                {"total_count": 0, "workflow_runs": []},
+                f"{ROOT}/actions/workflows/approve-release.yml/runs?event=issue_comment&branch=master&per_page=100&head_sha={commit}":
+                {"total_count": len(runs), "workflow_runs": [
+                    {"id": number, "event": "issue_comment", "head_branch": "master", "head_sha": commit,
+                     "conclusion": None, "run_attempt": 1} for number, _, _ in runs]}}
+        for number, conclusion, step in runs:
+            data[f"{ROOT}/actions/runs/{number}/jobs?filter=all&per_page=100"] = {"total_count": 1, "jobs": [
+                {"name": "release / deploy", "conclusion": conclusion,
+                 "steps": [dict(step, name="Deploy on VPS")] if step else []}]}
+        return production_state(ROOT, commit, 1, data.__getitem__)
+
+    def test_production_state(self):
+        ran = {"conclusion": "failure", "started_at": "now"}
+        skipped = {"conclusion": "skipped", "started_at": "now"}
+        for runs, expected in (
+                ([(1, "skipped", None)], "refused"),
+                ([(1, "failure", skipped)], "refused"),
+                ([(1, "failure", ran)], "failed"),
+                ([(1, "failure", None)], "failed"),
+                ([(1, "failure", {"conclusion": None, "started_at": None})], "failed"),
+                ([(1, "cancelled", dict(ran, conclusion="cancelled"))], "failed"),
+                # A second tick during a release: the first run released the commit.
+                ([(1, "failure", skipped), (2, "success", dict(ran, conclusion="success"))], "released"),
+                ([(1, "skipped", None), (2, "failure", ran)], "failed")):
+            with self.subTest(runs=runs):
+                self.assertEqual(self.state(*runs), expected)
+
+    def test_production_state_without_data(self):
+        def unreadable(_path):
+            raise ReadError("GitHub unavailable")
+        self.assertEqual(production_state(ROOT, "a" * 40, 1, unreadable), "failed")
+
+    def test_visible_release_id_must_match(self):
+        self.event["changes"]["body"]["from"] = self.old.replace(f"ID: `{RELEASE}`", "ID: `20261222-1234-bbbbbbbbbbbb`")
+        self.event["comment"]["body"] = self.event["changes"]["body"]["from"].replace(BOX, TICK)
+        with self.assertRaisesRegex(Refusal, "visible release ID"):
+            approval(self.event)
 
     def test_retry_replaces_previous_result(self):
         self.event["changes"]["body"]["from"] += "\nRelease result: old"

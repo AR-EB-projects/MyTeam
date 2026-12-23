@@ -73,7 +73,7 @@ jobs:
           VERIFIED_ATTEMPT: ${{ needs.verify.outputs.attempt }}
         run: |
           if [[ $VERIFIED_ATTEMPT != "$GITHUB_RUN_ATTEMPT" ]]; then
-            echo 'Verification is from an earlier attempt. Use Run workflow or Re-run all jobs.' >&2
+            echo 'Verification is from an earlier attempt. Start a new release.' >&2
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -105,10 +105,11 @@ def last_production(root, get):
 
 
 def deploy_started(job):
-    if job["conclusion"] == "skipped":
+    """Return false only if the VPS step did not run. Missing step data of a finished job is not proof."""
+    step = next((step for step in job["steps"] if step["name"] == "Deploy on VPS"), {})
+    if "skipped" in (job["conclusion"], step.get("conclusion")):
         return False
-    return any(step["name"] == "Deploy on VPS" and step.get("conclusion") != "skipped"
-               and step.get("started_at") for step in job["steps"])
+    return bool(step.get("started_at") or step.get("conclusion") or job["conclusion"])
 
 
 def guard_deploy(root, commit, run_id, get, repeat=False):
