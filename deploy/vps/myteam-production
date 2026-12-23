@@ -32,7 +32,8 @@ from myteam_release import (Releases, Refusal, require, ID, DISK_RESERVE, INODE_
 def command(*args, capture=False, timeout=660, cwd=None, lock_fd=None):
     # Keep the operation lock held if the manager is killed while a command runs.
     # Run commands in their own process groups so timeouts also stop their children.
-    descriptors = () if lock_fd is None else (lock_fd,)
+    # PM2 can start its daemon. The daemon must not hold the lock after this operation.
+    descriptors = () if lock_fd is None or args[0] == PM2 else (lock_fd,)
     with subprocess.Popen(args, cwd=cwd, text=True, start_new_session=True, pass_fds=descriptors,
                           stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LANG": "C",
@@ -195,13 +196,12 @@ class Production(Releases):
         try:
             self.run("/usr/bin/systemd-run", "--collect", "--property=Type=exec", "--property=RuntimeMaxSec=180",
                      "--property=TimeoutStopSec=10", "--property=KillMode=control-group",
-                     "--property=StandardOutput=null", "--property=StandardError=null",
                      "--setenv=PATH=/usr/bin:/bin", f"--unit={TRIAL}", f"--working-directory={folder}",
                      "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "HOME=/root", "LANG=C",
                      "/usr/bin/npm", "start", "--", "-H", "127.0.0.1", "-p", "3004", timeout=20)
-            require(self.healthy_at(folder, 3004), "Trial health failed. Production did not change.")
+            require(self.healthy_at(folder, 3004), f"Trial health failed. Production did not change. See journalctl -u {TRIAL}.")
         except (OSError, subprocess.SubprocessError):
-            raise Refusal("Trial failed. Production did not change.") from None
+            raise Refusal(f"Trial failed. Production did not change. See journalctl -u {TRIAL}.") from None
         finally:
             # The unit may have exited and been collected already.
             try:
@@ -347,8 +347,13 @@ process.exit(result.status === null ? 1 : result.status);"""
         say(f"Production active: {release_id}.")
 
     def rollback(self):
+        interrupted = self.pending()
         self.recover()
         require(self.cut_over(), "Production cutover required.")
+        if interrupted and interrupted["operation"] == "deploy" and not interrupted["contract"]:
+            # The recovery already removed the interrupted release. Do not go back one more version.
+            say(f"Production rolled back: {interrupted['current']}.")
+            return
         previous = self.pointer("previous")
         require(previous and (self.success / previous).is_file(), "No healthy previous release.")
         check_config(self.config)

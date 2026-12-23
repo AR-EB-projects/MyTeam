@@ -16,7 +16,7 @@ Use these procedures in an owner SSH session. Keep the staging installation in p
 4. Check `sshd -t`. Check the effective settings with `sshd -T -C user=deploy-production,host=localhost,addr=127.0.0.1`. Reload SSH in the owner session. Keep that session open while you test a second owner connection.
 5. Test `status` with the production key and staging host name. Check that the production key cannot run owner commands or staging commands. Check that the staging key cannot run production commands. Do not start a deployment during this test.
 
-The production installer installs a private copy of `myteam-release`. Use reviewed files to update this copy and `myteam-production` together. The staging installation has its own copy.
+The production installer installs a private copy of `myteam-release`. Use reviewed files to update this copy and `myteam-production` together. The staging installation has its own copy. Before the cutover, also install the reviewed `myteam-secret-hashes` as `/usr/local/sbin/myteam-secret-hashes` (root, mode `0700`). The earlier version cannot read the settings after the cutover.
 
 ## Dry run and cutover
 
@@ -28,10 +28,10 @@ The production installer installs a private copy of `myteam-release`. Use review
    myteam-production prepare ID
    ```
 
-   Replace `ID` with the staging release ID. The trial uses production settings and the production database on port 3004. It does not change the live site or apply migrations. Check the trial result.
-3. Run `myteam-production cutover ID`. The manager checks the old Git HEAD and tracked files, copies the settings again, records the contract migrations as applied, runs the trial and checks a new backup. It moves the old folder to `/var/www/MyTeam.before-5b`. It makes `/var/www/MyTeam` a link to `/srv/myteam/production/current`. It restarts `my-team` and checks the listening process and three pages.
+   Replace `ID` with the staging release ID. The trial uses production settings and the production database on port 3004. It does not change the live site or apply migrations. Check the trial result. If the trial fails, read `journalctl -u myteam-production-trial`.
+3. Use a quiet period. Do not restart the server during the cutover. Run `myteam-production cutover ID`. The manager checks the old Git HEAD and tracked files, copies the settings again, records the contract migrations as applied, runs the trial and checks a new backup. It moves the old folder to `/var/www/MyTeam.before-5b`. It makes `/var/www/MyTeam` a link to `/srv/myteam/production/current`. It restarts `my-team` and checks the listening process and three pages.
 4. Run `myteam-production status`. Check that the current ID is correct, the pending operation is `no`, the cutover is `yes` and the live process runs current. Check the public site, logs, cron tasks and the next hourly backup. Check that the PM2 entry still uses the original working directory and command. Check that the production settings take effect.
-5. Remove the old production deploy key from authorized keys and remove the old `VPS_*` Actions secrets. Disable the old `/root/deploy-my-team.sh` entry point. Keep the owner access and staging key. Old workflow runs can still use their old instructions. Do not re-run them.
+5. Do not lose the owner access. Find out how the owner logs in as root. If the owner uses the old deploy key, add a different owner key first and test a new login with it. Keep a second root session open. Then remove the old production deploy key from the authorized keys of root and remove the old `VPS_*` Actions secrets. Disable the old `/root/deploy-my-team.sh` entry point. Keep the owner access and staging key. Old workflow runs can still use their old instructions. Do not re-run them.
 
 A failure before the cutover leaves the old site in place. If cutover health fails, the manager puts the old folder back and checks it. If the operation is interrupted, run the same cutover command or `myteam-production leave`. A pending cutover record makes the manager restore the old folder first.
 

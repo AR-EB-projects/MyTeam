@@ -277,6 +277,18 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(self.manager.pointer("current"), B)
         self.assertIsNone(self.manager.pending())
 
+    def test_rollback_of_interrupted_deploy_goes_back_one_version(self):
+        self.manager.deploy(B)
+        self.make_release(self.stage, C)
+        self.manager.staging.switch("current", C)
+        self.manager.copy_release(C)
+        self.manager.record("deploy", C)
+        self.manager.switch("current", C)
+        self.manager.rollback()
+        self.assertEqual((self.manager.pointer("current"), self.manager.pointer("previous")), (B, A))
+        self.assertIsNone(self.manager.pending())
+        self.assertTrue(self.manager.live_at(self.base / "releases" / B))
+
     def test_failed_rollback_restores_pre_rollback_version(self):
         self.manager.deploy(B)
         self.fail.add(A)
@@ -348,6 +360,13 @@ class CommandTests(unittest.TestCase):
             production.command("/bin/bash", "-c", f"printf {SECRET}; printf {SECRET} >&2; exit 1", capture=True)
         self.assertIsNone(error.exception.output)
         self.assertIsNone(error.exception.stderr)
+
+    def test_only_pm2_does_not_inherit_the_lock(self):
+        with tempfile.TemporaryFile() as lock:
+            check = f"[[ -e /proc/self/fd/{lock.fileno()} ]] && echo held || echo free"
+            self.assertEqual(production.command("/bin/bash", "-c", check, capture=True, lock_fd=lock.fileno()), "held\n")
+            with patch.object(production, "PM2", "/bin/bash"):
+                self.assertEqual(production.command("/bin/bash", "-c", check, capture=True, lock_fd=lock.fileno()), "free\n")
 
     def test_print_failure_does_not_abort(self):
         class Closed:

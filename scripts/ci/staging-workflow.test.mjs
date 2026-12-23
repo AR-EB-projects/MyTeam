@@ -309,8 +309,8 @@ describe("production release workflow", () => {
     }
   });
 
-  it.each([["deploy", true], ["deploy", false], ["rollback", true], ["rollback", false]])
-    ("checks production after %s with matching status %s", (operation, matches) => {
+  it.each([["deploy", true], ["deploy", false], ["rollback", true], ["rollback", false], ["rollback", true, "down"]])
+    ("checks production after %s with matching status %s %s", (operation, matches, before = "up") => {
       const root = mkdtempSync(join(tmpdir(), "myteam-production-"));
       try {
         const a = "20260101-0000-aaaaaaaaaaaa";
@@ -329,7 +329,9 @@ case "\${@: -1}" in
     else
       printf 'Production current: %s; previous: %s.\n' '${a}' '${b}'
     fi
-    printf 'Pending operation: no.\nCut over: yes.\nLive runs current: yes.\n';;
+    live=yes
+    [[ -f $STATE || ${before} == up ]] || live=no
+    printf 'Pending operation: no.\nCut over: yes.\nLive runs current: %s.\n' "$live";;
   'deploy ${b}'|rollback) touch "$STATE";;
   *) exit 1;;
 esac
