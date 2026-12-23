@@ -88,7 +88,8 @@ def main():
                         os.environ["TRIGGERING_ACTOR"], release, os.environ["GITHUB_SHA"])
         if sys.argv[1:] == ["--deploy"]:
             root = f"repos/{os.environ['REPOSITORY']}"
-            guard_deploy(root, commit, int(os.environ["GITHUB_RUN_ID"]), api)
+            guard_deploy(root, commit, int(os.environ["GITHUB_RUN_ID"]), api,
+                         repeat=os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch")
             if os.environ["GITHUB_EVENT_NAME"] == "issue_comment":
                 check_live(root, event, api)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:

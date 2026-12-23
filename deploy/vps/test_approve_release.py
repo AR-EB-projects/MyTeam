@@ -36,6 +36,19 @@ class ApprovalTests(unittest.TestCase):
         self.assertFalse(authorized("other", "emilbankov"))
         self.assertFalse(authorized("AtanasRaev", "other"))
 
+    def test_browser_line_endings(self):
+        for side in ("new", "both"):
+            event = copy.deepcopy(self.event)
+            event["comment"]["body"] = event["comment"]["body"].replace("\n", "\r\n")
+            if side == "both":
+                event["changes"]["body"]["from"] = self.old.replace("\n", "\r\n")
+            self.live = copy.deepcopy(event["comment"])
+            with self.subTest(side=side):
+                self.assertEqual(check_live(ROOT, event, self.get), RELEASE)
+                self.assertTrue(finish(ROOT, event, "AtanasRaev", "success", URL, self.get, self.write))
+                self.assertIn("Released to production by AtanasRaev", self.writes[-1][2])
+                self.assertNotIn(TICK, self.writes[-1][2])
+
     def test_changed_text(self):
         self.event["comment"]["body"] += "\nextra text"
         with self.assertRaisesRegex(Refusal, "Only the release box"):

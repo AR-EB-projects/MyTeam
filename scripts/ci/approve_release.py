@@ -24,12 +24,17 @@ def read_event():
         return json.load(file)
 
 
+def text(body):
+    # A browser edit can change the line endings.
+    return body.replace("\r\n", "\n")
+
+
 def approval(event):
     comment = event["comment"]
     require(event["action"] == "edited" and "pull_request" in event["issue"]
             and comment["user"]["login"] == BOT, "This is not a release comment edit.")
-    old = event["changes"]["body"]["from"]
-    new = comment["body"]
+    old = text(event["changes"]["body"]["from"])
+    new = text(comment["body"])
     markers = re.findall(rf"^{re.escape(MARKER)} ({RELEASE_PATTERN}) -->$", old, re.MULTILINE)
     require(len(markers) == 1 and old.count(MARKER) == 1, "Invalid release marker.")
     require(old.splitlines().count(BOX) == 1 and

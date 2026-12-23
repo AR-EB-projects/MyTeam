@@ -10,7 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parents[2] / "scripts/ci"))
 from offer_release import check_ready, offer, changes, main
 from verify_release import REQUIRED_JOBS
-from release_data import ReadError, Refusal, MissingData, guard_deploy, workflow_runs
+from release_data import ReadError, Refusal, MissingData, guard_deploy, last_production, workflow_runs
 
 ROOT = "repos/owner/repo"
 COMMIT = "a" * 40
@@ -35,8 +35,9 @@ def deploy(name, conclusion="success"):
                        "started_at": "2026-12-23T11:59:00Z"}]}
 
 
-def run(number, sha, event):
-    return {"id": number, "head_sha": sha, "event": event, "head_branch": "master"}
+def run(number, sha, event, conclusion="success", attempt=1):
+    return {"id": number, "head_sha": sha, "event": event, "head_branch": "master",
+            "conclusion": conclusion, "run_attempt": attempt}
 
 
 class OfferTests(unittest.TestCase):
@@ -44,8 +45,7 @@ class OfferTests(unittest.TestCase):
         self.data = {
             f"{ROOT}/git/ref/heads/master": {"object": {"sha": COMMIT}},
             f"{ROOT}/actions/workflows/ci.yml/runs?event=push&branch=master&head_sha={COMMIT}&per_page=100":
-                page("workflow_runs", [dict(run(71, COMMIT, "push"), run_number=3, run_attempt=1,
-                                           status="completed", conclusion="success")]),
+                page("workflow_runs", [dict(run(71, COMMIT, "push"), run_number=3, status="completed")]),
             f"{ROOT}/actions/runs/71/attempts/1/jobs?per_page=100": page("jobs", [
                 {"name": name, "status": "completed", "conclusion": "success"} for name in REQUIRED_JOBS]),
             f"{ROOT}/commits/{COMMIT}/pulls?per_page=100": [pr(123, COMMIT)],
@@ -169,6 +169,16 @@ class OfferTests(unittest.TestCase):
         with self.assertRaises(MissingData):
             workflow_runs(path, self.get)
 
+    def test_history_reads_only_the_necessary_jobs(self):
+        path = f"{ROOT}/actions/workflows/approve-release.yml/runs?event=issue_comment&branch=master&per_page=100"
+        # Runs 80 and 70 have no job data. A read of their jobs fails the test.
+        self.data[path] = page("workflow_runs", [run(80, COMMIT, "issue_comment", "skipped"),
+                                                 run(79, BETWEEN, "issue_comment", "skipped", attempt=2),
+                                                 run(70, PREVIOUS, "issue_comment")])
+        self.data[f"{ROOT}/actions/runs/79/jobs?filter=all&per_page=100"] = page(
+            "jobs", [dict(deploy("release / deploy"), completed_at="2026-12-23T13:00:00Z")])
+        self.assertEqual(last_production(ROOT, self.get), BETWEEN)
+
     def test_no_migrations(self):
         self.data[f"{ROOT}/compare/{PREVIOUS}...{COMMIT}?per_page=100"]["files"] = []
         self.offer()
@@ -182,11 +192,18 @@ class OfferTests(unittest.TestCase):
         self.data[f"{ROOT}/actions/runs/74"] = {"created_at": "2026-12-23T11:58:00Z"}
         with self.assertRaisesRegex(Refusal, "already in production"):
             guard_deploy(ROOT, COMMIT, 74, self.get)
+        with self.assertRaisesRegex(Refusal, "while this release was pending"):
+            guard_deploy(ROOT, COMMIT, 74, self.get, repeat=True)
         self.data[jobs] = page("jobs", [deploy("release / deploy", "failure")])
         with self.assertRaisesRegex(Refusal, "while this release was pending"):
             guard_deploy(ROOT, COMMIT, 74, self.get)
         self.data[f"{ROOT}/actions/runs/74"]["created_at"] = "2026-12-23T12:01:00Z"
         guard_deploy(ROOT, COMMIT, 74, self.get)
+        # The manual button can repeat a finished release. The checkbox cannot.
+        self.data[jobs] = page("jobs", [deploy("release / deploy")])
+        guard_deploy(ROOT, COMMIT, 74, self.get, repeat=True)
+        with self.assertRaisesRegex(Refusal, "already in production"):
+            guard_deploy(ROOT, COMMIT, 74, self.get)
 
 
 if __name__ == "__main__":

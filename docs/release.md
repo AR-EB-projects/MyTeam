@@ -12,7 +12,7 @@ A push to `master` updates staging and starts CI. AtanasRaev and emilbankov can 
 
 ## Manual release button
 
-Use the button if there is no release comment (for example, after a direct push to master).
+Use the button if there is no release comment (for example, after a direct push to master). The button can also release the same version again. The checkbox cannot.
 
 1. Copy the release ID from the staging summary.
 2. Open **Actions** in GitHub. Select **Release to production** and click **Run workflow**.

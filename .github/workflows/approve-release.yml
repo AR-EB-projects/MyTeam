@@ -8,7 +8,7 @@ permissions: {}
 
 jobs:
   check:
-    if: github.event.issue.pull_request && github.event.comment.user.login == 'github-actions[bot]' && contains(github.event.comment.body, '<!-- myteam-production-release:') && github.run_attempt == 1
+    if: github.event.issue.pull_request && github.event.comment.user.login == 'github-actions[bot]' && contains(github.event.comment.body, '<!-- myteam-production-release:') && contains(github.event.comment.body, '- [x] Release to production') && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

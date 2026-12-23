@@ -64,9 +64,9 @@ def workflow_runs(path, get):
     return items
 
 
-def deployments(root, get, commit=None):
-    """Include previous attempts and deploy jobs whose caller is still running."""
-    for workflow, event, name in WORKFLOWS:
+def deployments(root, get, commit=None, workflows=WORKFLOWS):
+    """Newest run first. Include previous attempts and deploy jobs whose caller is still running."""
+    for workflow, event, name in workflows:
         query = f"event={event}&branch=master&per_page=100"
         if commit:
             query += f"&head_sha={commit}"
@@ -76,6 +76,9 @@ def deployments(root, get, commit=None):
                 continue
             if commit and run["head_sha"] != commit:
                 continue
+            # Most comment edits skip all jobs. A re-run can hide an earlier deploy, so read its jobs.
+            if run["conclusion"] == "skipped" and run["run_attempt"] == 1:
+                continue
             jobs = complete(get(f"{root}/actions/runs/{run['id']}/jobs?filter=all&per_page=100"), "jobs")
             for job in jobs:
                 if job["name"] == name:
@@ -84,8 +87,12 @@ def deployments(root, get, commit=None):
 
 def last_production(root, get):
     try:
-        successful = [(job["completed_at"], run["head_sha"]) for run, job in deployments(root, get)
-                      if job["status"] == "completed" and job["conclusion"] == "success"]
+        # The deploy lock runs releases in order. The newest successful run of each workflow is sufficient.
+        latest = [next(((job["completed_at"], run["head_sha"])
+                        for run, job in deployments(root, get, workflows=(workflow,))
+                        if job["status"] == "completed" and job["conclusion"] == "success"), None)
+                  for workflow in WORKFLOWS]
+        successful = [item for item in latest if item]
     except MissingData:
         return None
     if not successful:
@@ -104,11 +111,14 @@ def deploy_started(job):
                and step.get("started_at") for step in job["steps"])
 
 
-def guard_deploy(root, commit, run_id, get):
-    """Run inside the production deploy lock, before any production secret is used."""
+def guard_deploy(root, commit, run_id, get, repeat=False):
+    """Run inside the production deploy lock, before any production secret is used.
+
+    Only the manual button can repeat a successful release of the same commit.
+    """
     created = get(f"{root}/actions/runs/{run_id}")["created_at"]
     for _, job in deployments(root, get, commit):
-        require(job["conclusion"] != "success", "This commit is already in production.")
+        require(repeat or job["conclusion"] != "success", "This commit is already in production.")
         if deploy_started(job):
             require(job["completed_at"] and job["completed_at"] < created,
                     "A deployment started while this release was pending. Check production and start a new release.")

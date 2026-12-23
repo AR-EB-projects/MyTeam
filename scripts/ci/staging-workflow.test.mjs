@@ -226,6 +226,7 @@ describe("production release workflow", () => {
     expect(check.if).toContain("github.event.issue.pull_request");
     expect(check.if).toContain("github.event.comment.user.login == 'github-actions[bot]'");
     expect(check.if).toContain("<!-- myteam-production-release:");
+    expect(check.if).toContain("- [x] Release to production");
     expect(check.if).toContain("github.run_attempt == 1");
     expect(check.permissions).toEqual({ contents: "read", "pull-requests": "read" });
     expect(call.needs).toBe("check");
