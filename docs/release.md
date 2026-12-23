@@ -31,4 +31,4 @@ Both methods check the user, workflow commit, current master, staging release an
 
 Read the job log. If verification fails, correct the cause and tick the box again. If deployment or the health check fails, ask the owner to check production and migrations before you start another release. Production can have changed. The workflow does not restore the previous commit or database automatically.
 
-Use the current comment or **Run workflow** for a new release. Do not re-run an approval. A re-run of only the deploy job fails if its verification is from an earlier attempt. Do not use any **Re-run** option on old **Deploy to VPS** runs. GitHub uses the old workflow and it can deploy current master without these checks.
+Use the current comment or **Run workflow** for a new release. A tick on an outdated comment changes nothing and removes its box. Do not re-run an approval. A re-run of only the deploy job fails if its verification is from an earlier attempt. Do not use any **Re-run** option on old **Deploy to VPS** runs. GitHub uses the old workflow and it can deploy current master without these checks.

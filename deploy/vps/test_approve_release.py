@@ -146,13 +146,15 @@ class ApprovalTests(unittest.TestCase):
         data[f"{ROOT}/issues/comments/123"] = self.live
         env = {"REPOSITORY": "owner/repo", "ACTOR": "AtanasRaev", "RELEASE_RESULT": "failure", "GITHUB_RUN_ID": "1"}
         for commit, expected, number in ((COMMIT, "Already released to production", 2),
-                                         ("b" * 40, "refused before any change", 1)):
+                                         ("b" * 40, "This offer is outdated", 1)):
             with self.subTest(commit=commit), patch.dict(os.environ, dict(env, GITHUB_SHA=commit)), patch(
                     "sys.argv", ["approve_release.py", "--finish"]), patch(
                     "approve_release.read_event", return_value=self.event), patch(
                     "approve_release.api", data.__getitem__), patch("approve_release.write_comment", self.write):
                 self.assertEqual(main(), 1)
                 self.assertIn(expected, self.writes[-1][2])
+                self.assertNotIn("refused before any change", self.writes[-1][2])
+                self.assertNotIn(BOX, self.writes[-1][2])
                 self.assertIn(f"/actions/runs/{number})", self.writes[-1][2])
 
     def test_visible_release_id_must_match(self):

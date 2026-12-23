@@ -77,8 +77,11 @@ def finish(root, event, actor, result, run_url, get, write, state="refused"):
         require(authorized(actor, actor), "Unexpected release owner.")
         lines = [f"Released to production by {actor}. [Run]({run_url})" if line == BOX else line
                  for line in lines]
-    elif state == "released":
-        lines = [f"Already released to production. [Run]({run_url})" if line == BOX else line for line in lines]
+    elif state in ("released", "outdated"):
+        message = ("Already released to production." if state == "released" else
+                   "This offer is outdated: master changed. Use the newest release comment. "
+                   "If you ticked this box before, check that run and production.")
+        lines = [f"{message} [Run]({run_url})" if line == BOX else line for line in lines]
     else:
         reason = ("failed during release: check production before you try again" if state == "failed"
                   else "refused before any change")
@@ -117,8 +120,8 @@ def main():
         if sys.argv[1:] == ["--finish"]:
             result = os.environ["RELEASE_RESULT"]
             run_id = os.environ["GITHUB_RUN_ID"]
-            commit, state, number = os.environ["GITHUB_SHA"], "refused", int(run_id)
-            # The checks always refuse a release of another commit. Do not report the state of this commit for it.
+            commit, state, number = os.environ["GITHUB_SHA"], "outdated", int(run_id)
+            # The checks always refuse an offer for another commit. The state of this commit says nothing about it.
             if result != "success" and approval(event).endswith(f"-{commit[:12]}"):
                 state, number = production_state(root, commit, number, result == "skipped", api)
             url = f"https://github.com/{os.environ['REPOSITORY']}/actions/runs/{number}"
