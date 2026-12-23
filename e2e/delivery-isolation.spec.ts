@@ -670,6 +670,8 @@ test("reports the payment result in both product subscription forms", async ({ p
     await check.check();
     await form.getByRole("button", { name: "Потвърди плащане", exact: false }).click();
     await expect(form.getByText("Заявката е обработена.", { exact: true })).toBeVisible();
+    // The form clears the selection after it reloads. Until then, check() finds the old selection and does nothing.
+    await expect(check).not.toBeChecked();
     await check.check();
     await form.getByRole("button", { name: "Потвърди плащане", exact: false }).click();
     await expect(form.getByText("Synthetic transaction failure", { exact: true }).first()).toBeVisible();
