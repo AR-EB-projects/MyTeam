@@ -1,0 +1,7 @@
+Match User deploy-production
+    ForceCommand /usr/local/sbin/myteam-production-gate
+    AuthenticationMethods publickey
+    DisableForwarding yes
+    PermitTTY no
+    PermitUserRC no
+Match all

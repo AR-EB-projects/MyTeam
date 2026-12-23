@@ -78,7 +78,7 @@ def finish(root, event, actor, result, run_url, get, write, state="refused"):
         lines = [f"Released to production by {actor}. [Run]({run_url})" if line == BOX else line
                  for line in lines]
     elif state in ("released", "outdated"):
-        message = ("Already released to production." if state == "released" else
+        message = ("Already released to production. Use the manual Release to production button to release it again." if state == "released" else
                    "This offer is outdated: master changed. Use the newest release comment. "
                    "If you ticked this box before, check that run and production.")
         lines = [f"{message} [Run]({run_url})" if line == BOX else line for line in lines]

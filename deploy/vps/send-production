@@ -1,0 +1,42 @@
+#!/bin/bash
+set -euo pipefail
+export LC_ALL=C
+source "$(dirname -- "$(realpath -- "$0")")/staging-ssh.sh"
+# A rollback must also start when the live site is down or an operation was interrupted.
+read_production_status() {
+    local status pattern
+    local -a lines
+    status=$(remote 120 status < /dev/null) || fail 'Cannot read production status. Ask the owner to check production.'
+    printf '%s\n' "$status"
+    mapfile -t lines <<< "$status"
+    pattern="^Production current: ($id_pattern|none); previous: ($id_pattern|none)\.$"
+    [[ ${#lines[@]} == 4 && ${lines[0]} =~ $pattern ]] || fail 'Unexpected production status.'
+    current=${BASH_REMATCH[1]}
+    previous=${BASH_REMATCH[2]}
+    pending=${lines[1]}
+    [[ ${1:-} == any ]] && return
+    [[ $pending == 'Pending operation: no.' && ${lines[2]} == 'Cut over: yes.' && ${lines[3]} == 'Live runs current: yes.' ]] || fail 'Production status is not ready. Ask the owner to check it.'
+}
+if [[ $# == 2 && $1 == deploy && $2 =~ ^$id_pattern$ ]]; then
+    setup_ssh deploy-production PRODUCTION_SSH_KEY
+    remote 3300 "deploy $2" < /dev/null || fail 'Production deploy failed. Read the log and ask the owner to check production.'
+    read_production_status
+    [[ $current == "$2" ]] || fail 'Production does not show the selected release.'
+elif [[ $# == 1 && $1 == rollback ]]; then
+    setup_ssh deploy-production PRODUCTION_SSH_KEY
+    read_production_status any
+    before=$current
+    [[ $previous != none || $pending != 'Pending operation: no.' ]] || fail 'No previous release.'
+    if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+        printf 'Production before rollback: `%s`\n\n' "$before" >> "$GITHUB_STEP_SUMMARY"
+    fi
+    report=$(remote 1500 rollback < /dev/null) || fail 'Rollback failed. Ask the owner to check production.'
+    printf '%s\n' "$report"
+    read_production_status
+    [[ ${report##*$'\n'} == "Production rolled back: $current." && $previous == none ]] || fail 'Unexpected production version after rollback.'
+    if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+        printf 'Production after rollback: `%s`\n' "$current" >> "$GITHUB_STEP_SUMMARY"
+    fi
+else
+    fail 'Invalid production sender command.'
+fi

@@ -1,0 +1,68 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+[[ $EUID == 0 ]] || { echo 'Root required.' >&2; exit 1; }
+[[ $# == 0 || ( $# == 1 && $1 == --check ) ]] || exit 1
+check=${1-}
+base=/srv/myteam/production
+ensure_directory() {
+    local directory=$1 mode=$2
+    if [[ ! -e $directory && ! -L $directory && $check != --check ]]; then
+        install -d -o root -g root -m "$mode" "$directory"
+    fi
+    [[ -d $directory && ! -L $directory && $(stat -c '%u:%g:%a' "$directory") == "0:0:$mode" ]] || {
+        echo "Invalid or missing directory: $directory" >&2
+        exit 1
+    }
+}
+# A container can use an ID that has no account on the host. The default ID 1000 is a common example.
+require_free_id() {
+    local id=$1 processes files
+    if ! processes=$(ps -ww -eo uid=,ruid=,suid=,gid=,rgid=,sgid=,supgid=) ||
+        ! files=$(find / -xdev -ignore_readdir_race \( -uid "$id" -o -gid "$id" \) -print -quit); then
+        echo "Could not check ID: $id" >&2
+        exit 1
+    fi
+    if getent passwd "$id" >/dev/null || getent group "$id" >/dev/null ||
+        [[ -n $files || $processes =~ (^|[^0-9])$id([^0-9]|$) ]]; then
+        echo "ID already in use: $id" >&2
+        exit 1
+    fi
+}
+if [[ $check != --check ]] && ! getent passwd deploy-production >/dev/null; then
+    require_free_id 2003
+    groupadd --gid 2003 deploy-production
+    useradd --uid 2003 --gid 2003 --create-home --shell /bin/bash deploy-production
+fi
+[[ $(id -u deploy-production) == 2003 && $(id -g deploy-production) == 2003 ]]
+[[ $(id -Gn deploy-production) == deploy-production ]]
+[[ $(getent passwd deploy-production | cut -d: -f6-7) == /home/deploy-production:/bin/bash ]]
+ensure_directory /srv/myteam 755
+for directory in "$base" "$base/releases" "$base/shared" "$base/healthy" /usr/local/lib/myteam-production; do
+    ensure_directory "$directory" 700
+done
+source_dir=$(dirname -- "$(realpath -- "$0")")
+/usr/sbin/visudo -c -f "$source_dir/myteam-production.sudoers"
+install_file() {
+    local source=$1 target=$2 mode=$3
+    if [[ $check != --check ]]; then
+        install -o root -g root -m "$mode" "$source_dir/$source" "$target"
+    fi
+    [[ -f $target && ! -L $target && $(stat -c '%u:%g:%a' "$target") == "0:0:$mode" ]] && cmp -s "$source_dir/$source" "$target" || {
+        echo "Invalid or missing installed file: $target" >&2
+        exit 1
+    }
+}
+install_file myteam-release /usr/local/lib/myteam-production/myteam_release.py 600
+install_file myteam-production /usr/local/sbin/myteam-production 755
+install_file myteam-production-gate /usr/local/sbin/myteam-production-gate 755
+install_file myteam-production.sudoers /etc/sudoers.d/myteam-production 440
+install_file myteam-production.sshd /etc/ssh/sshd_config.d/myteam-production.conf 644
+/usr/sbin/visudo -c
+/usr/sbin/sshd -t
+settings=$(/usr/sbin/sshd -T -C user=deploy-production,host=localhost,addr=127.0.0.1)
+for expected in 'forcecommand /usr/local/sbin/myteam-production-gate' 'authenticationmethods publickey' \
+    'disableforwarding yes' 'permittty no' 'permituserrc no'; do
+    grep -Fxq "$expected" <<< "$settings" || { echo "Missing SSH setting: $expected" >&2; exit 1; }
+done
+echo 'Production installation checked. Configure the key and reload SSH in the owner session.'

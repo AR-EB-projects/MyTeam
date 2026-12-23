@@ -1,8 +1,11 @@
 """Synthetic values only. Do not read the production configuration file."""
 import importlib.machinery
 import importlib.util
+import os
 from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 import hashlib
 
 loader = importlib.machinery.SourceFileLoader("hashes", str(Path(__file__).parent / "myteam-secret-hashes"))
@@ -33,6 +36,24 @@ class SecretHashTests(unittest.TestCase):
                       "first line", "second line", "another value", "raw%2Dpassword", "raw-password"):
             with self.subTest(value=value):
                 self.assertIn(hashlib.sha256(value.encode()).hexdigest(), digests)
+
+    def test_settings_behind_production_links(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "private").mkdir(mode=0o700)
+            (root / "release").mkdir()
+            (root / "settings").write_text(REQUIRED)
+            (root / "release/link").symlink_to(root / "settings")
+            (root / "live").symlink_to(root / "release")
+            original = Path.lstat
+            def owned(path):
+                info = list(original(path))
+                info[4] = 0
+                return os.stat_result(info)
+            with (patch.object(hashes, "SOURCE", root / "live/link"), patch.object(hashes, "DESTINATION", root / "private/hashes"),
+                  patch.object(os, "geteuid", return_value=0), patch.object(Path, "lstat", owned), patch("builtins.print")):
+                hashes.main()
+            self.assertTrue((root / "private/hashes").read_text())
 
     def test_required_values(self):
         for missing in ("ADMIN_SESSION_SECRET", "CRON_SECRET", "DATABASE_URL"):

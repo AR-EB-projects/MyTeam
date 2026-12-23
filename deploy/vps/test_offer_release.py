@@ -10,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parents[2] / "scripts/ci"))
 from offer_release import check_ready, offer, changes, main
 from verify_release import REQUIRED_JOBS
+from check_rollback import check
 from release_data import ReadError, Refusal, MissingData, guard_deploy, last_production, workflow_runs
 
 ROOT = "repos/owner/repo"
@@ -55,7 +56,7 @@ class OfferTests(unittest.TestCase):
                 "status": "ahead", "total_commits": 2, "commits": [{"sha": BETWEEN}, {"sha": COMMIT}],
                 "files": [{"filename": "prisma/migrations/20261223/migration.sql", "status": "added"}]},
         }
-        for workflow, event in (("release.yml", "workflow_dispatch"), ("approve-release.yml", "issue_comment")):
+        for workflow, event in (("release.yml", "workflow_dispatch"), ("approve-release.yml", "issue_comment"), ("rollback-production.yml", "workflow_dispatch")):
             path = f"{ROOT}/actions/workflows/{workflow}/runs?event={event}&branch=master&per_page=100"
             self.data[path] = page("workflow_runs", [])
             self.data[path + f"&head_sha={COMMIT}"] = page("workflow_runs", [])
@@ -66,7 +67,7 @@ class OfferTests(unittest.TestCase):
         self.writes = []
 
     def get(self, path):
-        return copy.deepcopy(self.data[path])
+        return copy.deepcopy(self.data[path.replace("&created=%3E%3D2026-12-22", "")])
 
     def write(self, path, method, body):
         self.writes.append((path, method, body))
@@ -139,7 +140,7 @@ class OfferTests(unittest.TestCase):
         self.writes.clear()
         self.data[f"{ROOT}/issues/123/comments?per_page=100&page=1"] = []
         self.data[jobs] = page("jobs", [dict(deploy("release / deploy"), completed_at="2026-12-23T13:00:00Z")])
-        self.assertIn("already in production", self.offer())
+        self.assertIn("manual Release to production button", self.offer())
         self.assertFalse(self.writes)
 
     def test_truncated_or_missing_comparison(self):
@@ -179,6 +180,61 @@ class OfferTests(unittest.TestCase):
             "jobs", [dict(deploy("release / deploy"), completed_at="2026-12-23T13:00:00Z")])
         self.assertEqual(last_production(ROOT, self.get), BETWEEN)
 
+    def test_rollback_makes_last_production_unknown_until_release(self):
+        path = f"{ROOT}/actions/workflows/rollback-production.yml/runs?event=workflow_dispatch&branch=master&per_page=100"
+        self.data[path] = page("workflow_runs", [run(75, COMMIT, "workflow_dispatch")])
+        self.data[f"{ROOT}/actions/runs/75/jobs?filter=all&per_page=100"] = page(
+            "jobs", [dict(deploy("rollback"), completed_at="2026-12-23T12:30:00Z")])
+        self.assertIsNone(last_production(ROOT, self.get))
+        self.data[f"{ROOT}/actions/runs/72/jobs?filter=all&per_page=100"]["jobs"][0]["completed_at"] = "2026-12-23T13:00:00Z"
+        self.assertEqual(last_production(ROOT, self.get), PREVIOUS)
+
+    def rollback_job(self, conclusion, started=True):
+        path = f"{ROOT}/actions/workflows/rollback-production.yml/runs?event=workflow_dispatch&branch=master&per_page=100"
+        self.data[path] = page("workflow_runs", [run(75, COMMIT, "workflow_dispatch")])
+        job = dict(deploy("rollback", conclusion), completed_at="2026-12-23T12:30:00Z")
+        job["steps"] = [dict(job["steps"][0], name="Roll back on VPS", conclusion=conclusion if started else "skipped")]
+        self.data[f"{ROOT}/actions/runs/75/jobs?filter=all&per_page=100"] = page("jobs", [job])
+
+    def test_unconfirmed_rollback_makes_last_production_unknown(self):
+        self.rollback_job("failure", started=False)
+        self.assertEqual(last_production(ROOT, self.get), PREVIOUS)
+        self.rollback_job("failure")
+        self.assertIsNone(last_production(ROOT, self.get))
+        self.data[f"{ROOT}/actions/runs/75/jobs?filter=all&per_page=100"]["jobs"][0].update(
+            status="in_progress", conclusion=None, completed_at=None)
+        self.assertIsNone(last_production(ROOT, self.get))
+
+    def test_release_requested_before_a_rollback_is_refused(self):
+        self.rollback_job("success")
+        for repeat in (False, True):
+            self.data[f"{ROOT}/actions/runs/74"] = {"created_at": "2026-12-23T12:29:00Z"}
+            with self.assertRaisesRegex(Refusal, "A rollback started after"):
+                guard_deploy(ROOT, COMMIT, 74, self.get, repeat=repeat)
+            self.data[f"{ROOT}/actions/runs/74"] = {"created_at": "2026-12-23T12:31:00Z"}
+            guard_deploy(ROOT, COMMIT, 74, self.get, repeat=repeat)
+
+    def test_rollback_request(self):
+        owner = {"WORKFLOW_REF": "refs/heads/master", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "76",
+                 "ACTOR": "AtanasRaev", "TRIGGERING_ACTOR": "emilbankov"}
+        for change in ({"WORKFLOW_REF": "refs/heads/feature"}, {"GITHUB_RUN_ATTEMPT": "2"},
+                       {"ACTOR": "other"}, {"TRIGGERING_ACTOR": "other"}):
+            with self.subTest(change=change), self.assertRaisesRegex(Refusal, "Only release owners"):
+                check(ROOT, {**owner, **change}, self.get)
+        jobs = self.data[f"{ROOT}/actions/runs/72/jobs?filter=all&per_page=100"]["jobs"]
+        # The release ended at 12:00. It is a problem only if it failed after the request.
+        for conclusion, requested, refused in (("success", "11:59", False), ("failure", "11:59", True),
+                                               ("cancelled", "11:59", True), ("failure", "12:01", False),
+                                               ("skipped", "11:59", False)):
+            with self.subTest(conclusion=conclusion, requested=requested):
+                jobs[0] = deploy("deploy", conclusion)
+                self.data[f"{ROOT}/actions/runs/76"] = {"created_at": f"2026-12-23T{requested}:00Z"}
+                if refused:
+                    with self.assertRaisesRegex(Refusal, "A release failed after"):
+                        check(ROOT, owner, self.get)
+                else:
+                    check(ROOT, owner, self.get)
+
     def test_no_migrations(self):
         self.data[f"{ROOT}/compare/{PREVIOUS}...{COMMIT}?per_page=100"]["files"] = []
         self.offer()
@@ -190,7 +246,7 @@ class OfferTests(unittest.TestCase):
         jobs = f"{ROOT}/actions/runs/73/jobs?filter=all&per_page=100"
         self.data[jobs] = page("jobs", [deploy("release / deploy")])
         self.data[f"{ROOT}/actions/runs/74"] = {"created_at": "2026-12-23T11:58:00Z"}
-        with self.assertRaisesRegex(Refusal, "already in production"):
+        with self.assertRaisesRegex(Refusal, "manual Release to production button"):
             guard_deploy(ROOT, COMMIT, 74, self.get)
         with self.assertRaisesRegex(Refusal, "while this release was pending"):
             guard_deploy(ROOT, COMMIT, 74, self.get, repeat=True)
@@ -202,7 +258,7 @@ class OfferTests(unittest.TestCase):
         # The manual button can repeat a finished release. The checkbox cannot.
         self.data[jobs] = page("jobs", [deploy("release / deploy")])
         guard_deploy(ROOT, COMMIT, 74, self.get, repeat=True)
-        with self.assertRaisesRegex(Refusal, "already in production"):
+        with self.assertRaisesRegex(Refusal, "manual Release to production button"):
             guard_deploy(ROOT, COMMIT, 74, self.get)
 
 

@@ -11,12 +11,12 @@ Each push to `master` starts **Show on staging**. You can also start this workfl
 | Job | When | What it checks |
 | --- | --- | --- |
 | `basic` | Each branch push and each pull request to `master` | `npm ci`, `prisma generate`, lint, type check, unit tests, site URL check of the source |
-| `build` | Push to master or pull request | `npm run build` without a database or secrets, then the site URL check of the browser code |
+| `build` | Push to master or pull request | `npm run build` without a database or secrets, setting marker check, integration boundary check and site URL check |
 | `migrations` | Push to master or pull request | All migrations on an empty PostgreSQL 18 database. On pull requests, also check new schema drift and contract statements in new migrations. |
 | `db-tests` | Push to master or pull request | The database tests, `test:finance-concurrency` and `test:training-migration` on PostgreSQL 18 |
 | `e2e` | Push to master or pull request | Playwright tests of the production build on PostgreSQL 18 with synthetic data, at 375 px and 1440 px |
 
-CI tests each commit pushed to master. A later master push does not cancel the CI run for an earlier commit. The [production release](release.md) requires all five jobs of the CI push run for current master to finish with success. **Offer release** checks staging and CI when either workflow ends. It adds a release comment to the last merged pull request when the release is ready. **Approve release** checks the checkbox edit and calls the release workflow.
+CI tests each commit pushed to master. A later master push does not cancel the CI run for an earlier commit. The [production release](release.md) requires all five jobs of the CI push run for current master to finish with success. **Offer release** checks staging and CI when either workflow ends. It adds a release comment to the last merged pull request when the release is ready. **Approve release** checks the checkbox edit and calls the release workflow. **Roll back production** uses the same production lock. It changes production to its previous healthy release.
 
 Each database is a temporary `postgres:18` service container on the GitHub runner. The connection uses `sslmode=disable`, because `src/lib/db.ts` adds `sslmode=require` when the URL has no `sslmode`.
 
@@ -41,7 +41,7 @@ Put `-- myteam: contract-approved` on a separate line outside quoted text and bl
 
 ## Site URL check
 
-Staging and production use separate builds of the same commit. `deploy/vps/build-release` makes the staging build. The VPS script builds the commit again for production. A later phase will use one build for both, so the build must not contain a fixed site address. Next.js puts `NEXT_PUBLIC_*` values into the build. `scripts/ci/check-site-urls.mjs` allows these values only in the metadata files `src/app/layout.tsx`, `src/app/robots.ts` and `src/app/sitemap.ts`. It refuses fixed `https://myteam7.com` URLs in the source and in the browser code. Server code that writes links reads `APP_BASE_URL` at runtime (`src/lib/appBaseUrl.ts`).
+Staging and production use the same release files. `deploy/vps/build-release` builds the staging release from the Git archive. It checks that the archive has the same files as the Git tree and refuses `export-subst`. Production copies this release on the VPS. The CI build supplies a marker for each runtime setting without a fixed build value. It checks all files in `.next` for these markers after the build. Next.js puts `NEXT_PUBLIC_*` values into the build. `scripts/ci/check-site-urls.mjs` allows these values only in the metadata files `src/app/layout.tsx`, `src/app/robots.ts` and `src/app/sitemap.ts`. It refuses fixed `https://myteam7.com` URLs in the source and in the browser code. Server code that writes links reads `APP_BASE_URL` at runtime (`src/lib/appBaseUrl.ts`).
 
 ## Run the checks locally
 

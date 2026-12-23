@@ -3,7 +3,9 @@
 fail() { printf '%s\n' "$1" >&2; exit 1; }
 id_pattern='[0-9]{8}-[0-9]{4}-[0-9a-f]{12}'
 
-setup_staging_ssh() {
+setup_ssh() {
+    local key_name=$2
+    user=$1
     host=${STAGING_SSH_HOST:-staging.myteam7.com}
     port=${STAGING_SSH_PORT:-22}
     known_hosts=${STAGING_KNOWN_HOSTS:-$(dirname -- "$(realpath -- "$0")")/staging-known-hosts}
@@ -12,13 +14,17 @@ setup_staging_ssh() {
     if grep -q STAGING_HOST_KEY "$known_hosts"; then
         fail 'The owner must replace STAGING_HOST_KEY with the verified staging host key.'
     fi
-    [[ -n ${STAGING_SSH_KEY:-} ]] || fail 'STAGING_SSH_KEY is missing.'
+    [[ -n ${!key_name:-} ]] || fail "$key_name is missing."
     umask 077
     key=$(mktemp)
     trap 'rm -f -- "$key"' EXIT
     trap 'exit 1' HUP INT TERM
-    printf '%s\n' "$STAGING_SSH_KEY" > "$key"
-    unset STAGING_SSH_KEY
+    printf '%s\n' "${!key_name}" > "$key"
+    unset "$key_name"
+}
+
+setup_staging_ssh() {
+    setup_ssh deploy STAGING_SSH_KEY
 }
 
 remote() {
@@ -29,7 +35,7 @@ remote() {
         -o ForwardAgent=no -o ClearAllForwardings=yes -o StrictHostKeyChecking=yes \
         -o "UserKnownHostsFile=$known_hosts" -o GlobalKnownHostsFile=/dev/null \
         -o HostKeyAlgorithms=ssh-ed25519 -o UpdateHostKeys=no -o ConnectTimeout=10 \
-        -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -l deploy -- "$host" "$@"
+        -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -l "$user" -- "$host" "$@"
 }
 
 # Read the exact status format from the installed release manager.
