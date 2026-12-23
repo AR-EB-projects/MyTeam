@@ -1,26 +1,59 @@
-"""Resolve rules with a fake GitHub API. No network requests."""
+"""Resolve staging versions in temporary Git repositories. No network requests."""
 import copy
+import os
 from pathlib import Path
 import runpy
+import subprocess
+import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 resolver = SimpleNamespace(**runpy.run_path(str(Path(__file__).parents[2] / "scripts/ci/resolve_staging.py")))
-MASTER, HEAD, MERGE, OLD = (letter * 40 for letter in "abcd")
 REPO = "owner/repo"
 REF = "refs/heads/master"
+MIGRATION = "prisma/migrations/old/migration.sql"
 
 
 class ResolveTests(unittest.TestCase):
     def setUp(self):
-        self.calls = []
-        self.sleeps = []
-        self.master = MASTER
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.origin = self.root / "origin"
+        self.origin.mkdir()
+        self.git("init", "--initial-branch=master", "--template=")
+        self.git("config", "user.name", "Test")
+        self.git("config", "user.email", "test@example.invalid")
+        self.write(MIGRATION, "old SQL\n")
+        self.write("shared.txt", "first\nsecond\nthird\nfourth\nfifth\n")
+        self.base = self.commit()
+        self.git("checkout", "-b", "pr")
+        self.write("feature.txt", "feature\n")
+        self.head = self.commit()
+        self.master = self.base
         self.item = {"state": "open", "base": {"ref": "master"},
-                     "head": {"sha": HEAD, "repo": {"full_name": REPO}},
-                     "mergeable": True, "merge_commit_sha": MERGE, "changed_files": 1}
-        self.parents = [MASTER, HEAD]
-        self.files = [{"filename": "docs/ci.md", "status": "modified"}]
+                     "head": {"sha": self.head, "repo": {"full_name": REPO}}}
+        self.calls = []
+        self.target = self.root / "resolve"
+
+    def git(self, *args, directory=None):
+        return subprocess.check_output(["git", *args], cwd=directory or self.origin,
+                                       stderr=subprocess.PIPE).decode().strip()
+
+    def write(self, name, content):
+        path = self.origin / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-m", "Test change")
+        return self.git("rev-parse", "HEAD")
+
+    def update_head(self):
+        self.head = self.commit()
+        self.item["head"]["sha"] = self.head
 
     def api(self, path):
         self.calls.append(path)
@@ -28,20 +61,80 @@ class ResolveTests(unittest.TestCase):
             return {"object": {"sha": self.master}}
         if path.endswith("/pulls/7"):
             return copy.deepcopy(self.item)
-        if path.endswith("/git/commits/" + MERGE):
-            return {"parents": [{"sha": parent} for parent in self.parents]}
-        if "/files?per_page=100&page=" in path:
-            page = int(path.rsplit("=", 1)[1])
-            return self.files[(page - 1) * 100:page * 100]
         self.fail(f"Unexpected API path: {path}")
 
-    def resolve(self, pr="7", allow=False, ref=REF, sleep=None):
-        return resolver.resolve(REPO, ref, pr, allow, self.api, sleep or self.sleeps.append)
+    def resolve(self, pr="7", allow=False, ref=REF, target=None):
+        return resolver.resolve(target or self.target, self.origin.as_uri(), "", REPO,
+                                ref, pr, allow, self.api)
 
-    def test_master_and_pr(self):
-        self.assertEqual(self.resolve(pr=""), (MASTER, "master"))
+    def advance_master(self, name, content):
+        self.git("checkout", "master")
+        self.write(name, content)
+        self.master = self.commit()
+        self.git("checkout", "pr")
+
+    def test_empty_pr_selects_master(self):
+        self.assertEqual(self.resolve(pr=""), (self.master, self.master, "", "master"))
         self.assertEqual(self.calls, [f"repos/{REPO}/git/ref/heads/master"])
-        self.assertEqual(self.resolve(), (MERGE, "PR #7 with master"))
+        self.assertFalse(self.target.exists())
+        build = self.root / "build"
+        resolver.rebuild(build, self.origin.as_uri(), "", self.master, "", self.master)
+        self.assertEqual(self.git("rev-parse", "HEAD", directory=build), self.master)
+        self.assertEqual(self.git("status", "--porcelain", directory=build), "")
+
+    def test_clean_merge_of_new_master_and_pr_in_two_repositories(self):
+        self.advance_master("prisma/migrations/on-master/migration.sql", "new master SQL\n")
+        merge, base, head, title = self.resolve()
+        self.assertEqual((base, head, title), (self.master, self.head, "PR #7 with master"))
+        self.assertEqual(self.git("show", "-s", "--format=%P", merge, directory=self.target),
+                         f"{base} {head}")
+        self.assertEqual(self.git("show", f"{merge}:prisma/migrations/on-master/migration.sql",
+                                  directory=self.target), "new master SQL")
+        self.assertEqual(self.git("show", f"{merge}:feature.txt", directory=self.target), "feature")
+        self.assertEqual(list(self.target.iterdir()), [self.target / ".git"])
+        # Both remote branches can move after resolve. Build must use the recorded SHAs.
+        self.write("another-feature.txt", "later\n")
+        self.update_head()
+        self.advance_master("another-master.txt", "later\n")
+        build = self.root / "build"
+        resolver.rebuild(build, self.origin.as_uri(), "", base, head, merge)
+        self.assertEqual(self.git("rev-parse", "HEAD", directory=build), merge)
+        self.assertEqual(self.git("status", "--porcelain", directory=build), "")
+        self.assertFalse((build / "another-master.txt").exists())
+        self.assertFalse((build / "another-feature.txt").exists())
+        self.assertEqual(len(self.calls), 2)
+
+    def test_branches_move_during_selection(self):
+        master, head = self.master, self.head
+        original = self.api
+
+        def changed(path):
+            result = original(path)
+            if path.endswith("/git/ref/heads/master"):
+                self.advance_master("later-master.txt", "later\n")
+            if path.endswith("/pulls/7"):
+                self.write("later-head.txt", "later\n")
+                self.update_head()
+            return result
+
+        self.api = changed
+        merge, base, selected_head, _ = self.resolve()
+        self.assertEqual((base, selected_head), (master, head))
+        self.assertEqual(self.git("show", "-s", "--format=%P", merge, directory=self.target),
+                         f"{master} {head}")
+        self.assertEqual(len(self.calls), 2)
+
+    def test_fetch_does_not_store_credentials(self):
+        resolver.prepare(self.target, self.origin.as_uri(), "test-token", self.master, self.head)
+        config = (self.target / ".git/config").read_text()
+        self.assertNotIn("extraheader", config)
+        self.assertNotIn("credential", config)
+        self.assertNotIn("test-token", config)
+
+    def test_mismatch_refused_before_checkout(self):
+        with self.assertRaisesRegex(resolver.Refusal, "does not match"):
+            resolver.rebuild(self.target, self.origin.as_uri(), "", self.master, self.head, self.base)
+        self.assertEqual(list(self.target.iterdir()), [self.target / ".git"])
 
     def test_ref_and_number(self):
         with self.assertRaisesRegex(resolver.Refusal, "from master"):
@@ -56,70 +149,74 @@ class ResolveTests(unittest.TestCase):
         for field, value, message in (("state", "closed", "must be open"),
                                       ("base", {"ref": "other"}, "target master"),
                                       ("head", {"repo": {"full_name": "other/repo"}}, "Fork"),
-                                      ("head", {"repo": None}, "Fork"),
-                                      ("mergeable", False, "merge conflicts")):
+                                      ("head", {"repo": None}, "Fork")):
             with self.subTest(field=field, value=value):
                 self.item = copy.deepcopy(original)
                 self.item[field] = value
                 with self.assertRaisesRegex(resolver.Refusal, message):
                     self.resolve()
+        self.assertFalse(self.target.exists())
 
-    def test_current_merge_parents(self):
-        for parents in ([OLD, HEAD], [MASTER, OLD], [HEAD, MASTER], [MASTER, HEAD, OLD], [MASTER]):
-            with self.subTest(parents=parents):
-                self.parents = parents
-                self.sleeps.clear()
-                with self.assertRaisesRegex(resolver.Refusal, "no current test merge"):
-                    self.resolve()
-                self.assertEqual(len(self.sleeps), 9)
-        self.parents = [OLD, HEAD]
-        self.assertEqual(self.resolve(sleep=lambda _: setattr(self, "parents", [MASTER, HEAD])),
-                         (MERGE, "PR #7 with master"))
-
-    def test_wait_for_merge(self):
-        self.item["mergeable"] = None
-        self.assertEqual(self.resolve(sleep=lambda _: self.item.update(mergeable=True)),
-                         (MERGE, "PR #7 with master"))
-
-    def test_file_list_pages_and_database_opt_in(self):
-        self.files = [{"filename": f"docs/file-{index}.md", "status": "modified"} for index in range(100)]
-        self.files.append({"filename": "prisma/migrations/new/migration.sql", "status": "added"})
-        self.item["changed_files"] = len(self.files)
-        with self.assertRaisesRegex(resolver.Refusal, "step 13"):
+    def test_conflict(self):
+        self.write("shared.txt", "PR\n")
+        self.update_head()
+        self.advance_master("shared.txt", "master\n")
+        with self.assertRaisesRegex(resolver.Refusal, "merge conflicts"):
             self.resolve()
-        self.assertTrue(any("page=2" in call for call in self.calls))
-        self.assertEqual(self.resolve(allow=True)[0], MERGE)
+        self.assertEqual(list(self.target.iterdir()), [self.target / ".git"])
 
     def test_existing_migrations_refused_even_with_opt_in(self):
-        for status in ("modified", "removed", "renamed", "copied"):
-            with self.subTest(status=status):
-                self.files = [{"filename": "prisma/migrations/old/migration.sql", "status": status}]
+        original_head = self.head
+        for change in ("modify", "delete", "rename", "move-out"):
+            with self.subTest(change=change):
+                self.git("reset", "--hard", original_head)
+                path = self.origin / MIGRATION
+                if change == "modify":
+                    self.write(MIGRATION, "changed SQL\n")
+                elif change == "delete":
+                    path.unlink()
+                elif change == "rename":
+                    path.rename(path.with_name("new name\n.sql"))
+                else:
+                    path.rename(self.origin / "elsewhere.sql")
+                self.update_head()
                 with self.assertRaisesRegex(resolver.Refusal, "existing migration"):
-                    self.resolve(allow=True)
-        self.files = [{"filename": "elsewhere", "previous_filename": "prisma/migrations/old/migration.sql", "status": "renamed"}]
-        with self.assertRaisesRegex(resolver.Refusal, "existing migration"):
+                    self.resolve(allow=True, target=self.root / change)
+
+    def test_new_migration_opt_in_and_special_file_names(self):
+        self.write("docs with spaces\nand newline.md", "text\n")
+        self.update_head()
+        self.resolve(target=self.root / "ordinary")
+        migration = "prisma/migrations/new with spaces\nand newline/migration.sql"
+        self.write(migration, "new SQL\n")
+        self.update_head()
+        with self.assertRaisesRegex(resolver.Refusal, "step 13"):
+            self.resolve()
+        self.resolve(allow=True, target=self.root / "allowed")
+
+    def test_migration_added_to_master_after_pr_started_is_protected(self):
+        name = "prisma/migrations/new/migration.sql"
+        self.advance_master(name, "new master SQL\n")
+        self.write(name, "PR SQL\n")
+        self.update_head()
+        with self.assertRaisesRegex(resolver.Refusal, "merge conflicts"):
             self.resolve(allow=True)
 
-    def test_limit_and_incomplete_list(self):
-        self.item["changed_files"] = 3000
-        with self.assertRaisesRegex(resolver.Refusal, "too many files"):
-            self.resolve()
-        self.item["changed_files"] = 2
-        with self.assertRaisesRegex(resolver.Refusal, "no current test merge"):
-            self.resolve()
-
-    def test_pr_head_changes_during_file_list(self):
-        original = self.api
-
-        def changed(path):
-            result = original(path)
-            if "/files?" in path:
-                self.item["head"]["sha"] = OLD
-            return result
-
-        self.api = changed
-        with self.assertRaisesRegex(resolver.Refusal, "no current test merge"):
-            self.resolve()
+    def test_merge_and_checkout_ignore_custom_git_drivers(self):
+        self.write(".gitattributes", "shared.txt merge=evil filter=evil diff=evil\n")
+        self.write("shared.txt", "PR\nsecond\nthird\nfourth\nfifth\n")
+        self.update_head()
+        self.advance_master("shared.txt", "first\nsecond\nthird\nfourth\nmaster\n")
+        marker = self.root / "driver-ran"
+        config = self.root / "gitconfig"
+        config.write_text(f"[merge \"evil\"]\n driver = touch {marker}\n"
+                          f"[filter \"evil\"]\n smudge = touch {marker}\n clean = touch {marker}\n")
+        with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)}):
+            merge, base, head, _ = self.resolve()
+            build = self.root / "build"
+            resolver.rebuild(build, self.origin.as_uri(), "", base, head, merge)
+        self.assertFalse(marker.exists())
+        self.assertEqual((build / "shared.txt").read_text(), "PR\nsecond\nthird\nfourth\nmaster\n")
 
 
 if __name__ == "__main__":

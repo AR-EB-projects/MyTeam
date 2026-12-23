@@ -23,7 +23,7 @@ Python handles release checks and locks. Bash handles the gate, installer and bu
 3. Select `allow_database_changes` only if you accept new database migrations. A migration can make database recovery necessary (step 13). Changes to existing migrations always cause a refusal.
 4. Click **Run workflow**. Wait for the jobs to finish. Read the staging summary and open `https://staging.myteam7.com` with the staging password.
 
-The workflow builds the current GitHub test merge commit for a pull request. It waits for GitHub to calculate a current merge. Resolve merge conflicts before you run the workflow again. Forks and closed pull requests cause a refusal. A successful summary shows the selected version and commit. Production does not change.
+The workflow reads the current master and pull request commit SHAs. It uses Git to merge these two commits. The build job makes the same merge and checks its SHA before the build. Later changes to master or the pull request do not change the selected commits. Resolve merge conflicts before you run the workflow again. Forks and closed pull requests cause a refusal. A successful summary shows the selected version and commit. Production does not change.
 
 If a run fails, find the job that failed.
 
