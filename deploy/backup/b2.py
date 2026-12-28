@@ -16,6 +16,10 @@ class Error(Exception):
     pass
 
 
+class Retry(Error):
+    pass
+
+
 def require(condition, message):
     if not condition:
         raise Error(message)
@@ -53,6 +57,8 @@ def request(url, token, body=None, headers=None, test_base=None):
 
 
 def result(response):
+    if response.status in (401, 408, 429) or 500 <= response.status < 600:
+        raise Retry(f"B2 error {response.status}")
     require(response.status == 200, f"B2 error {response.status}")
     return json.load(response)
 
@@ -80,8 +86,15 @@ class B2:
                 self.allowed["namePrefix"] is None and len(buckets) == 1 and
                 buckets[0]["id"] == bucket_id, "Invalid writer rights")
 
-    @safe
     def call(self, operation, **params):
+        try:
+            return self._call(operation, **params)
+        except Error:
+            raise
+        except Exception:
+            raise Error("B2 request failed") from None
+
+    def _call(self, operation, **params):
         body = json.dumps(params).encode()
         with request(self.api + API + operation, self.token, body,
                      {"Content-Type": "application/json"}, self.test_base) as response:
@@ -118,14 +131,15 @@ class B2:
             for attempt in range(5):
                 if attempt:
                     self.wait(attempt)
-                target = self.call("get_upload_url", bucketId=bucket_id)
-                require(target["bucketId"] == bucket_id, "Wrong upload bucket")
-                file.seek(0)
-                with request(target["uploadUrl"], target["authorizationToken"], file,
-                             headers, self.test_base) as response:
-                    if response.status in (401, 408, 429) or 500 <= response.status < 600:
-                        continue
-                    data = result(response)
+                try:
+                    target = self._call("get_upload_url", bucketId=bucket_id)
+                    require(target["bucketId"] == bucket_id, "Wrong upload bucket")
+                    file.seek(0)
+                    with request(target["uploadUrl"], target["authorizationToken"], file,
+                                 headers, self.test_base) as response:
+                        data = result(response)
+                except (Retry, ConnectionError, TimeoutError, http.client.IncompleteRead):
+                    continue
                 require(data["bucketId"] == bucket_id and data["fileName"] == name and
                         data["contentLength"] == size and data["contentSha1"] == digest,
                         "Invalid upload confirmation")

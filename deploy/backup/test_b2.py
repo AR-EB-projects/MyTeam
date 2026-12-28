@@ -7,6 +7,7 @@ import tempfile
 from threading import Thread
 import unittest
 from urllib.parse import unquote
+from unittest.mock import patch
 
 import b2
 
@@ -52,6 +53,9 @@ class Handler(BaseHTTPRequestHandler):
         params = json.loads(body)
         server.calls.append((self.path, params))
         if self.path == b2.API + "get_upload_url":
+            if server.url_errors:
+                self.reply(SECRET, server.url_errors.pop(0))
+                return
             server.bucket = params["bucketId"]
             url = f"{server.base}/upload/{len(server.calls)}?token={TOKEN}"
             self.reply({"bucketId": server.bucket, "uploadUrl": url, "authorizationToken": TOKEN})
@@ -78,6 +82,7 @@ class FakeB2(unittest.TestCase):
         server.base = f"http://127.0.0.1:{server.server_port}"
         server.requests, server.calls, server.uploads, server.errors = [], [], [], []
         server.override = {}
+        server.url_errors = []
         server.auth_status = 200
         server.allowed = {"capabilities": ["writeFiles"], "namePrefix": None, "buckets": [{"id": "one"}]}
         server.data = b"encrypted"
@@ -133,6 +138,31 @@ class ClientTests(FakeB2):
             self.assertEqual(headers["X-Bz-File-Name"], "db/a%20b")
             self.assertEqual(headers["X-Bz-Content-Sha1"], self.server.digest)
             self.assertEqual(data, self.server.data)
+
+    def test_url_retry_and_shared_limit(self):
+        self.server.url_errors = [401, 408, 429, 503]
+        self.b2.upload("one", "file", self.path)
+        self.assertEqual(len(self.server.calls), 5)
+        self.server.calls.clear()
+        self.server.url_errors = [503] * 4
+        self.server.errors = [401]
+        with self.assertRaises(b2.Error):
+            self.b2.upload("one", "file", self.path)
+        self.assertEqual(len(self.server.calls), 5)
+
+    def test_connection_and_timeout(self):
+        request = b2.request
+        failures = iter([ConnectionError(), None, TimeoutError()])
+
+        def flaky(*args, **kwargs):
+            error = next(failures, None)
+            if error:
+                raise error
+            return request(*args, **kwargs)
+
+        with patch.object(b2, "request", flaky):
+            self.b2.upload("one", "file", self.path)
+        self.assertEqual(self.waits, [1, 2])
 
     def test_limit_and_no_retry(self):
         for status, count in [(500, 5), (599, 5), (400, 1), (403, 1), (302, 1)]:

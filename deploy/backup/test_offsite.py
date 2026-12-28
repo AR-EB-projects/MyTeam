@@ -185,12 +185,31 @@ class Jobs(FakeB2):
     def test_broken_state_and_clock(self):
         for bad in ("{", "[]", '{"daily/settings":{}}', '{"unknown":1}'):
             self.private(self.job.state, bad)
-            self.assertEqual(self.run_job(1), [])
+            self.run_job(1, "status")
             self.assertEqual(self.job.state.read_text(), bad)
-        self.job.state.unlink()
-        self.run_job()
+            self.assertEqual(len(self.run_job(1)), 5)
+            self.assertEqual(self.run_job(), [])
         self.now -= timedelta(minutes=1)
-        self.assertEqual(self.run_job(1), [])
+        self.run_job(1, "status")
+        self.assertEqual(len(self.run_job(1)), 5)
+        self.assertEqual(self.run_job(), [])
+
+    def test_configure_with_broken_state(self):
+        self.private(self.job.state, "{")
+        with patch("sys.stdin", io.StringIO(json.dumps(self.config))):
+            self.run_job(command="configure")
+        self.assertEqual(self.job.state.read_text(), "{")
+
+    def test_settings_link(self):
+        link = self.root / "link"
+        link.symlink_to(self.settings)
+        self.config["settings_paths"].append(str(link))
+        self.private(self.job.config, json.dumps(self.config))
+        self.assertEqual(len(self.run_job(1)), 5)
+        self.assertIn("symbolic link", self.log)
+        data = self.server.uploads[-1][2].removeprefix(b"encrypted ")
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            self.assertEqual(archive.getnames(), [str(self.settings).lstrip("/")])
 
     def test_status_and_lock(self):
         self.run_job()

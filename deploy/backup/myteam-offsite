@@ -159,9 +159,13 @@ class Offsite:
         with tarfile.open(path, "x") as archive:
             for source in self.settings:
                 try:
-                    source.lstat()
+                    info = source.lstat()
                 except FileNotFoundError:
                     self.failure("settings", Error("Missing settings path"))
+                    complete = False
+                    continue
+                if stat.S_ISLNK(info.st_mode):
+                    self.failure("settings", Error("Settings path is a symbolic link"))
                     complete = False
                     continue
                 require(not path.is_relative_to(source), "Invalid settings path")
@@ -208,7 +212,14 @@ class Offsite:
                 self.failure(item, error)
 
     def execute(self, command):
-        self.entries = self.load_state()
+        if command in ("run", "status"):
+            try:
+                self.entries = self.load_state()
+            except Exception:
+                self.failure("state", Error("Invalid state or clock"))
+                if command == "status":
+                    return
+                self.entries = {}
         if command == "status":
             for item in ITEMS:
                 entry = self.entries.get(item)
