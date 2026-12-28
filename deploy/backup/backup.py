@@ -50,16 +50,18 @@ def authorize(config, role, client=B2):
 def timestamp(name, item):
     extension = "tar" if item == "settings" else "dump"
     match = re.fullmatch(rf"{item}/(\d{{4}}-\d\d-\d\dT\d\d-\d\d-\d\dZ)\.{extension}\.age", name)
-    require(match, "Invalid copy name")
-    return datetime.strptime(match[1], STAMP).replace(tzinfo=timezone.utc)
+    if match:
+        try:
+            return datetime.strptime(match[1], STAMP).replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
 
 
 def copies(records, item, now):
     files = []
     for record in records:
         name = record["fileName"]
-        if name.startswith(item + "/"):
-            stamp = timestamp(name, item)
+        if stamp := timestamp(name, item):
             require((stamp - now).total_seconds() <= 600, "Future copy")
             require(type(record["contentLength"]) is int and record["contentLength"] > 0, "Invalid size")
             files.append((stamp, record))

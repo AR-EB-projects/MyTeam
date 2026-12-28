@@ -1,5 +1,10 @@
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+import fcntl
+import signal
+import sys
+import subprocess
+import time
 import io
 import json
 import os
@@ -23,22 +28,54 @@ case "$1" in
         ;;
     rm)
         if test -f "$ACTIVE"; then
-            grep -q "${5#label=}" "$ACTIVE" || exit 1
+            if test "$FAIL" = signals; then kill -HUP "$PPID"; fi
+            grep -q "${5#label=}" "$ACTIVE" || exit 0
             rm "$ACTIVE"
         fi
         ;;
     exec)
         case "$*" in
             *pg_restore*)
+                if test "$FAIL" = signals; then
+                    touch "$READY"
+                    exec sleep 10
+                fi
                 if test "$FAIL" = interrupt; then kill -INT "$PPID"; fi
                 test "$FAIL" != restore ;;
-            *quote_ident*) echo visits ;;
-            *pg_tables*) echo 1 ;;
+            *quote_ident*) echo '{"_prisma_migrations":"_prisma_migrations","clubs":"clubs","User":"\"User\"","Player":"\"Player\"","TrainingSession":"\"TrainingSession\"","Card":"\"Card\"","PaymentLog":"\"PaymentLog\"","select":"\"select\""}' ;;
+            *migration_name*) echo '["first"]' ;;
             *"finished_at IS NULL"*) test "$FAIL" = migration && echo 1 || echo 0 ;;
             *count*) test "$FAIL" = empty && echo 0 || echo 1 ;;
             *cat*) cat > /dev/null ;;
         esac ;;
 esac
+"""
+
+GIT = """#!/bin/sh
+case "$3" in
+    log) echo abc ;;
+    show) cat <<EOF
+model Club {
+  @@map("clubs")
+}
+model User {
+}
+model Player {
+}
+model TrainingSession {
+}
+model Card {
+}
+model PaymentLog {
+}
+EOF
+esac
+"""
+
+GH = """#!/bin/sh
+echo "$@" >> "$TRACE"
+test "$FAIL" != gh || exit 1
+echo '[{"createdAt":"'"$(date -u +%FT%TZ)"'"}]'
 """
 
 AGE = """#!/bin/sh
@@ -60,12 +97,14 @@ class RestoreTests(FakeB2):
         self.active = self.root / "active"
         self.temp = self.root / "tmp"
         self.temp.mkdir(mode=0o700)
-        for name, body in (("podman", PODMAN), ("age", AGE)):
+        (self.root / "prisma/migrations/first").mkdir(parents=True)
+        (self.root / "prisma/migrations/second").mkdir()
+        for name, body in (("podman", PODMAN), ("age", AGE), ("gh", GH), ("git", GIT)):
             path = self.root / name
             path.write_text(body)
             path.chmod(0o700)
         self.env = {"PATH": str(self.root) + ":" + os.environ["PATH"], "TRACE": str(self.trace),
-                    "ACTIVE": str(self.active), "FAIL": "", "XDG_RUNTIME_DIR": str(self.temp)}
+                    "ACTIVE": str(self.active), "READY": str(self.root / "ready"), "FAIL": "", "XDG_RUNTIME_DIR": str(self.temp)}
         config = {"key_id": "id", "key": SECRET, "buckets": {"hourly": "one", "daily": "two"},
                   "settings_paths": ["/settings"]}
         for name, data in (("reader.json", json.dumps(config)), ("identity.age", "encrypted")):
@@ -79,13 +118,16 @@ class RestoreTests(FakeB2):
                              "two": [record("settings", now)]}
         archive = io.BytesIO()
         with tarfile.open(fileobj=archive, mode="w") as tar:
-            tar.addfile(tarfile.TarInfo("settings"))
+            member = tarfile.TarInfo("settings")
+            member.size = 1
+            tar.addfile(member, io.BytesIO(b"x"))
         self.server.contents = {"settings": archive.getvalue()}
 
     def run_test(self, expected, args=(), fail=""):
         self.trace.unlink(missing_ok=True)
         log = io.StringIO()
         with patch.dict(os.environ, {**self.env, "FAIL": fail}), \
+                patch.object(restore, "ROOT", self.root), \
                 patch.object(restore, "runtime", return_value=self.temp), \
                 redirect_stdout(log), redirect_stderr(log):
             result = restore.run(list(args), self.root, self.client)
@@ -135,7 +177,7 @@ class RestoreTests(FakeB2):
         self.assertFalse(self.trace.exists())
         self.run_test(0, ["fetch", "old", str(self.root)])
         self.assertIn("fileId=old", self.server.requests[-1][0])
-        target = self.root / Path(current["fileName"]).name.removesuffix(".age")
+        target = self.root / current["fileName"].replace("/", "_").removesuffix(".age")
         self.assertEqual(target.read_bytes(), self.server.data)
         self.run_test(1, ["fetch", "old", str(self.root)])
         target.unlink()
@@ -148,3 +190,152 @@ class RestoreTests(FakeB2):
         with patch.dict(os.environ, self.env), patch.object(restore, "command", return_value=b"ext4\n"):
             with self.assertRaisesRegex(restore.Error, "tmpfs"):
                 restore.runtime()
+
+    def test_alarm_and_first_run(self):
+        self.assertIn("Cannot check the alarm", self.run_test(1, fail="gh"))
+        self.run_test(0, ["--without-alarm"], fail="gh")
+        self.assertNotIn("backup-check.yml", self.trace.read_text())
+        self.run_test(0)
+        self.assertIn("run list --workflow backup-check.yml --event schedule --status success --limit 1",
+                      self.trace.read_text())
+        now = datetime.now(timezone.utc)
+        with patch.object(restore, "command") as command:
+            for seconds in (26 * 3600, 26 * 3600 + 1, -1):
+                command.return_value = json.dumps([{"createdAt": (now - timedelta(seconds=seconds)).isoformat()}])
+                if seconds == 26 * 3600:
+                    restore.alarm(now)
+                else:
+                    with self.assertRaisesRegex(restore.Error, "26 hours"):
+                        restore.alarm(now)
+            command.return_value = b"[]"
+            with self.assertRaisesRegex(restore.Error, "Cannot check"):
+                restore.alarm(now)
+
+    def test_settings_types(self):
+        path = self.root / "settings.tar"
+        with tarfile.open(path, "w") as tar:
+            for name, kind in (("folder", tarfile.DIRTYPE), ("empty", tarfile.DIRTYPE),
+                               ("link", tarfile.SYMTYPE), ("zero", tarfile.REGTYPE),
+                               ("folder/nested/data", tarfile.REGTYPE)):
+                member = tarfile.TarInfo(name)
+                member.type = kind
+                tar.addfile(member)
+        restore.settings(path, ["/folder"])
+        for name in ("empty", "link", "zero", "missing"):
+            with self.assertRaisesRegex(restore.Error, name):
+                restore.settings(path, ["/" + name])
+
+    def test_migrations_and_names(self):
+        with patch.object(restore, "ROOT", self.root), patch.dict(os.environ, self.env):
+            self.assertEqual(restore.tables(["first"])["Club"], "clubs")
+            with self.assertRaisesRegex(restore.Error, "Missing .*first"):
+                restore.tables(["second"])
+            with self.assertRaisesRegex(restore.Error, "newest master"):
+                restore.tables(["third"])
+            schema = GIT.replace("model User", "model Extra {\n}\nmodel User")
+            (self.root / "git").write_text(schema)
+            try:
+                with self.assertRaisesRegex(restore.Error, "Missing tables .*Extra"):
+                    restore.inspect_database("test", "myteam")
+            finally:
+                (self.root / "git").write_text(GIT)
+        self.run_test(0)
+        self.assertIn('FROM public."select"', self.trace.read_text())
+        self.assertIn('FROM public."User"', self.trace.read_text())
+
+    def test_historical_schema(self):
+        folders = sorted(p.name for p in (restore.ROOT / "prisma/migrations").iterdir() if p.is_dir())
+        models = restore.tables(folders)
+        self.assertEqual(models["Club"], "clubs")
+        self.assertGreater(len(models), 6)
+
+    def test_list_unknown_and_fetch_collision(self):
+        current, other = self.server.files["one"]
+        self.server.files["two"].append({**current, "fileId": "daily"})
+        for items in self.server.files.values():
+            items.extend([{**other, "fileName": "start", "fileId": "pending", "action": "start"},
+                          {**other, "fileName": "myteam/unknown", "fileId": "unknown"}])
+        log = self.run_test(0, ["list", "--all-versions"])
+        self.assertEqual(log.count("Warning:"), 1)
+        self.assertIn("daily settings/", log)
+        self.assertIn("hourly checkin/", log)
+        self.assertNotIn("myteam/unknown", log)
+        self.run_test(0)
+        self.assertIn("Use the file ID", self.run_test(1, ["fetch", current["fileName"], str(self.root)]))
+        for item in (current, other, self.server.files["two"][0]):
+            self.run_test(0, ["fetch", item["fileId"], str(self.root)])
+            self.assertTrue((self.root / item["fileName"].replace("/", "_").removesuffix(".age")).is_file())
+
+    def test_space_and_lifetime(self):
+        with patch("b2.shutil.disk_usage") as disk:
+            disk.return_value.free = 1024**3 + 299
+            self.assertIn("Insufficient temporary space", self.run_test(1))
+            self.run_test(1, ["fetch", "myteam", str(self.root)])
+        original = restore.download
+        paths = []
+
+        def download(*args):
+            self.assertFalse(any(path.exists() for path in paths))
+            paths.append(original(*args))
+            return paths[-1]
+
+        with patch.object(restore, "download", download):
+            self.run_test(0)
+        self.assertEqual(len(paths), 3)
+        self.assertFalse(any(path.exists() for path in paths))
+
+    def test_lock_and_crash(self):
+        old = self.temp / "myteam-restore-old"
+        old.mkdir()
+        (old / "copy").touch()
+        foreign = self.temp / "other"
+        foreign.mkdir()
+        self.active.write_text("foreign")
+        with (self.root / "restore.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with patch.dict(os.environ, self.env), patch.object(restore, "runtime", return_value=self.temp):
+                self.assertEqual(restore.run([], self.root, self.client), 1)
+            self.assertTrue(old.exists())
+            self.assertTrue(self.active.exists())
+        with patch.dict(os.environ, self.env):
+            restore.cleanup(restore.LABEL)
+        self.assertTrue(self.active.exists())
+        self.active.write_text(restore.LABEL)
+        with patch.dict(os.environ, self.env), patch.object(restore, "runtime", return_value=self.temp), \
+                patch.object(restore, "ROOT", self.root):
+            self.assertEqual(restore.run([], self.root, self.client), 0)
+        self.assertFalse(old.exists())
+        self.assertFalse(self.active.exists())
+        self.assertTrue(foreign.exists())
+
+    def test_real_signals(self):
+        script = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from test_setup_storage import load
+r = load("restore-test")
+r.runtime = lambda: Path(sys.argv[2])
+sys.exit(r.run(["--without-alarm"], Path(sys.argv[3]),
+               lambda key_id, key: r.B2(key_id, key, test_base=sys.argv[4])))
+"""
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            ready = Path(self.env["READY"])
+            ready.unlink(missing_ok=True)
+            args = [sys.executable, "-B", "-c", script, Path(__file__).parent, self.temp,
+                    self.root, self.server.base]
+            with subprocess.Popen(args, env={**self.env, "FAIL": "signals"}, start_new_session=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+                try:
+                    deadline = time.monotonic() + 5
+                    while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue(ready.exists())
+                    process.send_signal(sig)
+                    process.communicate(timeout=5)
+                    self.assertEqual(process.returncode, 1)
+                    self.assertFalse(self.active.exists())
+                    self.assertFalse(any(self.temp.iterdir()))
+                finally:
+                    if process.poll() is None:
+                        process.kill()

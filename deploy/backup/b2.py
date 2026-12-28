@@ -5,11 +5,17 @@ from functools import wraps
 import hashlib
 import http.client
 import json
+import os
+from pathlib import Path
+import tempfile
 import re
+import shutil
 import time
 from urllib.parse import quote, urlsplit
 
 API = "/b2api/v4/b2_"
+RESERVE = 1024**3
+MAX_SETTINGS = 50 * 1024**2
 
 
 class Error(Exception):
@@ -23,6 +29,31 @@ class Retry(Error):
 def require(condition, message):
     if not condition:
         raise Error(message)
+
+
+def save(path, data, exclusive=False):
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            json.dump(data, file)
+            file.flush()
+            os.fsync(file.fileno())
+            file.close()
+            if exclusive:
+                os.link(temporary, path)
+            else:
+                temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+    directory = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def space(folder, size):
+    require(shutil.disk_usage(folder).free >= RESERVE + 3 * size, "Insufficient temporary space")
 
 
 def safe(function):
@@ -86,9 +117,17 @@ class B2:
                 self.allowed["namePrefix"] is None and len(buckets) == 1 and
                 buckets[0]["id"] == bucket_id, "Invalid writer rights")
 
+    progress = None
+
     def call(self, operation, **params):
         try:
-            return self._call(operation, **params)
+            name = params.get("bucketName") or params.get("keyName") or params.get("bucketId", "")
+            if self.progress:
+                self.progress(operation, name)
+            data = self._call(operation, **params)
+            if self.progress:
+                self.progress(operation, name, data)
+            return data
         except Error:
             raise
         except Exception:

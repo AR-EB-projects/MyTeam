@@ -5,6 +5,8 @@ import io
 import json
 from pathlib import Path
 import unittest
+import subprocess
+import tempfile
 from unittest.mock import patch
 
 from test_b2 import FakeB2, SECRET, TOKEN
@@ -19,6 +21,25 @@ def load(file):
 
 setup = load("setup-storage")
 offsite = load("myteam-offsite")
+
+
+class Programs(unittest.TestCase):
+    def test_real_entry_points(self):
+        with tempfile.TemporaryDirectory() as home:
+            for name, args, expected in (
+                ("setup-storage", [], b"Bucket prefix:"),
+                ("setup-storage", ["--check"], b"Storage setup failed"),
+                ("setup-storage", ["bad"], b"Use setup-storage"),
+                ("check-copies", ["bad"], b"Use check-copies"),
+                ("myteam-offsite", ["bad"], b"Use run, status"),
+                ("restore-test", ["--help"], b"--without-alarm"),
+            ):
+                with self.subTest(program=name, args=args):
+                    result = subprocess.run([Path(__file__).with_name(name), *args], env={"HOME": home},
+                                            stdin=subprocess.DEVNULL, capture_output=True,
+                                            start_new_session=True, timeout=5)
+                    self.assertEqual(result.returncode, int(name != "restore-test"))
+                    self.assertIn(expected, result.stdout + result.stderr)
 
 
 class SetupTests(FakeB2):
@@ -59,19 +80,24 @@ class SetupTests(FakeB2):
 
     def test_changed_settings(self):
         self.run_setup()
+
+        def reject():
+            self.run_setup(1, ["--check"])
+            (self.root / "setup-progress.json").unlink()
+
         bucket = self.server.buckets[0]
         for field, value in (("bucketType", "allPublic"), ("lifecycleRules", []),
                              ("fileLockConfiguration", {"value": {"isFileLockEnabled": False}})):
             with patch.dict(bucket, {field: value}):
-                self.run_setup(1, ["--check"])
+                reject()
         retention = bucket["fileLockConfiguration"]["value"]["defaultRetention"]
         with patch.dict(retention, {"mode": "governance"}):
-            self.run_setup(1, ["--check"])
+            reject()
         with patch.dict(retention["period"], {"duration": 8}):
-            self.run_setup(1, ["--check"])
+            reject()
         for key in self.server.keys.values():
             with patch.dict(key, {"capabilities": ["writeFiles", "deleteFiles"]}):
-                self.run_setup(1, ["--check"])
+                reject()
 
     def test_partial_creation(self):
         with patch.object(setup.B2, "create_key", side_effect=ValueError(SECRET)):
@@ -80,3 +106,50 @@ class SetupTests(FakeB2):
         self.assertIn("daily created", log)
         self.assertIn("hourly-writer creation started", log)
         self.assertNotIn("hourly-writer created", log)
+
+    def test_journal_before_and_after_requests(self):
+        path = self.root / "setup-progress.json"
+        original = setup.B2._call
+
+        def request(api, operation, **params):
+            data = json.loads(path.read_text())
+            self.assertEqual(data["request"][::2], [operation, "pending"])
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            if operation == "create_key" and len(self.server.keys) == 3:
+                raise ValueError(SECRET)
+            return original(api, operation, **params)
+
+        with patch.object(setup.B2, "_call", request):
+            self.run_setup(1)
+        data = json.loads(path.read_text())
+        self.assertEqual(data["request"], ["create_key", "reader", "pending"])
+        for key_id, key in self.server.keys.items():
+            self.assertEqual(data["created"][key["keyName"]], {"id": key_id, "key": SECRET})
+        self.assertEqual(len(data["created"]), 5)
+        self.server.requests.clear()
+        for args in ([], ["--check"]):
+            log = self.run_setup(1, args)
+            for name, entry in data["created"].items():
+                self.assertIn(name + " " + entry["id"], log)
+            self.assertIn("revoke", log)
+        self.assertFalse(self.server.requests)
+
+    def test_journal_bucket_before_retention(self):
+        original = setup.B2._call
+
+        def request(api, operation, **params):
+            if operation == "update_bucket":
+                raise ValueError(SECRET)
+            return original(api, operation, **params)
+
+        with patch.object(setup.B2, "_call", request):
+            self.run_setup(1)
+        data = json.loads((self.root / "setup-progress.json").read_text())
+        self.assertEqual(data["created"][self.server.created["bucketName"]]["id"], "one")
+        self.assertEqual(data["request"], ["update_bucket", "one", "pending"])
+
+    def test_journal_final_check_failure(self):
+        with patch.object(setup, "check", side_effect=ValueError(SECRET)):
+            self.run_setup(1)
+        data = json.loads((self.root / "setup-progress.json").read_text())
+        self.assertEqual(len(data["created"]), 6)

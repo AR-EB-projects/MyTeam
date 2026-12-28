@@ -43,4 +43,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:]:
+        sys.exit("Use check-copies without arguments")
     sys.exit(main())

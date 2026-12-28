@@ -59,6 +59,15 @@ class CopyTests(FakeB2):
         files.pop()
         self.assertIn("Missing copy", self.check(1))
 
+    def test_ignore_unrelated_and_partial(self):
+        for bucket, items in ITEMS.items():
+            key = self.config["buckets"][bucket]
+            self.server.files[key] = [record(item, self.now) for item in items]
+            self.server.files[key].extend([{"fileName": "start", "action": "upload"}, {"fileName": "myteam/unknown", "action": "upload"}])
+        self.assertEqual(self.check(0).count("OK"), 5)
+        self.server.files["two"][2]["fileName"] = "settings-partial/2026-01-01T00-00-00Z.tar.age"
+        self.assertIn("Missing copy", self.check(1))
+
     def test_error(self):
         self.server.files["one"] = None
         self.assertIn("List failed", self.check(1))
@@ -71,6 +80,25 @@ class CopyTests(FakeB2):
             self.assertEqual(checks.main(), 1)
         self.assertIn("Checker key or connection failed", log.getvalue())
         self.assertNotIn(SECRET, log.getvalue())
+
+    def test_recovery_order_and_key_directory(self):
+        docs = (Path(__file__).resolve().parents[2] / "docs/backups.md").read_text()
+        keys = docs.split("## Set up the keys")[1].split("## Start the service")[0]
+        self.assertLess(keys.index("cd ~/.config/myteam-backup"), keys.index("age-keygen"))
+        self.assertIn("umask 077", keys)
+        for name in ("/root/backup_postgres.sh", "/root/deploy-checkin.sh", "/etc/nginx",
+                     "/var/spool/cron/crontabs/root", "/srv/myteam/production/shared/.env",
+                     "CheckIn settings", "Never include a private SSH key"):
+            self.assertIn(name, keys)
+        steps = docs.split("## The server is lost")[1].split("## Change a key holder")[0]
+        order = ["pg_restore --exit-on-error", "/root/backup_postgres.sh", "/var/www/MyTeam/.env",
+                 "pm2 start npm", "./install-staging", "/usr/local/sbin/myteam-secret-hashes",
+                 "deploy/vps/build-release", "./install-production", "myteam-production prepare ID",
+                 "myteam-production cutover ID", "myteam-production status"]
+        positions = [steps.index(command) for command in order]
+        self.assertEqual(positions, sorted(positions))
+        for text in ("60 days", "Enable workflow", "failure email", "--without-alarm", "empty server"):
+            self.assertIn(text, docs)
 
     def test_workflow(self):
         workflow = (Path(__file__).parents[2] / ".github/workflows/backup-check.yml").read_text()

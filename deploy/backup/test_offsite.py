@@ -121,16 +121,78 @@ class Jobs(FakeB2):
                     path.rmdir()
 
     def test_missing_settings(self):
-        self.config["settings_paths"].append(str(self.root / SECRET))
+        self.config["settings_paths"].append(str(self.root / "missing"))
         self.private(self.job.config, json.dumps(self.config))
         self.assertEqual(len(self.run_job(1)), 5)
-        self.assertIn("Missing settings path", self.log)
+        self.assertIn(str(self.root / "missing"), self.log)
+        self.assertIn("No such file or directory", self.log)
+        self.assertIn("settings-partial/", self.log)
         data = self.server.uploads[-1][2].removeprefix(b"encrypted ")
         with tarfile.open(fileobj=io.BytesIO(data)) as archive:
             self.assertEqual(archive.getnames(), [str(self.settings).lstrip("/")])
-        (self.root / SECRET).write_text("restored")
+        self.assertEqual(self.run_job(1), [])
+        (self.root / "missing").write_text("restored")
         self.assertEqual(len(self.run_job()), 1)
         self.assertEqual(self.run_job(), [])
+
+    def test_path_error_redacts_key(self):
+        self.config["settings_paths"].append(str(self.root / SECRET))
+        self.private(self.job.config, json.dumps(self.config))
+        self.run_job(1)
+        self.assertIn("[hidden]", self.log)
+
+    def test_partial_empty_and_folder(self):
+        file = self.root / "empty"
+        folder = self.root / "folder"
+        folder.mkdir()
+        file.touch()
+        self.config["settings_paths"].extend([str(file), str(folder)])
+        self.private(self.job.config, json.dumps(self.config))
+        self.assertTrue(self.run_job(1)[-1].startswith("settings-partial/"))
+        self.assertIn("Empty file", self.log)
+        self.assertIn("Empty folder", self.log)
+        self.assertEqual(self.run_job(1), [])
+        file.write_text("ok")
+        (folder / "nested").mkdir()
+        (folder / "nested" / "data").write_text("ok")
+        self.assertTrue(self.run_job()[0].startswith("settings/"))
+
+    def test_future_and_valid(self):
+        future = self.dump("myteam", -1)
+        self.assertEqual(len(self.run_job(1)), 5)
+        self.assertIn("Future dump " + future.name, self.log)
+        self.assertIn("myteam/2026-01-01T23-00-00Z.dump.age", self.log)
+
+    def test_space_size_and_lifetime(self):
+        paths = []
+
+        def encrypt(source=None, target=None):
+            if source:
+                self.assertFalse(any(path.exists() for path in paths))
+                paths.append(target)
+            self.encrypt(source, target)
+
+        self.job.encrypt = encrypt
+        self.run_job()
+        self.assertFalse(any(path.exists() for path in paths))
+        self.job.state.unlink()
+        with patch.object(offsite, "MAX_SETTINGS", 1):
+            self.assertEqual(len(self.run_job(1)), 4)
+            self.assertIn("50 MB", self.log)
+        self.job.state.unlink()
+        with patch("b2.shutil.disk_usage") as disk:
+            disk.return_value.free = 1024**3 + 3 * len("myteam") - 1
+            self.assertEqual(self.run_job(1), [])
+            self.assertIn("Insufficient temporary space", self.log)
+
+    def test_overdue(self):
+        self.run_job()
+        self.now += timedelta(hours=4)
+        self.run_job(command="status")
+        self.assertEqual(self.log.count("Overdue"), 2)
+        self.now += timedelta(hours=23)
+        self.run_job(command="status")
+        self.assertEqual(self.log.count("Overdue"), 5)
 
     def test_wrong_right_and_upload_failure(self):
         self.server.allowed["capabilities"] = ["readFiles"]
@@ -206,7 +268,7 @@ class Jobs(FakeB2):
         self.config["settings_paths"].append(str(link))
         self.private(self.job.config, json.dumps(self.config))
         self.assertEqual(len(self.run_job(1)), 5)
-        self.assertIn("symbolic link", self.log)
+        self.assertIn("Symbolic link", self.log)
         data = self.server.uploads[-1][2].removeprefix(b"encrypted ")
         with tarfile.open(fileobj=io.BytesIO(data)) as archive:
             self.assertEqual(archive.getnames(), [str(self.settings).lstrip("/")])

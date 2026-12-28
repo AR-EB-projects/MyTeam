@@ -1,7 +1,6 @@
 #!/usr/bin/python3 -I
 """Create private Object Lock buckets and check the four application keys."""
 import getpass
-import json
 import os
 from pathlib import Path
 import re
@@ -11,7 +10,7 @@ import warnings
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from b2 import B2, Error, require
+from b2 import B2, Error, require, save
 from backup import DAYS, HOME, RIGHTS, authorize, private, read, scope
 
 
@@ -22,11 +21,31 @@ def master():
 
 
 def write(folder, name, data):
-    with open(folder / name, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as file:
-        json.dump(data, file)
-        file.flush()
-        os.fsync(file.fileno())
+    save(folder / name, data, exclusive=True)
     print(name, "saved", flush=True)
+
+
+def journal(path):
+    if path.exists():
+        data = read(path)
+        for name, entry in data["created"].items():
+            print(name, entry["id"])
+        print("Last request:", data["request"])
+        raise Error("Check B2 for these names and IDs, including unfinished requests. "
+                    "Recover the keys or revoke them. Resolve the buckets and move the "
+                    "records to a safe place before you start again.")
+
+    data = {"created": {}}
+
+    def progress(operation, name, reply=None):
+        data["request"] = [operation, name, "done" if reply is not None else "pending"]
+        if operation == "create_bucket" and reply:
+            data["created"][name] = {"id": reply["bucketId"]}
+        if operation == "create_key" and reply:
+            data["created"][name] = {"id": reply["applicationKeyId"], "key": reply["applicationKey"]}
+        save(path, data)
+
+    return progress
 
 
 def create(api, folder, prefix, paths):
@@ -83,16 +102,30 @@ def run(args, folder=HOME, get_master=master, client=B2):
         require(args in ([], ["--check"]), "Use setup-storage [--check]")
         if not args:
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-            private(folder, directory=True)
+        private(folder, directory=True)
+        path_log = folder / "setup-progress.json"
+        progress = journal(path_log)
+        if not args:
             require(not any(folder.iterdir()), "Folder has files")
             prefix = input("Bucket prefix: ")
             paths = []
             while path := input("Absolute settings path (empty to finish): "):
                 paths.append(path)
+        progress("authorize", "master")
         api = get_master()
+        progress("authorize", "master", {})
+        api.progress = progress
+
+        def verify(key_id, key):
+            progress("authorize", key_id)
+            checked = client(key_id, key)
+            progress("authorize", key_id, {})
+            return checked
+
         if not args:
             create(api, folder, prefix, paths)
-        check(api, folder, client)
+        check(api, folder, verify)
+        path_log.unlink()
         print("Storage checks passed")
         return 0
     except (Exception, KeyboardInterrupt) as error:
@@ -102,4 +135,4 @@ def run(args, folder=HOME, get_master=master, client=B2):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    sys.exit(run(sys.argv[1]))
+    sys.exit(run(sys.argv[1:]))
