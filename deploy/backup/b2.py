@@ -109,13 +109,37 @@ class B2:
         retention = {"mode": "compliance", "period": {"duration": days, "unit": "days"}}
         bucket = self.call("update_bucket", accountId=self.account, bucketId=bucket["bucketId"],
                            ifRevisionIs=bucket["revision"], defaultRetention=retention)
+        self.check_bucket(bucket, name, days)
+        return bucket
+
+    @staticmethod
+    @safe
+    def check_bucket(bucket, name, days):
         lock = bucket["fileLockConfiguration"]["value"]
+        retention = {"mode": "compliance", "period": {"duration": days, "unit": "days"}}
+        rules = [{"fileNamePrefix": "", "daysFromUploadingToHiding": days,
+                  "daysFromHidingToDeleting": 1}]
         actual = bucket["lifecycleRules"]
         require(bucket["bucketType"] == "allPrivate" and bucket["bucketName"] == name and
                 len(actual) == 1 and all(actual[0][key] == value for key, value in rules[0].items())
                 and lock["isFileLockEnabled"] is True and
                 lock["defaultRetention"] == retention, "Invalid bucket settings")
-        return bucket
+
+    def list_buckets(self):
+        return self.call("list_buckets", accountId=self.account)["buckets"]
+
+    @safe
+    def list_keys(self):
+        keys = []
+        params = {"accountId": self.account}
+        while True:
+            page = self.call("list_keys", **params)
+            keys.extend(page["keys"])
+            start = page["nextApplicationKeyId"]
+            if start is None:
+                return keys
+            require(start != params.get("startApplicationKeyId"), "Invalid key list")
+            params["startApplicationKeyId"] = start
 
     def create_key(self, name, capabilities, bucket_ids):
         return self.call("create_key", accountId=self.account, keyName=name,
@@ -147,22 +171,28 @@ class B2:
         raise Error("Upload failed after 5 tries")
 
     @safe
-    def list_names(self, bucket_id):
+    def list_names(self, bucket_id, versions=False):
         files = []
-        start = None
+        operation = "list_file_versions" if versions else "list_file_names"
+        params = {"bucketId": bucket_id}
         while True:
-            params = {"startFileName": start} if start else {}
-            page = self.call("list_file_names", bucketId=bucket_id, **params)
+            page = self.call(operation, **params)
             files.extend(page["files"])
             next_name = page["nextFileName"]
             if next_name is None:
                 return files
-            require(next_name and (start is None or next_name > start), "Invalid file list")
-            start = next_name
+            cursor = {"startFileName": next_name}
+            if versions:
+                cursor["startFileId"] = page["nextFileId"]
+            require(next_name and any(params.get(k) != v for k, v in cursor.items()), "Invalid file list")
+            params.update(cursor)
 
     @safe
-    def download(self, bucket_name, name, path):
-        url = self.download_url + "/file/" + quote(bucket_name, safe="") + "/" + quote(name)
+    def download(self, bucket_name, name, path, file_id=None):
+        if file_id:
+            url = self.download_url + API + "download_file_by_id?fileId=" + quote(file_id, safe="")
+        else:
+            url = self.download_url + "/file/" + quote(bucket_name, safe="") + "/" + quote(name)
         with request(url, self.token, test_base=self.test_base) as response:
             require(response.status == 200, f"B2 error {response.status}")
             length = int(response.headers["Content-Length"])

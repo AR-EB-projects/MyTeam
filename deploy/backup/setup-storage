@@ -1,0 +1,105 @@
+#!/usr/bin/python3 -I
+"""Create private Object Lock buckets and check the four application keys."""
+import getpass
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sys
+import warnings
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from b2 import B2, Error, require
+from backup import DAYS, HOME, RIGHTS, authorize, private, read, scope
+
+
+def master():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        return B2(getpass.getpass("Master key ID: "), getpass.getpass("Master key: "))
+
+
+def write(folder, name, data):
+    with open(folder / name, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as file:
+        json.dump(data, file)
+        file.flush()
+        os.fsync(file.fileno())
+    print(name, "saved", flush=True)
+
+
+def create(api, folder, prefix, paths):
+    require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,46}", prefix) and not prefix.startswith("b2-"),
+            "Invalid prefix")
+    require(paths and all(path.startswith("/") and path != "/" and str(Path(path)) == path
+                          and ".." not in Path(path).parts and "\0" not in path for path in paths),
+            "Invalid settings paths")
+    buckets = {}
+    for kind, days in DAYS.items():
+        name = f"{prefix}-{kind}-{secrets.token_hex(4)}"
+        print(kind, "creation started", flush=True)
+        bucket = api.create_bucket(name, days)
+        buckets[kind] = bucket["bucketId"]
+        print(kind, "created", flush=True)
+    keys = {}
+    for role, rights in RIGHTS.items():
+        print(role, "creation started", flush=True)
+        data = api.create_key(role, rights, scope(role, buckets))
+        keys[role] = {"key_id": data["applicationKeyId"], "key": data["applicationKey"]}
+        print(role, "created", flush=True)
+    server = {kind: {**keys[kind + "-writer"], "bucket_id": buckets[kind]} for kind in DAYS}
+    write(folder, "server-config.json", {**server, "settings_paths": paths})
+    write(folder, "reader.json", {**keys["reader"], "buckets": buckets, "settings_paths": paths})
+    write(folder, "checker.json", {**keys["checker"], "buckets": buckets})
+
+
+def check(api, folder, client):
+    server = read(folder / "server-config.json")
+    reader = read(folder / "reader.json")
+    checker = read(folder / "checker.json")
+    buckets = reader["buckets"]
+    require(checker["buckets"] == buckets and reader["settings_paths"] == server["settings_paths"],
+            "Config mismatch")
+    remote = {bucket["bucketId"]: bucket for bucket in api.list_buckets()}
+    keys = {key["applicationKeyId"]: key for key in api.list_keys()}
+    configs = {"reader": reader, "checker": checker}
+    for kind, days in DAYS.items():
+        bucket = remote[buckets[kind]]
+        api.check_bucket(bucket, bucket["bucketName"], days)
+        require(server[kind]["bucket_id"] == buckets[kind], "Wrong writer bucket")
+        configs[kind + "-writer"] = {**server[kind], "buckets": buckets}
+    for role, config in configs.items():
+        key = keys[config["key_id"]]
+        require(key["keyName"] == role and sorted(key["capabilities"]) == sorted(RIGHTS[role])
+                and sorted(key["bucketIds"]) == sorted(scope(role, buckets))
+                and key.get("namePrefix") is None and key.get("expirationTimestamp") is None,
+                "Invalid key settings")
+        authorize(config, role, client)
+
+
+def run(args, folder=HOME, get_master=master, client=B2):
+    try:
+        require(args in ([], ["--check"]), "Use setup-storage [--check]")
+        if not args:
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            private(folder, directory=True)
+            require(not any(folder.iterdir()), "Folder has files")
+            prefix = input("Bucket prefix: ")
+            paths = []
+            while path := input("Absolute settings path (empty to finish): "):
+                paths.append(path)
+        api = get_master()
+        if not args:
+            create(api, folder, prefix, paths)
+        check(api, folder, client)
+        print("Storage checks passed")
+        return 0
+    except (Exception, KeyboardInterrupt) as error:
+        print(str(error) if isinstance(error, Error) else "Storage setup failed", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    sys.exit(run(sys.argv[1]))

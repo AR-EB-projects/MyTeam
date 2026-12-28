@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 from threading import Thread
 import unittest
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlsplit
 from unittest.mock import patch
 
 import b2
@@ -28,15 +28,24 @@ class Handler(BaseHTTPRequestHandler):
         server = self.server
         server.requests.append((self.path, self.headers["Authorization"]))
         if self.path == b2.API + "authorize_account":
-            storage = {"apiUrl": server.base, "downloadUrl": server.base, "allowed": server.allowed}
+            key_id = base64.b64decode(self.headers["Authorization"].split()[1]).decode().split(":")[0]
+            allowed = server.allowed
+            if key_id in server.keys:
+                key = server.keys[key_id]
+                allowed = {"capabilities": key["capabilities"], "namePrefix": None,
+                           "buckets": [{"id": value} for value in key["bucketIds"]]}
+            storage = {"apiUrl": server.base, "downloadUrl": server.base, "allowed": allowed}
             self.reply({"accountId": "account", "authorizationToken": TOKEN,
                         "apiInfo": {"storageApi": storage}}, server.auth_status)
         else:
+            file_id = parse_qs(urlsplit(self.path).query).get("fileId", [""])[0]
+            data = server.contents.get(file_id, server.data)
+            digest = hashlib.sha1(data).hexdigest() if file_id in server.contents else server.digest
             self.send_response(200)
-            self.send_header("Content-Length", str(len(server.data) + server.extra))
-            self.send_header("X-Bz-Content-Sha1", server.digest)
+            self.send_header("Content-Length", str(len(data) + server.extra))
+            self.send_header("X-Bz-Content-Sha1", digest)
             self.end_headers()
-            self.wfile.write(server.data)
+            self.wfile.write(data)
 
     def do_POST(self):
         server = self.server
@@ -59,17 +68,38 @@ class Handler(BaseHTTPRequestHandler):
             server.bucket = params["bucketId"]
             url = f"{server.base}/upload/{len(server.calls)}?token={TOKEN}"
             self.reply({"bucketId": server.bucket, "uploadUrl": url, "authorizationToken": TOKEN})
+        elif self.path in (b2.API + "list_file_names", b2.API + "list_file_versions") and server.files:
+            files = server.files[params["bucketId"]]
+            if files is None:
+                self.reply(SECRET, 503)
+                return
+            if self.path.endswith("names"):
+                files = [file for file in files if file["action"] == "upload" and not file.get("old")]
+            if "startFileId" in params:
+                files = [file for file in files if file["fileId"] == params["startFileId"]]
+            next_file = files[1] if len(files) > 1 and server.page_versions else None
+            self.reply({"files": files[:1] if next_file else files,
+                        "nextFileName": next_file["fileName"] if next_file else None,
+                        "nextFileId": next_file["fileId"] if next_file else None})
         elif self.path == b2.API + "list_file_names":
             self.reply({"files": [{"fileName": params.get("startFileName", "a")}],
                         "nextFileName": None if "startFileName" in params else "b"})
         elif self.path == b2.API + "create_bucket":
             server.created = params
-            self.reply({"bucketId": "one", "revision": 1})
+            self.reply({"bucketId": "one" if not server.buckets else "two", "revision": 1})
         elif self.path == b2.API + "update_bucket":
             lock = {"isFileLockEnabled": True, "defaultRetention": params["defaultRetention"]}
-            self.reply({**server.created, "bucketId": "one", "fileLockConfiguration": {"value": lock}})
+            bucket = {**server.created, "bucketId": params["bucketId"], "fileLockConfiguration": {"value": lock}}
+            server.buckets.append(bucket)
+            self.reply(bucket)
+        elif self.path == b2.API + "list_buckets":
+            self.reply({"buckets": server.buckets})
+        elif self.path == b2.API + "list_keys":
+            self.reply({"keys": list(server.keys.values()), "nextApplicationKeyId": None})
         else:
-            self.reply({**params, "applicationKey": SECRET})
+            key_id = "key" + str(len(server.keys))
+            server.keys[key_id] = {**params, "applicationKeyId": key_id}
+            self.reply({**server.keys[key_id], "applicationKey": SECRET})
 
 
 class FakeB2(unittest.TestCase):
@@ -82,6 +112,9 @@ class FakeB2(unittest.TestCase):
         server.base = f"http://127.0.0.1:{server.server_port}"
         server.requests, server.calls, server.uploads, server.errors = [], [], [], []
         server.override = {}
+        server.files, server.contents, server.keys = {}, {}, {}
+        server.buckets = []
+        server.page_versions = False
         server.url_errors = []
         server.auth_status = 200
         server.allowed = {"capabilities": ["writeFiles"], "namePrefix": None, "buckets": [{"id": "one"}]}
