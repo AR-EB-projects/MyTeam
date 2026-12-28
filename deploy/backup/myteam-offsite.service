@@ -1,0 +1,32 @@
+[Unit]
+Description=MyTeam offsite backup
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/sbin/myteam-offsite run
+TimeoutStartSec=15min
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/var/lib/myteam-offsite
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+MemoryMax=512M
+TasksMax=32
+CPUWeight=25
+IOWeight=25

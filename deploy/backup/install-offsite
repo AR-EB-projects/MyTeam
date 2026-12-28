@@ -1,0 +1,36 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+[[ $EUID == 0 ]] || { echo 'Root required.' >&2; exit 1; }
+[[ $# == 0 || ( $# == 1 && $1 == --check ) ]] || exit 1
+[[ -x /usr/bin/age ]] || { echo 'Install /usr/bin/age.' >&2; exit 1; }
+check=${1-}
+source_dir=$(dirname -- "$(realpath -- "$0")")
+for directory in /etc/myteam-offsite /var/lib/myteam-offsite /usr/local/lib/myteam-offsite; do
+    if [[ ! -e $directory && ! -L $directory && $check != --check ]]; then
+        install -d -o root -g root -m 700 "$directory"
+    fi
+    [[ -d $directory && ! -L $directory && $(stat -c '%u:%g:%a' "$directory") == 0:0:700 ]] || {
+        echo "Invalid directory $directory" >&2
+        exit 1
+    }
+done
+install_file() {
+    local source=$1 target=$2 mode=$3
+    if [[ $check != --check ]]; then
+        install -o root -g root -m "$mode" "$source_dir/$source" "$target"
+    fi
+    [[ -f $target && ! -L $target && $(stat -c '%u:%g:%a' "$target") == "0:0:$mode" ]] &&
+        cmp -s "$source_dir/$source" "$target" || {
+        echo "Invalid file $target" >&2
+        exit 1
+    }
+}
+for module in b2.py settings_archive.py; do
+    install_file "$module" "/usr/local/lib/myteam-offsite/$module" 600
+done
+install_file myteam-offsite /usr/local/sbin/myteam-offsite 755
+for unit in myteam-offsite.service myteam-offsite.timer; do
+    install_file "$unit" "/etc/systemd/system/$unit" 644
+done
+echo 'Offsite installation checked.'

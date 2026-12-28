@@ -1,0 +1,9 @@
+[Unit]
+Description=MyTeam hourly offsite backup
+
+[Timer]
+OnCalendar=*-*-* *:20:00 UTC
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

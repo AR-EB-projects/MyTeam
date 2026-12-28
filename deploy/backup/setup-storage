@@ -1,0 +1,153 @@
+#!/usr/bin/python3 -I
+"""Create private Object Lock buckets and check the four application keys."""
+import fcntl
+import getpass
+import os
+from pathlib import Path
+import re
+import secrets
+import sys
+import warnings
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from b2 import B2, Error, require, save
+from backup import DAYS, HOME, RIGHTS, authorize, private, read, scope
+
+
+def master():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        return B2(getpass.getpass("Master key ID: "), getpass.getpass("Master key: "))
+
+
+def write(folder, name, data):
+    save(folder / name, data, exclusive=True)
+    print(name, "saved", flush=True)
+
+
+def journal(path, checking):
+    if path.exists():
+        data = read(path)
+        for name, entry in data["created"].items():
+            print(name, entry["id"])
+        print("Last request:", data["request"])
+        raise Error("Check B2 for these names and IDs, including unfinished requests. "
+                    "Recover the keys or revoke them. Resolve the buckets and move the "
+                    "records to a safe place before you start again.")
+
+    require(not checking, "Storage setup failed. Missing config files")
+    require(not any(path.parent.iterdir()), "Folder has files")
+    data = {"created": {}, "request": ["setup", "pending"]}
+    save(path, data, exclusive=True)
+
+    def progress(operation, name, reply=None):
+        data["request"] = [operation, name, "done" if reply is not None else "pending"]
+        if operation == "create_bucket" and reply:
+            data["created"][name] = {"id": reply["bucketId"]}
+        if operation == "create_key" and reply:
+            data["created"][name] = {"id": reply["applicationKeyId"], "key": reply["applicationKey"]}
+        save(path, data)
+
+    return progress
+
+
+def create(api, folder, prefix, paths):
+    require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,46}", prefix) and not prefix.startswith("b2-"),
+            "Invalid prefix")
+    require(paths and all(path.startswith("/") and path != "/" and str(Path(path)) == path
+                          and ".." not in Path(path).parts and "\0" not in path for path in paths),
+            "Invalid settings paths")
+    buckets = {}
+    for kind, days in DAYS.items():
+        name = f"{prefix}-{kind}-{secrets.token_hex(4)}"
+        print(kind, "creation started", flush=True)
+        bucket = api.create_bucket(name, days)
+        buckets[kind] = bucket["bucketId"]
+        print(kind, "created", flush=True)
+    keys = {}
+    for role, rights in RIGHTS.items():
+        print(role, "creation started", flush=True)
+        data = api.create_key(role, rights, scope(role, buckets))
+        keys[role] = {"key_id": data["applicationKeyId"], "key": data["applicationKey"]}
+        print(role, "created", flush=True)
+    server = {kind: {**keys[kind + "-writer"], "bucket_id": buckets[kind]} for kind in DAYS}
+    write(folder, "server-config.json", {**server, "settings_paths": paths})
+    write(folder, "reader.json", {**keys["reader"], "buckets": buckets, "settings_paths": paths})
+    write(folder, "checker.json", {**keys["checker"], "buckets": buckets})
+
+
+def check(api, folder, client):
+    server = read(folder / "server-config.json")
+    reader = read(folder / "reader.json")
+    checker = read(folder / "checker.json")
+    buckets = reader["buckets"]
+    require(checker["buckets"] == buckets and reader["settings_paths"] == server["settings_paths"],
+            "Config mismatch")
+    remote = {bucket["bucketId"]: bucket for bucket in api.list_buckets()}
+    keys = {key["applicationKeyId"]: key for key in api.list_keys()}
+    configs = {"reader": reader, "checker": checker}
+    for kind, days in DAYS.items():
+        bucket = remote[buckets[kind]]
+        api.check_bucket(bucket, bucket["bucketName"], days)
+        require(server[kind]["bucket_id"] == buckets[kind], "Wrong writer bucket")
+        configs[kind + "-writer"] = {**server[kind], "buckets": buckets}
+    for role, config in configs.items():
+        key = keys[config["key_id"]]
+        require(key["keyName"] == role and sorted(key["capabilities"]) == sorted(RIGHTS[role])
+                and sorted(key["bucketIds"]) == sorted(scope(role, buckets))
+                and key.get("namePrefix") is None and key.get("expirationTimestamp") is None,
+                "Invalid key settings")
+        authorize(config, role, client)
+
+
+def process(args, folder, get_master, client):
+    path_log = folder / "setup-progress.json"
+    ready = all((folder / name).is_file() for name in ("server-config.json", "reader.json", "checker.json"))
+    if args and ready:
+        check(get_master(), folder, client)
+    else:
+        require(not ready, "Run setup-storage --check first.")
+        progress = journal(path_log, args)
+        prefix = input("Bucket prefix: ")
+        paths = []
+        while path := input("Absolute settings path (empty to finish): "):
+            paths.append(path)
+        progress("authorize", "master")
+        api = get_master()
+        progress("authorize", "master", {})
+        api.progress = progress
+
+        def verify(key_id, key):
+            progress("authorize", key_id)
+            checked = client(key_id, key)
+            progress("authorize", key_id, {})
+            return checked
+
+        create(api, folder, prefix, paths)
+        check(api, folder, verify)
+    path_log.unlink(missing_ok=True)
+    print("Storage checks passed")
+
+
+def run(args, folder=HOME, get_master=master, client=B2):
+    try:
+        require(args in ([], ["--check"]), "Use setup-storage [--check]")
+        if not args:
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private(folder, directory=True)
+        fd = os.open(folder, os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            process(args, folder, get_master, client)
+        finally:
+            os.close(fd)
+        return 0
+    except (Exception, KeyboardInterrupt) as error:
+        print(str(error) if isinstance(error, Error) else "Storage setup failed", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    sys.exit(run(sys.argv[1:]))

@@ -1,0 +1,48 @@
+#!/usr/bin/python3 -I
+"""Check all five copies. The public log contains only item names and results."""
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from backup import HOME, ITEMS, authorize, newest, read
+from b2 import B2, Error
+
+
+def check(config, now, client=B2):
+    api = authorize(config, "checker", client)
+    failed = False
+    for bucket, items in ITEMS.items():
+        try:
+            files = api.list_names(config["buckets"][bucket])
+        except Exception:
+            print(bucket, "List failed")
+            failed = True
+            continue
+        for item in items:
+            try:
+                newest(files, bucket, item, now)
+                print(bucket, item, "OK")
+            except Exception as error:
+                print(bucket, item, str(error) if isinstance(error, Error) else "Invalid copy")
+                failed = True
+    return int(failed)
+
+
+def main():
+    try:
+        secret = os.environ.pop("BACKUP_CHECKER_JSON", None)
+        config = json.loads(secret) if secret is not None else read(HOME / "checker.json")
+        return check(config, datetime.now(timezone.utc))
+    except Exception:
+        print("Checker key or connection failed")
+        return 1
+
+
+if __name__ == "__main__":
+    if sys.argv[1:]:
+        sys.exit("Use check-copies without arguments")
+    sys.exit(main())

@@ -1,0 +1,374 @@
+#!/usr/bin/python3 -I
+"""Test a restore in a new container or fetch one copy for recovery."""
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import fcntl
+import json
+import shutil
+import os
+from pathlib import Path
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import stat
+import tempfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from b2 import B2, Error, require, save, space
+from settings_archive import check_settings
+from backup import HOME, ITEMS, authorize, newest, private, read, timestamp
+
+IMAGE = "docker.io/library/postgres:18"
+ROOT = Path(__file__).resolve().parents[2]
+PREFIX = "myteam-restore-"
+PARTIAL = "settings-partial"
+MODELS = ("Club", "User", "Player", "TrainingSession", "Card", "PaymentLog")
+START = """for directory in /usr/lib/postgresql/*/bin; do PATH="$directory:$PATH"; done
+export PATH
+initdb -D /tmp/db -A trust -U postgres --no-locale -E UTF8 >/dev/null
+exec postgres -D /tmp/db -k /tmp -h ''"""
+READY = """until pg_isready -h /tmp -U postgres -q; do sleep 0.2; done"""
+
+
+def command(args, stdin=subprocess.DEVNULL, capture=False, timeout=120, pass_fds=(), error="Command failed", cwd=None):
+    result = subprocess.run(args, stdin=stdin, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, timeout=timeout, pass_fds=pass_fds, cwd=cwd)
+    require(result.returncode == 0, error)
+    return result.stdout
+
+
+def runtime():
+    folder = Path(os.environ["XDG_RUNTIME_DIR"])
+    private(folder, directory=True)
+    require(folder.is_absolute() and command(["stat", "-f", "-c", "%T", folder], capture=True)
+            == b"tmpfs\n", "A private tmpfs is required")
+    return folder
+
+
+def unlock(path):
+    private(path)
+    data = command(["age", "-d", path], capture=True, error="Cannot open identity")
+    keys = [line for line in data.splitlines() if line and not line.startswith(b"#")]
+    require(len(keys) == 1 and re.fullmatch(rb"AGE-SECRET-KEY-1[A-Z0-9]{58}", keys[0]),
+            "Invalid identity")
+    return keys[0] + b"\n"
+
+
+def decrypt(identity, encrypted, output):
+    read_fd, write_fd = os.pipe()
+    try:
+        with os.fdopen(write_fd, "wb") as writer:
+            writer.write(identity)
+        with output.open("xb") as file:
+            result = subprocess.run(["age", "-d", "-i", f"/dev/fd/{read_fd}", encrypted],
+                                    stdout=file, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                    pass_fds=(read_fd,), timeout=120)
+            require(result.returncode == 0 and file.tell() > 0, "Decryption failed")
+    finally:
+        os.close(read_fd)
+
+
+def tables(applied):
+    folders = sorted(p.name for p in (ROOT / "prisma/migrations").iterdir() if p.is_dir())
+    unknown = set(applied) - set(folders)
+    require(not unknown, f"Unknown migration {sorted(unknown)}. Get the newest master and repeat.")
+    expected = folders[:folders.index(applied[-1]) + 1]
+    require(applied == expected, f"Invalid migrations. Missing {sorted(set(expected) - set(applied))}")
+    print("Last migration", applied[-1])
+    git = ["git", "-C", ROOT]
+    commit = command(git + ["log", "--diff-filter=A", "-1", "--format=%H", "--",
+                            "prisma/migrations/" + applied[-1]], capture=True).decode().strip()
+    require(commit, "Missing migration history")
+    schema = command(git + ["show", commit + ":prisma/schema.prisma"], capture=True).decode()
+    names = {}
+    for model, body in re.findall(r"^model (\w+) \{(.*?)^\}", schema, re.M | re.S):
+        mapping = re.search(r'@@map\("([^"]+)"\)', body)
+        names[model] = mapping[1] if mapping else model
+    require(all(model in names for model in MODELS), "Missing main models")
+    return names
+
+
+def psql(container, sql, error):
+    return command(["podman", "exec", container, "psql", "-XAt", "-h", "/tmp", "-U", "postgres",
+                    "-v", "ON_ERROR_STOP=1", "-c", sql], capture=True, error=error)
+
+
+def inspect_database(container, kind):
+    def query(sql):
+        data = psql(container, sql, f"Database check failed: {kind}")
+        return json.loads(data)
+
+    names = query("SELECT json_object_agg(tablename, quote_ident(tablename)) FROM pg_tables "
+                  "WHERE schemaname = 'public'")
+    require(names, "No tables")
+    selected = names
+    if kind == "myteam":
+        require("_prisma_migrations" in names, "Missing _prisma_migrations")
+        applied = query("SELECT json_agg(migration_name ORDER BY migration_name COLLATE \"C\") "
+                        "FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL")
+        failed = query("SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NULL "
+                       "AND rolled_back_at IS NULL")
+        require(applied and failed == 0, "Invalid migrations")
+        models = tables(applied)
+        missing = set(models.values()) - names.keys()
+        require(not missing, f"Missing tables {sorted(missing)}")
+        selected = [models[model] for model in MODELS]
+    rows = [query("SELECT count(*) FROM public." + names[name]) for name in selected]
+    require(sum(rows) > 0 and (kind == "checkin" or min(rows) > 0), "Empty tables")
+    print(kind, "tables", len(names), "rows", sum(rows))
+
+
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def interrupt(*args):
+    raise KeyboardInterrupt
+
+
+@contextmanager
+def signals(handler):
+    previous = [signal.signal(sig, handler) for sig in SIGNALS]
+    try:
+        yield
+    finally:
+        for sig, old in zip(SIGNALS, previous):
+            signal.signal(sig, old)
+
+
+def cleanup(label):
+    with signals(signal.SIG_IGN):
+        command(["podman", "rm", "--force", "--volumes", "--filter", "label=" + label],
+                error="Container cleanup failed")
+
+
+def restore(path, kind, image, label):
+    name = "myteam-test-" + secrets.token_hex(12)
+    try:
+        command(["podman", "run", "--pull=never", "--network", "none", "--detach",
+                 "--name", name, "--label", label, "--user", "postgres", "--read-only",
+                 "--tmpfs", "/tmp:rw,mode=1777", "--entrypoint", "/bin/sh", image, "-ec", START],
+                error=f"Container start failed: {kind}")
+        start_error = f"PostgreSQL start failed: {kind}"
+        command(["podman", "exec", name, "/bin/sh", "-ec", READY], timeout=45,
+                error=start_error)
+        encoding = psql(name, "SHOW server_encoding", start_error)
+        require(encoding.strip() == b"UTF8", f"{start_error}. Expected UTF8.")
+        with path.open("rb") as file:
+            command(["podman", "exec", "-i", name, "/bin/sh", "-ec", "cat > /tmp/backup.dump"],
+                    stdin=file, error=f"Copy failed: {kind}")
+        command(["podman", "exec", name, "pg_restore", "--exit-on-error", "--no-owner",
+                 "--no-privileges", "-h", "/tmp", "-U", "postgres", "-d", "postgres", "/tmp/backup.dump"],
+                error=f"Restore failed: {kind}")
+        inspect_database(name, kind)
+    finally:
+        cleanup(label)
+
+
+def settings(path, paths):
+    check_settings(path, paths)
+    print("settings OK")
+
+
+def known(bucket, name):
+    item = name.split("/")[0]
+    return (item in ITEMS[bucket] or bucket == "daily" and item == PARTIAL) and timestamp(name, item)
+
+
+def listing(api, buckets, versions):
+    skipped = False
+    for bucket, key in buckets.items():
+        for record in api.list_names(key, versions):
+            name = record["fileName"]
+            if record["action"] == "start" or not known(bucket, name):
+                skipped = True
+                continue
+            file_id = record["fileId"]
+            action = record["action"]
+            require(re.fullmatch("[a-zA-Z0-9_-]+", file_id) and action in ("upload", "hide"),
+                    "Invalid version")
+            suffix = " INCOMPLETE" if name.startswith(PARTIAL + "/") else ""
+            print(bucket, name, action, file_id + suffix)
+    if skipped:
+        print("Warning: skipped start or unknown names")
+
+
+def fetch(api, buckets, value, folder, identity):
+    require(folder.is_dir() and not folder.is_symlink(), "Invalid destination")
+    matches = []
+    for bucket, key in buckets.items():
+        for record in api.list_names(key, "/" not in value):
+            name = record["fileName"]
+            if value not in (record["fileId"], name) or record["action"] != "upload":
+                continue
+            require(known(bucket, name), "Invalid copy name")
+            matches.append(record)
+    require(matches, "Copy not found")
+    require(len(matches) == 1, "Name in both buckets. Use the file ID.")
+    name = matches[0]["fileName"]
+    output = folder / name.replace("/", "_").removesuffix(".age")
+    if name.startswith(PARTIAL + "/"):
+        print("Warning: INCOMPLETE settings archive")
+    temp = Path(tempfile.mkdtemp(dir=folder))
+    try:
+        with signals(interrupt):
+            plain = download(api, matches[0], temp, identity)
+            os.link(plain, output)
+    finally:
+        with signals(signal.SIG_IGN):
+            shutil.rmtree(temp)
+    print("Copy saved")
+
+
+def download(api, record, folder, identity):
+    size = record["contentLength"]
+    require(type(size) is int and size > 0, "Invalid size")
+    space(folder, size)
+    encrypted = folder / "copy.age"
+    api.download(None, record["fileName"], encrypted, file_id=record["fileId"])
+    plain = folder / "copy"
+    decrypt(identity, encrypted, plain)
+    encrypted.unlink()
+    return plain
+
+
+def alarm(now):
+    try:
+        data = command(["gh", "run", "list", "--workflow", "backup-check.yml", "--event", "schedule",
+                        "--status", "success", "--limit", "1", "--json", "createdAt"], capture=True, cwd=ROOT)
+        last = datetime.fromisoformat(json.loads(data)[0]["createdAt"])
+        age = (now - last).total_seconds()
+    except Exception:
+        raise Error("Cannot check the alarm. Check gh login and backup-check.yml.") from None
+    require(0 <= age <= 26 * 3600, "Alarm time invalid or older than 26 hours")
+
+
+def monthly(api, config, args, identity, folder, label, now):
+    buckets = config["buckets"]
+    bucket = "daily" if args.daily else "hourly"
+    for kind in ("myteam", "checkin", "settings"):
+        source = "daily" if kind == "settings" else bucket
+        files = api.list_names(buckets[source])
+        record = newest(files, source, kind, now)
+        plain = download(api, record, folder, identity)
+        if kind == "settings":
+            settings(plain, config["settings_paths"])
+        else:
+            restore(plain, kind, args.image, label)
+        plain.unlink()
+
+
+def reconcile(record, base):
+    try:
+        data = read(record)
+        folder = Path(data["folder"])
+        label = data["label"]
+    except (Error, OSError, ValueError, TypeError, KeyError) as error:
+        raise Error(f"Cannot read restore record {record}") from error
+    require(folder.is_absolute() and ".." not in folder.parts
+            and re.fullmatch(PREFIX + r"[0-9a-f]{48}", folder.name)
+            and label == "myteam.restore.run=" + folder.name.removeprefix(PREFIX),
+            f"Invalid restore record {record}")
+    try:
+        info = folder.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        require(folder.parent == base, f"Invalid restore record. {folder} can contain personal data. "
+                "Delete this folder, then start again.")
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid(), "Invalid restore folder")
+        shutil.rmtree(folder)
+    cleanup(label)
+    record.unlink()
+
+
+def locked(home, client, args, now):
+    record = HOME / "restore-run.json"
+    private(HOME, directory=True)
+    with (HOME / "restore.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Error("A restore is already running") from None
+        if record.exists() or record.is_symlink():
+            try:
+                with signals(signal.SIG_IGN):
+                    reconcile(record, runtime())
+            except (Error, OSError, subprocess.SubprocessError, KeyError) as error:
+                message = str(error) if isinstance(error, Error) else f"Cannot complete cleanup for {record}"
+                if not args.operation:
+                    raise Error(message) from error
+                print("Warning:", message, file=sys.stderr)
+        if not args.operation:
+            require(re.fullmatch("[a-zA-Z0-9_./:-]+", args.image), "Invalid image")
+            command(["podman", "image", "exists", args.image], error="Run podman pull " + args.image)
+            base = runtime()
+        config = read(home / "reader.json")
+        api = authorize(config, "reader", client)
+        if args.operation == "list":
+            listing(api, config["buckets"], args.all_versions)
+            return
+        identity = unlock(args.identity or home / "identity.age")
+        if args.operation == "fetch":
+            fetch(api, config["buckets"], args.value, args.folder, identity)
+            return
+        if not args.without_alarm:
+            alarm(now)
+        token = secrets.token_hex(24)
+        folder = base / (PREFIX + token)
+        label = "myteam.restore.run=" + token
+        require(not folder.exists() and not folder.is_symlink(), "Restore folder already exists")
+        save(record, {"folder": str(folder), "label": label}, exclusive=True)
+        try:
+            with signals(interrupt):
+                folder.mkdir(mode=0o700)
+                monthly(api, config, args, identity, folder, label, now)
+        finally:
+            with signals(signal.SIG_IGN):
+                reconcile(record, base)
+
+
+def parse(argv):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--identity", type=Path)
+    parser.add_argument("--without-alarm", action="store_true")
+    parser.add_argument("--daily", action="store_true")
+    parser.add_argument("--image", default=IMAGE)
+    sub = parser.add_subparsers(dest="operation")
+    sub.add_parser("list").add_argument("--all-versions", action="store_true")
+    get = sub.add_parser("fetch")
+    get.add_argument("value")
+    get.add_argument("folder", type=Path)
+    return parser.parse_args(argv)
+
+
+def run(argv, home=HOME, client=B2):
+    args = parse(argv)
+    now = datetime.now(timezone.utc)
+    result = "FAILED"
+    try:
+        locked(home, client, args, now)
+        if args.operation:
+            return 0
+        result = "PASSED"
+    except (Exception, KeyboardInterrupt) as error:
+        print(str(error) if isinstance(error, Error) else "Restore failed", file=sys.stderr)
+    if not args.operation:
+        try:
+            log = home / "restore-tests.log"
+            if log.exists():
+                private(log)
+            with open(log, "a", opener=lambda path, flags: os.open(path, flags, 0o600)) as file:
+                file.write(f"{now.isoformat()} {result}\n")
+        except (OSError, Error):
+            result = "FAILED"
+        print(result)
+    return int(result != "PASSED")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    sys.exit(run(sys.argv[1:]))
