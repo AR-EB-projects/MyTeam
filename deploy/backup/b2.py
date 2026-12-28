@@ -1,0 +1,165 @@
+"""Backblaze B2 native API v4. Never include a response or URL in an error."""
+import base64
+from contextlib import contextmanager
+from functools import wraps
+import hashlib
+import http.client
+import json
+import re
+import time
+from urllib.parse import quote, urlsplit
+
+API = "/b2api/v4/b2_"
+
+
+class Error(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise Error(message)
+
+
+def safe(function):
+    @wraps(function)
+    def call(*args, **kwargs):
+        try:
+            return function(*args, **kwargs)
+        except Error:
+            raise
+        except Exception:
+            raise Error("B2 request failed") from None
+    return call
+
+
+@contextmanager
+def request(url, token, body=None, headers=None, test_base=None):
+    target = urlsplit(url)
+    if test_base and target.scheme == "http" and target.netloc == urlsplit(test_base).netloc:
+        connection = http.client.HTTPConnection(target.netloc, timeout=30)
+    else:
+        require(target.scheme == "https" and re.fullmatch(
+            r"[a-z0-9.-]+\.backblaze(?:b2)?\.com", target.netloc), "Invalid B2 address")
+        connection = http.client.HTTPSConnection(target.netloc, timeout=30)
+    try:
+        resource = target.path + ("?" + target.query if target.query else "")
+        connection.request("GET" if body is None else "POST", resource,
+                           body, {"Authorization": token, **(headers or {})})
+        with connection.getresponse() as response:
+            yield response
+    finally:
+        connection.close()
+
+
+def result(response):
+    require(response.status == 200, f"B2 error {response.status}")
+    return json.load(response)
+
+
+class B2:
+    @safe
+    def __init__(self, key_id, key, *, test_base=None, wait=time.sleep):
+        self.test_base = test_base
+        self.wait = wait
+        credentials = base64.b64encode(f"{key_id}:{key}".encode()).decode()
+        url = (test_base or "https://api.backblazeb2.com") + API + "authorize_account"
+        with request(url, "Basic " + credentials, test_base=test_base) as response:
+            auth = result(response)
+        self.token = auth["authorizationToken"]
+        self.account = auth["accountId"]
+        storage = auth["apiInfo"]["storageApi"]
+        self.api = storage["apiUrl"]
+        self.download_url = storage["downloadUrl"]
+        self.allowed = storage["allowed"]
+
+    @safe
+    def check_writer(self, bucket_id):
+        buckets = self.allowed["buckets"]
+        require(self.allowed["capabilities"] == ["writeFiles"] and
+                self.allowed["namePrefix"] is None and len(buckets) == 1 and
+                buckets[0]["id"] == bucket_id, "Invalid writer rights")
+
+    @safe
+    def call(self, operation, **params):
+        body = json.dumps(params).encode()
+        with request(self.api + API + operation, self.token, body,
+                     {"Content-Type": "application/json"}, self.test_base) as response:
+            return result(response)
+
+    @safe
+    def create_bucket(self, name, days):
+        rules = [{"fileNamePrefix": "", "daysFromUploadingToHiding": days,
+                  "daysFromHidingToDeleting": 1}]
+        bucket = self.call("create_bucket", accountId=self.account, bucketName=name,
+                           bucketType="allPrivate", fileLockEnabled=True, lifecycleRules=rules)
+        retention = {"mode": "compliance", "period": {"duration": days, "unit": "days"}}
+        bucket = self.call("update_bucket", accountId=self.account, bucketId=bucket["bucketId"],
+                           ifRevisionIs=bucket["revision"], defaultRetention=retention)
+        lock = bucket["fileLockConfiguration"]["value"]
+        actual = bucket["lifecycleRules"]
+        require(bucket["bucketType"] == "allPrivate" and bucket["bucketName"] == name and
+                len(actual) == 1 and all(actual[0][key] == value for key, value in rules[0].items())
+                and lock["isFileLockEnabled"] is True and
+                lock["defaultRetention"] == retention, "Invalid bucket settings")
+        return bucket
+
+    def create_key(self, name, capabilities, bucket_ids):
+        return self.call("create_key", accountId=self.account, keyName=name,
+                         capabilities=capabilities, bucketIds=bucket_ids)
+
+    @safe
+    def upload(self, bucket_id, name, path):
+        with path.open("rb") as file:
+            digest = hashlib.file_digest(file, "sha1").hexdigest()
+            size = file.tell()
+            headers = {"Content-Length": str(size), "Content-Type": "application/octet-stream",
+                       "X-Bz-File-Name": quote(name), "X-Bz-Content-Sha1": digest}
+            for attempt in range(5):
+                if attempt:
+                    self.wait(attempt)
+                target = self.call("get_upload_url", bucketId=bucket_id)
+                require(target["bucketId"] == bucket_id, "Wrong upload bucket")
+                file.seek(0)
+                with request(target["uploadUrl"], target["authorizationToken"], file,
+                             headers, self.test_base) as response:
+                    if response.status in (401, 408, 429) or 500 <= response.status < 600:
+                        continue
+                    data = result(response)
+                require(data["bucketId"] == bucket_id and data["fileName"] == name and
+                        data["contentLength"] == size and data["contentSha1"] == digest,
+                        "Invalid upload confirmation")
+                return {"name": name, "size": size, "sha1": digest}
+        raise Error("Upload failed after 5 tries")
+
+    @safe
+    def list_names(self, bucket_id):
+        files = []
+        start = None
+        while True:
+            params = {"startFileName": start} if start else {}
+            page = self.call("list_file_names", bucketId=bucket_id, **params)
+            files.extend(page["files"])
+            next_name = page["nextFileName"]
+            if next_name is None:
+                return files
+            require(next_name and (start is None or next_name > start), "Invalid file list")
+            start = next_name
+
+    @safe
+    def download(self, bucket_name, name, path):
+        url = self.download_url + "/file/" + quote(bucket_name, safe="") + "/" + quote(name)
+        with request(url, self.token, test_base=self.test_base) as response:
+            require(response.status == 200, f"B2 error {response.status}")
+            length = int(response.headers["Content-Length"])
+            digest = hashlib.sha1()
+            with path.open("xb") as file:
+                try:
+                    while chunk := response.read(65536):
+                        file.write(chunk)
+                        digest.update(chunk)
+                    require(file.tell() == length and digest.hexdigest() ==
+                            response.headers["X-Bz-Content-Sha1"], "Invalid download")
+                except Exception:
+                    path.unlink()
+                    raise

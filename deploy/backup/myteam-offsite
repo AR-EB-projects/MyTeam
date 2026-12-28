@@ -1,0 +1,255 @@
+#!/usr/bin/python3 -I
+"""Encrypt and upload the latest PostgreSQL dumps and the daily settings."""
+from datetime import datetime, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, "/usr/local/lib/myteam-offsite")
+from b2 import B2, Error, require
+
+CONFIG = Path("/etc/myteam-offsite")
+STATE = Path("/var/lib/myteam-offsite")
+BACKUPS = Path("/var/backups/postgres")
+AGE = "/usr/bin/age"
+DBS = ("myteam", "checkin")
+BUCKETS = ("hourly", "daily")
+STAMP = "%Y-%m-%dT%H-%M-%SZ"
+ITEMS = [f"{bucket}/{db}" for db in DBS for bucket in BUCKETS] + ["daily/settings"]
+
+
+def private(path, owner):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == owner and
+            stat.S_IMODE(info.st_mode) == 0o600, "Invalid file owner or mode")
+    return info
+
+
+def save(path, data):
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            json.dump(data, file)
+            file.flush()
+            os.fsync(file.fileno())
+            file.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+    directory = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def parse_time(value):
+    date = datetime.strptime(value, STAMP).replace(tzinfo=timezone.utc)
+    require(date.strftime(STAMP) == value, "Invalid UTC time")
+    return date
+
+
+def object_name(item, stamp):
+    kind = item.split("/")[1]
+    extension = "tar" if kind == "settings" else "dump"
+    return f"{kind}/{stamp}.{extension}.age"
+
+
+class Offsite:
+    def __init__(self, config=CONFIG, state=STATE, backups=BACKUPS, age=AGE, owner=0,
+                 client=B2, clock=lambda: datetime.now(timezone.utc)):
+        self.config = config / "config.json"
+        self.recipients = config / "recipients.txt"
+        self.state = state / "state.json"
+        self.backups = backups
+        self.age = age
+        self.owner = owner
+        self.client = client
+        self.now = clock()
+        self.failed = False
+
+    def load_state(self):
+        try:
+            private(self.state, self.owner)
+        except FileNotFoundError:
+            return {}
+        state = json.loads(self.state.read_text())
+        require(isinstance(state, dict) and state.keys() <= set(ITEMS), "Invalid state")
+        for item, entry in state.items():
+            stamp = entry["name"].split("/")[1].split(".")[0]
+            require(entry.keys() == {"name", "size", "sha1", "time"} or
+                    item == "daily/settings" and entry.keys() == {"name", "size", "sha1", "time", "incomplete"}
+                    and entry["incomplete"] is True, "Invalid state")
+            require(entry["name"] == object_name(item, stamp) and
+                    parse_time(stamp) <= parse_time(entry["time"]) <= self.now and
+                    type(entry["size"]) is int and entry["size"] > 0 and
+                    re.fullmatch("[0-9a-f]{40}", entry["sha1"]), "Invalid state or clock")
+        return state
+
+    def validate(self, config):
+        require(config.keys() == {"hourly", "daily", "settings_paths"}, "Invalid config")
+        for bucket in BUCKETS:
+            key = config[bucket]
+            require(key.keys() == {"bucket_id", "key_id", "key"} and all(
+                isinstance(value, str) and re.fullmatch("[A-Za-z0-9_-]+", value)
+                for value in key.values()), "Invalid key data")
+        require(config["hourly"]["bucket_id"] != config["daily"]["bucket_id"], "Same bucket")
+        paths = config["settings_paths"]
+        require(isinstance(paths, list) and paths and all(
+            isinstance(path, str) and path.startswith("/") and path != "/" and
+            str(Path(path)) == path and ".." not in Path(path).parts and "\0" not in path
+            for path in paths), "Invalid settings paths")
+        self.settings = [Path(path) for path in paths]
+        self.keys = config
+
+    def encrypt(self, source=None, target=None):
+        args = [self.age, "-R", str(self.recipients)]
+        if source:
+            args.extend(["-o", str(target), str(source)])
+        result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=120, env={"LANG": "C"})
+        require(result.returncode == 0, "age failed")
+
+    def check_recipients(self):
+        private(self.recipients, self.owner)
+        keys = [line for line in self.recipients.read_text().splitlines()
+                if line and not line.startswith("#")]
+        require(len(set(keys)) >= 2 and all(re.fullmatch("age1[a-z0-9]{58}", key)
+                                           for key in keys), "Invalid recipients")
+        self.encrypt()
+
+    def failure(self, item, error):
+        self.failed = True
+        reason = str(error) if isinstance(error, Error) else "Read or write failed"
+        print(f"{item} {reason}", file=sys.stderr)
+
+    def authorize(self):
+        self.writers = {}
+        for bucket in BUCKETS:
+            key = self.keys[bucket]
+            try:
+                client = self.client(key["key_id"], key["key"])
+                client.check_writer(key["bucket_id"])
+                self.writers[bucket] = client
+            except Exception as error:
+                self.failure(bucket, error)
+
+    def latest(self, db):
+        pattern = re.compile(db + r"_(\d{4}-\d\d-\d\d)_(\d\d-\d\d-\d\d)\.dump")
+        paths = [path for path in self.backups.iterdir() if pattern.fullmatch(path.name)]
+        require(paths, "Missing dump")
+        path = max(paths)
+        date, time = pattern.fullmatch(path.name).groups()
+        stamp = f"{date}T{time}Z"
+        require(0 <= (self.now - parse_time(stamp)).total_seconds() <= 5400, "Invalid dump age")
+        require(private(path, self.owner).st_size, "Empty dump")
+        return path, stamp
+
+    def archive(self, path):
+        complete = True
+        copied = False
+        with tarfile.open(path, "x") as archive:
+            for source in self.settings:
+                try:
+                    source.lstat()
+                except FileNotFoundError:
+                    self.failure("settings", Error("Missing settings path"))
+                    complete = False
+                    continue
+                require(not path.is_relative_to(source), "Invalid settings path")
+                archive.add(source, arcname=str(source).lstrip("/"))
+                copied = True
+        return copied, complete
+
+    def copy(self, kind, folder):
+        if kind == "settings":
+            source = folder / "settings.tar"
+            stamp = self.now.strftime(STAMP)
+        else:
+            source, stamp = self.latest(kind)
+        encrypted = folder / (kind + ".age")
+        for bucket in BUCKETS:
+            item = f"{bucket}/{kind}"
+            if item not in ITEMS or bucket not in self.writers:
+                continue
+            name = object_name(item, stamp)
+            previous = self.entries.get(item)
+            if previous and not previous.get("incomplete") and (
+                    previous["name"] == name or
+                    bucket == "daily" and previous["time"][:10] == self.now.strftime("%Y-%m-%d")):
+                continue
+            if not encrypted.exists():
+                if kind == "settings":
+                    copied, complete = self.archive(source)
+                    if not copied:
+                        return
+                self.encrypt(source, encrypted)
+            try:
+                entry = self.writers[bucket].upload(self.keys[bucket]["bucket_id"], name, encrypted)
+                entry["time"] = self.now.strftime(STAMP)
+                if kind == "settings" and not complete:
+                    entry["incomplete"] = True
+                updated = {**self.entries, item: entry}
+                try:
+                    save(self.state, updated)
+                except OSError:
+                    raise Error("State write failed") from None
+                self.entries = updated
+                print(name, entry["size"])
+            except Exception as error:
+                self.failure(item, error)
+
+    def execute(self, command):
+        self.entries = self.load_state()
+        if command == "status":
+            for item in ITEMS:
+                entry = self.entries.get(item)
+                if entry:
+                    seconds = int((self.now - parse_time(entry["time"])).total_seconds())
+                    status = "Incomplete" if entry.get("incomplete") else "OK"
+                    print(item, entry["name"], f"{seconds}s", status)
+                else:
+                    print(item, "No upload")
+            return
+        if command == "configure":
+            config = json.load(sys.stdin)
+        else:
+            private(self.config, self.owner)
+            config = json.loads(self.config.read_text())
+        self.validate(config)
+        self.check_recipients()
+        self.authorize()
+        if command == "configure" and not self.failed:
+            save(self.config, config)
+        if command == "run":
+            with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+                for kind in (*DBS, "settings"):
+                    try:
+                        self.copy(kind, Path(folder))
+                    except Exception as error:
+                        self.failure(kind, error)
+
+    def run(self, command):
+        try:
+            require(command in ("run", "status", "check", "configure"), "Invalid command")
+            with (self.state.parent / "lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.execute(command)
+        except Exception as error:
+            self.failure("offsite", error)
+        return int(self.failed)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    if os.geteuid() != 0 or len(sys.argv) != 2:
+        sys.exit("Root required. Use run, status, check or configure.")
+    sys.exit(Offsite().run(sys.argv[1]))
