@@ -1,6 +1,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone, timedelta
 import fcntl
+import shutil
 import signal
 import sys
 import subprocess
@@ -73,6 +74,7 @@ esac
 """
 
 GH = """#!/bin/sh
+echo "$PWD" >> "$TRACE"
 echo "$@" >> "$TRACE"
 test "$FAIL" != gh || exit 1
 echo '[{"createdAt":"'"$(date -u +%FT%TZ)"'"}]'
@@ -127,7 +129,7 @@ class RestoreTests(FakeB2):
         self.trace.unlink(missing_ok=True)
         log = io.StringIO()
         with patch.dict(os.environ, {**self.env, "FAIL": fail}), \
-                patch.object(restore, "ROOT", self.root), \
+                patch.object(restore, "HOME", self.root), patch.object(restore, "ROOT", self.root), \
                 patch.object(restore, "runtime", return_value=self.temp), \
                 redirect_stdout(log), redirect_stderr(log):
             result = restore.run(list(args), self.root, self.client)
@@ -151,7 +153,7 @@ class RestoreTests(FakeB2):
         for failure in ("restore", "interrupt", "collision", "migration", "empty"):
             with self.subTest(failure=failure):
                 self.run_test(1, fail=failure)
-                self.assertIn("rm --force --volumes --filter label=myteam.restore=", self.trace.read_text())
+                self.assertIn("rm --force --volumes --filter label=myteam.restore.run=", self.trace.read_text())
 
     def test_missing_image(self):
         log = self.run_test(1, fail="image")
@@ -196,7 +198,7 @@ class RestoreTests(FakeB2):
         self.run_test(0, ["--without-alarm"], fail="gh")
         self.assertNotIn("backup-check.yml", self.trace.read_text())
         self.run_test(0)
-        self.assertIn("run list --workflow backup-check.yml --event schedule --status success --limit 1",
+        self.assertIn(str(self.root) + "\nrun list --workflow backup-check.yml --event schedule --status success --limit 1",
                       self.trace.read_text())
         now = datetime.now(timezone.utc)
         with patch.object(restore, "command") as command:
@@ -284,53 +286,107 @@ class RestoreTests(FakeB2):
         self.assertEqual(len(paths), 3)
         self.assertFalse(any(path.exists() for path in paths))
 
+    def test_partial_list_and_fetch(self):
+        item = self.server.files["two"][0]
+        partial = {**item, "fileId": "partial", "fileName": item["fileName"].replace("settings/", "settings-partial/")}
+        self.server.files["two"].append(partial)
+        self.assertIn("partial INCOMPLETE", self.run_test(0, ["list"]))
+        self.run_test(0)
+        output = self.root / partial["fileName"].replace("/", "_").removesuffix(".age")
+        for value in (partial["fileName"], partial["fileId"]):
+            self.assertIn("Warning: INCOMPLETE", self.run_test(0, ["fetch", value, str(self.root)]))
+            self.assertEqual(output.read_bytes(), self.server.data)
+            output.unlink()
+        self.server.files["two"].remove(item)
+        self.assertIn("Missing copy", self.run_test(1))
+
     def test_lock_and_crash(self):
-        old = self.temp / "myteam-restore-old"
-        old.mkdir()
-        (old / "copy").touch()
+        notes = self.temp / "myteam-restore-notes"
+        notes.mkdir()
         foreign = self.temp / "other"
         foreign.mkdir()
         self.active.write_text("foreign")
         with (self.root / "restore.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            with patch.dict(os.environ, self.env), patch.object(restore, "runtime", return_value=self.temp):
+            with patch.dict(os.environ, self.env), patch.object(restore, "HOME", self.root):
                 self.assertEqual(restore.run([], self.root, self.client), 1)
-            self.assertTrue(old.exists())
+            self.assertTrue(notes.exists())
             self.assertTrue(self.active.exists())
-        with patch.dict(os.environ, self.env):
-            restore.cleanup(restore.LABEL)
-        self.assertTrue(self.active.exists())
-        self.active.write_text(restore.LABEL)
-        with patch.dict(os.environ, self.env), patch.object(restore, "runtime", return_value=self.temp), \
-                patch.object(restore, "ROOT", self.root):
+        token = "a" * 48
+        old = self.temp / ("myteam-restore-" + token)
+        old.mkdir()
+        (old / "copy").touch()
+        label = "myteam.restore.run=" + token
+        record_path = self.root / "restore-run.json"
+        restore.save(record_path, {"folder": str(old), "label": label})
+        with patch.dict(os.environ, self.env), patch.object(restore, "HOME", self.root), \
+                patch.object(restore, "runtime", return_value=self.temp), patch.object(restore, "ROOT", self.root):
+            restore.reconcile(record_path, self.temp)
+            self.assertTrue(self.active.exists())
+            self.active.write_text(label)
+            restore.save(record_path, {"folder": str(old), "label": label})
             self.assertEqual(restore.run([], self.root, self.client), 0)
         self.assertFalse(old.exists())
         self.assertFalse(self.active.exists())
+        self.assertTrue(notes.exists())
         self.assertTrue(foreign.exists())
 
-    def test_real_signals(self):
+    def test_invalid_record(self):
+        token = "a" * 48
+        label = "myteam.restore.run=" + token
+        path = self.root / "restore-run.json"
+        notes = self.temp / "myteam-restore-notes"
+        notes.mkdir()
+        for folder, tag in ((notes, label), (self.root / ("myteam-restore-" + token), label),
+                            (self.temp / ("myteam-restore-" + token), "myteam.restore=monthly")):
+            restore.save(path, {"folder": str(folder), "label": tag})
+            with self.assertRaisesRegex(restore.Error, "Invalid restore record"):
+                restore.reconcile(path, self.temp)
+            self.assertTrue(path.exists())
+        self.assertTrue(notes.exists())
+        self.assertFalse(self.trace.exists())
+
+    def process(self, home, fetch=False):
         script = """
-import sys
+import os, signal, sys, time
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from test_setup_storage import load
 r = load("restore-test")
 r.runtime = lambda: Path(sys.argv[2])
-sys.exit(r.run(["--without-alarm"], Path(sys.argv[3]),
-               lambda key_id, key: r.B2(key_id, key, test_base=sys.argv[4])))
+r.HOME = Path(sys.argv[3])
+args = ["--without-alarm"]
+if sys.argv[6] == "fetch":
+    def pause(*args):
+        Path(os.environ["READY"]).touch()
+        time.sleep(10)
+    r.os.link = pause
+    original = r.shutil.rmtree
+    def remove(path):
+        os.kill(os.getpid(), signal.SIGHUP)
+        original(path)
+    r.shutil.rmtree = remove
+    args = ["fetch", "myteam", sys.argv[2]]
+sys.exit(r.run(args, Path(sys.argv[4]), lambda key_id, key: r.B2(key_id, key, test_base=sys.argv[5])))
 """
+        args = [sys.executable, "-B", "-c", script, Path(__file__).parent, self.temp, self.root,
+                home, self.server.base, "fetch" if fetch else "monthly"]
+        return subprocess.Popen(args, env={**self.env, "FAIL": "signals"}, start_new_session=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def wait_ready(self, process):
+        ready = Path(self.env["READY"])
+        deadline = time.monotonic() + 5
+        while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(ready.exists())
+        ready.unlink()
+
+    def test_real_signals(self):
         for sig in (signal.SIGTERM, signal.SIGHUP):
-            ready = Path(self.env["READY"])
-            ready.unlink(missing_ok=True)
-            args = [sys.executable, "-B", "-c", script, Path(__file__).parent, self.temp,
-                    self.root, self.server.base]
-            with subprocess.Popen(args, env={**self.env, "FAIL": "signals"}, start_new_session=True,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            with self.process(self.root) as process:
                 try:
-                    deadline = time.monotonic() + 5
-                    while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
-                        time.sleep(0.01)
-                    self.assertTrue(ready.exists())
+                    self.wait_ready(process)
                     process.send_signal(sig)
                     process.communicate(timeout=5)
                     self.assertEqual(process.returncode, 1)
@@ -338,4 +394,58 @@ sys.exit(r.run(["--without-alarm"], Path(sys.argv[3]),
                     self.assertFalse(any(self.temp.iterdir()))
                 finally:
                     if process.poll() is None:
-                        process.kill()
+                        os.killpg(process.pid, signal.SIGKILL)
+
+    def test_real_fetch_signals(self):
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.process(self.root, fetch=True) as process:
+                try:
+                    self.wait_ready(process)
+                    self.assertEqual(next(self.temp.glob("*/copy")).read_bytes(), self.server.data)
+                    process.send_signal(sig)
+                    process.communicate(timeout=5)
+                    self.assertEqual(process.returncode, 1)
+                    self.assertFalse(any(self.temp.iterdir()))
+                finally:
+                    if process.poll() is None:
+                        os.killpg(process.pid, signal.SIGKILL)
+
+    def test_concurrent_crash_before_authorization(self):
+        notes = self.temp / "myteam-restore-notes"
+        notes.mkdir()
+        other = self.root / "other"
+        other.mkdir(mode=0o700)
+        for name in ("reader.json", "identity.age"):
+            shutil.copy(self.root / name, other / name)
+        record_path = self.root / "restore-run.json"
+        with self.process(self.root) as first:
+            try:
+                self.wait_ready(first)
+                data = json.loads(record_path.read_text())
+                self.assertEqual(record_path.stat().st_mode & 0o777, 0o600)
+                folder = Path(data["folder"])
+                self.assertTrue((folder / "copy").exists())
+                self.assertIn(data["label"], self.active.read_text())
+                requests = len(self.server.requests)
+                with self.process(other) as second:
+                    _, err = second.communicate(timeout=5)
+                    self.assertEqual(second.returncode, 1)
+                    self.assertIn(b"already running", err)
+                self.assertEqual(len(self.server.requests), requests)
+                self.assertTrue((folder / "copy").exists())
+                self.assertTrue(self.active.exists())
+                self.assertTrue(notes.exists())
+            finally:
+                if first.poll() is None:
+                    os.killpg(first.pid, signal.SIGKILL)
+                first.communicate(timeout=5)
+        self.server.auth_status = 401
+        with self.process(other) as retry:
+            retry.communicate(timeout=5)
+            self.assertEqual(retry.returncode, 1)
+        self.assertFalse(record_path.exists())
+        self.assertFalse(folder.exists())
+        self.assertFalse(self.active.exists())
+        self.assertTrue(notes.exists())
+        self.assertEqual(len(self.server.requests), requests + 1)
+        self.assertNotIn("myteam.restore=monthly", self.trace.read_text())

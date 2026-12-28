@@ -141,6 +141,21 @@ class Jobs(FakeB2):
         self.run_job(1)
         self.assertIn("[hidden]", self.log)
 
+    def test_settings_change_during_archive(self):
+        original = tarfile.TarFile.add
+
+        def truncate(archive, source, *args, **kwargs):
+            self.settings.write_bytes(b"")
+            return original(archive, source, *args, **kwargs)
+
+        with patch.object(tarfile.TarFile, "add", truncate):
+            self.assertTrue(self.run_job(1)[-1].startswith("settings-partial/"))
+            self.assertIn("Missing or empty settings", self.log)
+            self.settings.write_text("repaired")
+            self.assertEqual(self.run_job(1), [])
+        self.settings.write_text("repaired")
+        self.assertTrue(self.run_job()[0].startswith("settings/"))
+
     def test_partial_empty_and_folder(self):
         file = self.root / "empty"
         folder = self.root / "folder"

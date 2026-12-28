@@ -2,6 +2,9 @@ from contextlib import redirect_stdout, redirect_stderr
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 import io
+import os
+import shutil
+import select
 import json
 from pathlib import Path
 import unittest
@@ -40,6 +43,58 @@ class Programs(unittest.TestCase):
                                             start_new_session=True, timeout=5)
                     self.assertEqual(result.returncode, int(name != "restore-test"))
                     self.assertIn(expected, result.stdout + result.stderr)
+                    if name == "setup-storage" and not args:
+                        (Path(home) / ".config/myteam-backup/setup-progress.json").unlink()
+
+    def test_exclusive_before_prompt(self):
+        with tempfile.TemporaryDirectory() as home:
+            args = [Path(__file__).with_name("setup-storage")]
+            env = {"HOME": home}
+            with subprocess.Popen(args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, start_new_session=True) as first:
+                try:
+                    self.assertTrue(select.select([first.stdout], [], [], 5)[0])
+                    self.assertEqual(os.read(first.stdout.fileno(), 100), b"Bucket prefix: ")
+                    path = Path(home) / ".config/myteam-backup/setup-progress.json"
+                    before = path.read_bytes()
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                    second = subprocess.run(args, env=env, stdin=subprocess.DEVNULL,
+                                            capture_output=True, timeout=5)
+                    self.assertEqual(second.returncode, 1)
+                    self.assertNotIn(b"Bucket prefix", second.stdout)
+                    self.assertEqual(path.read_bytes(), before)
+                finally:
+                    first.communicate(timeout=5)
+
+    def test_installed_files(self):
+        source = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory(dir=source) as temp:
+            root = Path(temp)
+            (root / "usr/local/sbin").mkdir(parents=True)
+            (root / "etc/systemd/system").mkdir(parents=True)
+            (root / "var/lib").mkdir(parents=True)
+            for name in ("b2.py", "settings_archive.py", "myteam-offsite",
+                         "myteam-offsite.service", "myteam-offsite.timer"):
+                shutil.copy(source / name, root / name)
+            installer = (source / "install-offsite").read_text()
+            for directory in ("/usr/local", "/etc", "/var/lib"):
+                installer = installer.replace(directory, str(root) + directory)
+            installer = installer.replace("/usr/bin/age", "/usr/bin/bash")
+            installer = installer.replace("$EUID == 0", "$EUID == " + str(os.getuid()))
+            installer = installer.replace("-o root -g root", f"-o {os.getuid()} -g {os.getgid()}")
+            installer = installer.replace("0:0:", f"{os.getuid()}:{os.getgid()}:")
+            script = root / "install-offsite"
+            script.write_text(installer)
+            args = ["bash", script]
+            subprocess.run(args, capture_output=True, check=True)
+            subprocess.run(args + ["--check"], capture_output=True, check=True)
+            for name in ("settings_archive.py", "b2.py"):
+                module = root / "usr/local/lib/myteam-offsite" / name
+                module.unlink()
+                result = subprocess.run(args + ["--check"], capture_output=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(name.encode(), result.stderr)
+                subprocess.run(args, capture_output=True, check=True)
 
 
 class SetupTests(FakeB2):
@@ -83,7 +138,7 @@ class SetupTests(FakeB2):
 
         def reject():
             self.run_setup(1, ["--check"])
-            (self.root / "setup-progress.json").unlink()
+            self.assertFalse((self.root / "setup-progress.json").exists())
 
         bucket = self.server.buckets[0]
         for field, value in (("bucketType", "allPublic"), ("lifecycleRules", []),
@@ -153,3 +208,21 @@ class SetupTests(FakeB2):
             self.run_setup(1)
         data = json.loads((self.root / "setup-progress.json").read_text())
         self.assertEqual(len(data["created"]), 6)
+
+    def test_check_journal_recovery(self):
+        path = self.root / "setup-progress.json"
+        with patch.object(setup, "check", side_effect=ValueError(SECRET)):
+            self.run_setup(1)
+        before = path.read_bytes()
+        self.assertIn("Run setup-storage --check first", self.run_setup(1))
+        self.server.auth_status = 503
+        self.assertNotIn("revoke", self.run_setup(1, ["--check"]))
+        self.assertEqual(path.read_bytes(), before)
+        self.server.auth_status = 200
+        self.run_setup(args=["--check"])
+        self.assertFalse(path.exists())
+        self.server.auth_status = 503
+        self.run_setup(1, ["--check"])
+        self.assertFalse(path.exists())
+        self.server.auth_status = 200
+        self.run_setup(args=["--check"])

@@ -1,6 +1,6 @@
 # Offsite backups
 
-I checked this procedure against the code. I have not yet done a recovery test on an empty server.
+The procedure passed a check against the code. A recovery test on an empty server is still necessary.
 
 ## How the copies work
 
@@ -19,7 +19,7 @@ The temporary folder must have at least 1 GB of free space plus three times the 
 Use a private computer. Keep the master key and the private age keys away from the server. Keep the recovery records in a second safe location.
 
 1. From the repository root, run `deploy/backup/setup-storage` once. Enter a private prefix and the absolute paths of the settings files. Enter one path on each line. Use the list below. Use a blank line to finish. Enter the master key ID and the master key at the prompts.
-2. Check the result. If setup stops, keep `setup-progress.json` private. It contains the IDs and new keys. Check the names and IDs in B2. A pending request can be complete in B2. Recover the keys or revoke them. Check the bucket retention rules. Move the records to a safe place before you start again. Setup refuses to run while the record exists.
+2. Check the result. If setup stops, keep `setup-progress.json` private. If all three configuration files exist, run `setup-storage --check` first. A successful check removes the journal. If the check fails, correct the cause and repeat it. If the files are incomplete, use the journal. It contains the IDs and new keys. Check the names and IDs in B2. A pending request can be complete in B2. Recover the keys or revoke them. Check the bucket retention rules. Move the records to a safe place before you start again. Setup refuses to run while the record exists.
 3. Run `deploy/backup/setup-storage --check` to check the bucket settings and the four keys again.
 4. Each key holder must run these commands on a private computer with age 1.4. Use a new file name. Enter a password when age asks for it.
 
@@ -87,7 +87,7 @@ Run `deploy/backup/restore-test list` for the visible copies. A writer can hide 
 
 Run `deploy/backup/restore-test list --all-versions` to see the older versions and the hide records. Compare the records with the last known good backup. Select an `upload` record. Use its file ID to get that exact version. A hide record has no data.
 
-Run `deploy/backup/restore-test fetch FILE_ID FOLDER` with an existing private folder. You can also use the full object name for a visible copy. If the name occurs in both buckets, use the file ID. The program writes `myteam_TIME.dump`, `checkin_TIME.dump` or `settings_TIME.tar` in the folder. It refuses to overwrite an existing file.
+Run `deploy/backup/restore-test fetch FILE_ID FOLDER` with an existing private folder. You can also use the full object name for a visible copy. If the name occurs in both buckets, use the file ID. The program writes `myteam_TIME.dump`, `checkin_TIME.dump` or `settings_TIME.tar` in the folder. It refuses to overwrite an existing file. The list and fetch commands mark partial archives as `INCOMPLETE`. Use a partial archive only for the settings that it contains.
 
 ## The server is lost
 
@@ -99,9 +99,9 @@ Start with an empty Ubuntu 24.04 server. Use the owner recovery records for the 
 4. Create empty databases with the correct owners. Restore each dump as its database owner. Use `pg_restore --exit-on-error --no-owner --no-privileges -d DATABASE DUMP`. Check the tables, migrations and row counts. Select the reviewed Git commit for this database. Check that all migrations for this commit are applied.
 5. Restore `/root/backup_postgres.sh` and `/root/deploy-checkin.sh` from the archive. Check the scripts and their permissions. Create the private folder `/var/backups/postgres`. Run `/root/backup_postgres.sh`. Check both new dumps. Restore CheckIn and its settings from the installation records and the archive. Change exposed credentials.
 6. Make a Git checkout at `/var/www/MyTeam`. Use the full commit ID from step 4. Check `git status --porcelain --untracked-files=no`. It must give no output. Install the recovered production settings as `/var/www/MyTeam/.env`. Use a regular file with root ownership and mode `0600`. Set the new credentials, `DATABASE_URL` and `APP_ENV=production`.
-7. As root in `/var/www/MyTeam`, run `npm ci`, `npx prisma generate` and `npm run build`. Run `pm2 start npm --name my-team -- start`. Check the working directory and `http://127.0.0.1:3000/api/health`. Restore the approved Nginx configuration. Issue new certificates. Check Nginx and the production site.
-8. Follow [staging](staging.md) from the reviewed checkout. Run `./install-staging` and `./install-staging --check` in `deploy/vps`. Install the helpers as in step 3 of that procedure. Run `/usr/local/sbin/myteam-secret-hashes` after you create `/etc/myteam`. It reads `/var/www/MyTeam/.env` and writes `/etc/myteam/production-secret-hashes`. Set up `myteam_staging` with synthetic data and `myteam-staging.service`.
-9. On a separate build computer, use the same clean Git commit without settings files. Run `deploy/vps/build-release /path/to/empty/output`. Check the checksum. Follow step 11 of the staging procedure to upload and deploy the archive. Check the health and commit of the staging release. Use its ID for the next steps.
+7. As root in `/var/www/MyTeam`, run `npm ci`, `npx prisma generate` and `npm run build`. Run `pm2 start npm --name my-team -- start`. Check the working directory and `http://127.0.0.1:3000/api/health`. Restore the approved Nginx configuration. Exclude the old link `/etc/nginx/sites-enabled/myteam-staging`. The staging procedure creates this link. Issue new certificates. Check Nginx and the production site.
+8. Follow steps 1 to 10 of [staging](staging.md) from the reviewed checkout. Run `./install-staging` and `./install-staging --check` in `deploy/vps`. Install the helpers as in step 3 of that procedure. Run `/usr/local/sbin/myteam-secret-hashes` after you create `/etc/myteam`. It reads `/var/www/MyTeam/.env` and writes `/etc/myteam/production-secret-hashes`. Set up the empty `myteam_staging` database and `myteam-staging.service`.
+9. On a separate build computer, use the same clean Git commit without settings files. Run `deploy/vps/build-release /path/to/empty/output`. Check the checksum. Follow step 11 of the staging procedure to upload and deploy the archive. Check the health and commit of the staging release. Follow step 12 to seed staging with synthetic data. Use the healthy release ID for the next steps.
 10. Follow [production](production.md). As root in `deploy/vps`, run `./install-production` and `./install-production --check`. Install the reviewed `myteam-secret-hashes` with mode `0700`. Check that port 3004 is free. Run these commands with the healthy staging ID.
 
     ```bash

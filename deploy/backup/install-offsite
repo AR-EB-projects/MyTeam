@@ -26,7 +26,9 @@ install_file() {
         exit 1
     }
 }
-install_file b2.py /usr/local/lib/myteam-offsite/b2.py 600
+for module in b2.py settings_archive.py; do
+    install_file "$module" "/usr/local/lib/myteam-offsite/$module" 600
+done
 install_file myteam-offsite /usr/local/sbin/myteam-offsite 755
 for unit in myteam-offsite.service myteam-offsite.timer; do
     install_file "$unit" "/etc/systemd/system/$unit" 644

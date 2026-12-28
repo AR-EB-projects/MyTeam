@@ -48,7 +48,7 @@ def authorize(config, role, client=B2):
 
 
 def timestamp(name, item):
-    extension = "tar" if item == "settings" else "dump"
+    extension = "tar" if item in ("settings", "settings-partial") else "dump"
     match = re.fullmatch(rf"{item}/(\d{{4}}-\d\d-\d\dT\d\d-\d\d-\d\dZ)\.{extension}\.age", name)
     if match:
         try:

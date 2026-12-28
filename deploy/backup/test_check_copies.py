@@ -93,8 +93,14 @@ class CopyTests(FakeB2):
         steps = docs.split("## The server is lost")[1].split("## Change a key holder")[0]
         order = ["pg_restore --exit-on-error", "/root/backup_postgres.sh", "/var/www/MyTeam/.env",
                  "pm2 start npm", "./install-staging", "/usr/local/sbin/myteam-secret-hashes",
-                 "deploy/vps/build-release", "./install-production", "myteam-production prepare ID",
+                 "deploy/vps/build-release", "step 11", "step 12 to seed staging", "./install-production",
+                 "myteam-production prepare ID",
                  "myteam-production cutover ID", "myteam-production status"]
+        self.assertIn("steps 1 to 10", steps)
+        self.assertIn("Exclude the old link `/etc/nginx/sites-enabled/myteam-staging`", steps)
+        self.assertNotIn("with synthetic data", steps.split("step 11")[0])
+        self.assertIn("The procedure passed a check against the code.", docs)
+        self.assertNotIn("I checked", docs)
         positions = [steps.index(command) for command in order]
         self.assertEqual(positions, sorted(positions))
         for text in ("60 days", "Enable workflow", "failure email", "--without-alarm", "empty server"):

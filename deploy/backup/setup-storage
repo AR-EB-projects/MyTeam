@@ -1,6 +1,8 @@
 #!/usr/bin/python3 -I
 """Create private Object Lock buckets and check the four application keys."""
+import fcntl
 import getpass
+import json
 import os
 from pathlib import Path
 import re
@@ -25,7 +27,7 @@ def write(folder, name, data):
     print(name, "saved", flush=True)
 
 
-def journal(path):
+def journal(path, checking):
     if path.exists():
         data = read(path)
         for name, entry in data["created"].items():
@@ -35,7 +37,14 @@ def journal(path):
                     "Recover the keys or revoke them. Resolve the buckets and move the "
                     "records to a safe place before you start again.")
 
-    data = {"created": {}}
+    require(not checking, "Storage setup failed. Missing config files")
+    require(not any(path.parent.iterdir()), "Folder has files")
+    data = {"created": {}, "request": ["setup", "pending"]}
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "w") as file:
+        json.dump(data, file)
+        file.flush()
+        os.fsync(file.fileno())
 
     def progress(operation, name, reply=None):
         data["request"] = [operation, name, "done" if reply is not None else "pending"]
@@ -97,20 +106,18 @@ def check(api, folder, client):
         authorize(config, role, client)
 
 
-def run(args, folder=HOME, get_master=master, client=B2):
-    try:
-        require(args in ([], ["--check"]), "Use setup-storage [--check]")
-        if not args:
-            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        private(folder, directory=True)
-        path_log = folder / "setup-progress.json"
-        progress = journal(path_log)
-        if not args:
-            require(not any(folder.iterdir()), "Folder has files")
-            prefix = input("Bucket prefix: ")
-            paths = []
-            while path := input("Absolute settings path (empty to finish): "):
-                paths.append(path)
+def process(args, folder, get_master, client):
+    path_log = folder / "setup-progress.json"
+    ready = all((folder / name).is_file() for name in ("server-config.json", "reader.json", "checker.json"))
+    if args and ready:
+        check(get_master(), folder, client)
+    else:
+        require(not ready, "Run setup-storage --check first.")
+        progress = journal(path_log, args)
+        prefix = input("Bucket prefix: ")
+        paths = []
+        while path := input("Absolute settings path (empty to finish): "):
+            paths.append(path)
         progress("authorize", "master")
         api = get_master()
         progress("authorize", "master", {})
@@ -122,11 +129,24 @@ def run(args, folder=HOME, get_master=master, client=B2):
             progress("authorize", key_id, {})
             return checked
 
-        if not args:
-            create(api, folder, prefix, paths)
+        create(api, folder, prefix, paths)
         check(api, folder, verify)
-        path_log.unlink()
-        print("Storage checks passed")
+    path_log.unlink(missing_ok=True)
+    print("Storage checks passed")
+
+
+def run(args, folder=HOME, get_master=master, client=B2):
+    try:
+        require(args in ([], ["--check"]), "Use setup-storage [--check]")
+        if not args:
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private(folder, directory=True)
+        fd = os.open(folder, os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            process(args, folder, get_master, client)
+        finally:
+            os.close(fd)
         return 0
     except (Exception, KeyboardInterrupt) as error:
         print(str(error) if isinstance(error, Error) else "Storage setup failed", file=sys.stderr)

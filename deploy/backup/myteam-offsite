@@ -20,6 +20,7 @@ if __name__ == "__main__":
         sys.exit("Root required. Use run, status, check or configure.")
 
 from b2 import B2, Error, MAX_SETTINGS, require, space, save
+from settings_archive import check_settings
 
 CONFIG = Path("/etc/myteam-offsite")
 STATE = Path("/var/lib/myteam-offsite")
@@ -197,7 +198,14 @@ class Offsite:
                 except OSError as error:
                     raise Error(f"{str(source)!r} {error.strerror}") from None
 
-        return "daily/settings" if complete else PARTIAL
+        try:
+            check_settings(path, self.settings)
+        except (Error, OSError, tarfile.TarError) as error:
+            self.failure("settings", error)
+            complete = False
+        if complete:
+            return "daily/settings"
+        return None if self.today(PARTIAL) else PARTIAL
 
     def today(self, item):
         return self.entries.get(item, {}).get("time", "")[:10] == self.now.strftime("%Y-%m-%d")
