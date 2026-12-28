@@ -2,7 +2,6 @@
 """Create private Object Lock buckets and check the four application keys."""
 import fcntl
 import getpass
-import json
 import os
 from pathlib import Path
 import re
@@ -40,11 +39,7 @@ def journal(path, checking):
     require(not checking, "Storage setup failed. Missing config files")
     require(not any(path.parent.iterdir()), "Folder has files")
     data = {"created": {}, "request": ["setup", "pending"]}
-    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    with os.fdopen(fd, "w") as file:
-        json.dump(data, file)
-        file.flush()
-        os.fsync(file.fileno())
+    save(path, data, exclusive=True)
 
     def progress(operation, name, reply=None):
         data["request"] = [operation, name, "done" if reply is not None else "pending"]

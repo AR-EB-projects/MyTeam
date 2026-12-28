@@ -72,6 +72,8 @@ GitHub stops scheduled runs after 60 days without activity in a public repositor
 
 Use the owner login in `gh`. The monthly test reads the time of the last successful scheduled run of `backup-check.yml`. It fails if the run is more than 26 hours old or if the check fails. For the first test before you enable the workflow, use `deploy/backup/restore-test --without-alarm`.
 
+If the runtime folder changes after a test stops, the next test can give you the path of the old restore folder. This folder can contain personal data. Delete this folder, then start the test again. If the folder is already absent, the test removes the containers for that run. You can use `list` and `fetch` during cleanup.
+
 ## The copies stopped
 
 1. On the owner computer, run `deploy/backup/check-copies`. Check the item and the error.

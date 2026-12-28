@@ -108,6 +108,31 @@ class SetupTests(FakeB2):
             self.assertNotIn(secret, output.getvalue())
         return output.getvalue()
 
+    def test_atomic_initial_journal(self):
+        def partial_write(data, file):
+            file.write("{")
+            raise OSError("Write failed")
+
+        with patch("b2.json.dump", side_effect=partial_write):
+            self.run_setup(1)
+        self.assertFalse(any(self.root.iterdir()))
+        self.assertFalse(self.server.requests)
+        self.run_setup()
+
+    def test_initial_journal_does_not_replace_another_writer(self):
+        path = self.root / "setup-progress.json"
+        link = os.link
+
+        def publish_first(source, target):
+            self.assertEqual(target, path)
+            path.write_text("first")
+            link(source, target)
+
+        with patch("b2.os.link", side_effect=publish_first):
+            self.run_setup(1)
+        self.assertEqual(path.read_text(), "first")
+        self.assertFalse(self.server.requests)
+
     def test_create_and_check(self):
         self.run_setup()
         self.assertEqual(len(self.server.buckets), 2)

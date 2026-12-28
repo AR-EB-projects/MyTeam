@@ -28,6 +28,7 @@ case "$1" in
         echo "$*" > "$ACTIVE"
         ;;
     rm)
+        test "$FAIL" != cleanup || exit 1
         if test -f "$ACTIVE"; then
             if test "$FAIL" = signals; then kill -HUP "$PPID"; fi
             grep -q "${5#label=}" "$ACTIVE" || exit 0
@@ -337,16 +338,62 @@ class RestoreTests(FakeB2):
         path = self.root / "restore-run.json"
         notes = self.temp / "myteam-restore-notes"
         notes.mkdir()
-        for folder, tag in ((notes, label), (self.root / ("myteam-restore-" + token), label),
-                            (self.temp / ("myteam-restore-" + token), "myteam.restore=monthly")):
+        other = self.root / ("myteam-restore-" + token)
+        other.mkdir()
+        missing = self.temp / ("myteam-restore-" + token)
+        for folder, tag in ((notes, label), (other, label), (missing, "myteam.restore=monthly"),
+                            (self.temp / token, label),
+                            (missing, "myteam.restore.run=" + "b" * 48),
+                            (self.temp / ("myteam-restore-" + token[:-1]), label[:-1])):
             restore.save(path, {"folder": str(folder), "label": tag})
             with self.assertRaisesRegex(restore.Error, "Invalid restore record"):
                 restore.reconcile(path, self.temp)
             self.assertTrue(path.exists())
         self.assertTrue(notes.exists())
+        self.assertTrue(other.exists())
         self.assertFalse(self.trace.exists())
 
-    def process(self, home, fetch=False):
+    def check_recovery(self, message, fail=""):
+        path = self.root / "restore-run.json"
+        before = path.read_bytes()
+        self.assertIn(message, self.run_test(1, fail=fail))
+        self.assertFalse(self.server.requests)
+        listing = self.run_test(0, ["list"], fail=fail)
+        self.assertIn("Warning: " + message, listing)
+        self.assertIn("myteam", listing)
+        output = self.run_test(0, ["fetch", "myteam", str(self.root)], fail=fail)
+        self.assertIn("Warning: " + message, output)
+        name = self.server.files["one"][0]["fileName"].replace("/", "_").removesuffix(".age")
+        self.assertEqual((self.root / name).read_bytes(), self.server.data)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_damaged_record(self):
+        path = self.root / "restore-run.json"
+        path.write_text("{")
+        path.chmod(0o600)
+        self.check_recovery(f"Cannot read restore record {path}")
+        self.assertEqual(self.trace.read_text().splitlines(), ["prompt"])
+
+    def test_failed_cleanup(self):
+        token = "a" * 48
+        folder = self.temp / ("myteam-restore-" + token)
+        label = "myteam.restore.run=" + token
+        restore.save(self.root / "restore-run.json", {"folder": str(folder), "label": label})
+        self.check_recovery("Container cleanup failed", fail="cleanup")
+        self.assertIn("rm --force --volumes --filter label=" + label, self.trace.read_text())
+
+    def test_changed_runtime_recovery(self):
+        token = "a" * 48
+        folder = self.root / ("myteam-restore-" + token)
+        folder.mkdir()
+        label = "myteam.restore.run=" + token
+        restore.save(self.root / "restore-run.json", {"folder": str(folder), "label": label})
+        self.check_recovery(f"Invalid restore record. {folder} can contain personal data. "
+                            "Delete this folder, then start again.")
+        self.assertTrue(folder.exists())
+        self.assertEqual(self.trace.read_text().splitlines(), ["prompt"])
+
+    def process(self, home, fetch=False, runtime=None, fail="signals"):
         script = """
 import os, signal, sys, time
 from pathlib import Path
@@ -355,6 +402,7 @@ from test_setup_storage import load
 r = load("restore-test")
 r.runtime = lambda: Path(sys.argv[2])
 r.HOME = Path(sys.argv[3])
+r.ROOT = r.HOME
 args = ["--without-alarm"]
 if sys.argv[6] == "fetch":
     def pause(*args):
@@ -369,9 +417,11 @@ if sys.argv[6] == "fetch":
     args = ["fetch", "myteam", sys.argv[2]]
 sys.exit(r.run(args, Path(sys.argv[4]), lambda key_id, key: r.B2(key_id, key, test_base=sys.argv[5])))
 """
-        args = [sys.executable, "-B", "-c", script, Path(__file__).parent, self.temp, self.root,
+        runtime = runtime or self.temp
+        args = [sys.executable, "-B", "-c", script, Path(__file__).parent, runtime, self.root,
                 home, self.server.base, "fetch" if fetch else "monthly"]
-        return subprocess.Popen(args, env={**self.env, "FAIL": "signals"}, start_new_session=True,
+        env = {**self.env, "FAIL": fail, "XDG_RUNTIME_DIR": str(runtime)}
+        return subprocess.Popen(args, env=env, start_new_session=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def wait_ready(self, process):
@@ -409,6 +459,40 @@ sys.exit(r.run(args, Path(sys.argv[4]), lambda key_id, key: r.B2(key_id, key, te
                 finally:
                     if process.poll() is None:
                         os.killpg(process.pid, signal.SIGKILL)
+
+    def test_real_changed_runtime(self):
+        old = self.root / "old"
+        old.mkdir(mode=0o700)
+        path = self.root / "restore-run.json"
+        with self.process(self.root, runtime=old) as first:
+            try:
+                self.wait_ready(first)
+            finally:
+                if first.poll() is None:
+                    os.killpg(first.pid, signal.SIGKILL)
+                first.communicate(timeout=5)
+        data = json.loads(path.read_text())
+        folder = Path(data["folder"])
+        self.assertEqual(folder.parent, old)
+        requests = len(self.server.requests)
+        with self.process(self.root, fail="") as retry:
+            _, error = retry.communicate(timeout=5)
+            self.assertEqual(retry.returncode, 1)
+            self.assertIn(f"{folder} can contain personal data. Delete this folder, then start again.",
+                          error.decode())
+        self.assertEqual(len(self.server.requests), requests)
+        self.assertTrue((folder / "copy").exists())
+        self.assertTrue(path.exists())
+        self.assertIn(data["label"], self.active.read_text())
+        shutil.rmtree(folder)
+        with self.process(self.root, fail="") as retry:
+            output, error = retry.communicate(timeout=5)
+            self.assertEqual(retry.returncode, 0, error)
+            self.assertIn(b"PASSED", output)
+        self.assertFalse(path.exists())
+        self.assertFalse(self.active.exists())
+        self.assertFalse(any(self.temp.iterdir()))
+        self.assertIn("rm --force --volumes --filter label=" + data["label"], self.trace.read_text())
 
     def test_concurrent_crash_before_authorization(self):
         notes = self.temp / "myteam-restore-notes"
