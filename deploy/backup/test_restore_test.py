@@ -37,6 +37,13 @@ case "$1" in
         ;;
     exec)
         case "$*" in
+            *pg_isready*) test "$FAIL" != start ;;
+            *"SHOW server_encoding"*)
+                if test "$FAIL" != encoding && grep -q 'initdb .* -E UTF8' "$ACTIVE"; then
+                    echo UTF8
+                else
+                    echo SQL_ASCII
+                fi ;;
             *pg_restore*)
                 if test "$FAIL" = signals; then
                     touch "$READY"
@@ -44,11 +51,13 @@ case "$1" in
                 fi
                 if test "$FAIL" = interrupt; then kill -INT "$PPID"; fi
                 test "$FAIL" != restore ;;
-            *quote_ident*) echo '{"_prisma_migrations":"_prisma_migrations","clubs":"clubs","User":"\"User\"","Player":"\"Player\"","TrainingSession":"\"TrainingSession\"","Card":"\"Card\"","PaymentLog":"\"PaymentLog\"","select":"\"select\""}' ;;
+            *quote_ident*)
+                test "$FAIL" != check || exit 1
+                echo '{"_prisma_migrations":"_prisma_migrations","clubs":"clubs","User":"\"User\"","Player":"\"Player\"","TrainingSession":"\"TrainingSession\"","Card":"\"Card\"","PaymentLog":"\"PaymentLog\"","select":"\"select\""}' ;;
             *migration_name*) echo '["first"]' ;;
             *"finished_at IS NULL"*) test "$FAIL" = migration && echo 1 || echo 0 ;;
             *count*) test "$FAIL" = empty && echo 0 || echo 1 ;;
-            *cat*) cat > /dev/null ;;
+            *cat*) test "$FAIL" != copy && cat > /dev/null ;;
         esac ;;
 esac
 """
@@ -150,11 +159,35 @@ class RestoreTests(FakeB2):
         trace = self.trace.read_text()
         self.assertEqual(trace.count("prompt"), 1)
         self.assertEqual(trace.count("--network none"), 2)
+        self.assertEqual(trace.count("SHOW server_encoding"), 2)
         self.assertEqual(trace.count("pg_restore --exit-on-error --no-owner --no-privileges"), 2)
         for failure in ("restore", "interrupt", "collision", "migration", "empty"):
             with self.subTest(failure=failure):
                 self.run_test(1, fail=failure)
                 self.assertIn("rm --force --volumes --filter label=myteam.restore.run=", self.trace.read_text())
+
+    def test_wrong_encoding_stops_before_copy(self):
+        log = self.run_test(1, fail="encoding")
+        self.assertIn("PostgreSQL start failed: myteam. Expected UTF8.", log)
+        trace = self.trace.read_text()
+        self.assertIn("SHOW server_encoding", trace)
+        self.assertNotIn("cat > /tmp/backup.dump", trace)
+        self.assertNotIn("pg_restore", trace)
+
+    def test_database_errors_name_the_database(self):
+        path = self.root / "dump"
+        path.write_bytes(b"private data")
+        failures = {"collision": "Container start failed", "start": "PostgreSQL start failed",
+                    "copy": "Copy failed", "restore": "Restore failed", "check": "Database check failed"}
+        with patch.dict(os.environ, self.env):
+            for kind in ("myteam", "checkin"):
+                for failure, message in failures.items():
+                    with self.subTest(kind=kind, failure=failure):
+                        os.environ["FAIL"] = failure
+                        with self.assertRaises(restore.Error) as error:
+                            restore.restore(path, kind, restore.IMAGE, "myteam.restore.run=" + "a" * 48)
+                        self.assertEqual(str(error.exception), f"{message}: {kind}")
+                        self.assertFalse(self.active.exists())
 
     def test_missing_image(self):
         log = self.run_test(1, fail="image")

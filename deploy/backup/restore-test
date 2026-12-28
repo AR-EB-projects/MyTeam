@@ -29,7 +29,7 @@ PARTIAL = "settings-partial"
 MODELS = ("Club", "User", "Player", "TrainingSession", "Card", "PaymentLog")
 START = """for directory in /usr/lib/postgresql/*/bin; do PATH="$directory:$PATH"; done
 export PATH
-initdb -D /tmp/db -A trust -U postgres --no-locale >/dev/null
+initdb -D /tmp/db -A trust -U postgres --no-locale -E UTF8 >/dev/null
 exec postgres -D /tmp/db -k /tmp -h ''"""
 READY = """until pg_isready -h /tmp -U postgres -q; do sleep 0.2; done"""
 
@@ -92,10 +92,14 @@ def tables(applied):
     return names
 
 
+def psql(container, sql, error):
+    return command(["podman", "exec", container, "psql", "-XAt", "-h", "/tmp", "-U", "postgres",
+                    "-v", "ON_ERROR_STOP=1", "-c", sql], capture=True, error=error)
+
+
 def inspect_database(container, kind):
     def query(sql):
-        data = command(["podman", "exec", container, "psql", "-XAt", "-h", "/tmp", "-U", "postgres",
-                        "-v", "ON_ERROR_STOP=1", "-c", sql], capture=True, error="Database check failed")
+        data = psql(container, sql, f"Database check failed: {kind}")
         return json.loads(data)
 
     names = query("SELECT json_object_agg(tablename, quote_ident(tablename)) FROM pg_tables "
@@ -147,15 +151,18 @@ def restore(path, kind, image, label):
         command(["podman", "run", "--pull=never", "--network", "none", "--detach",
                  "--name", name, "--label", label, "--user", "postgres", "--read-only",
                  "--tmpfs", "/tmp:rw,mode=1777", "--entrypoint", "/bin/sh", image, "-ec", START],
-                error="Container start failed")
+                error=f"Container start failed: {kind}")
+        start_error = f"PostgreSQL start failed: {kind}"
         command(["podman", "exec", name, "/bin/sh", "-ec", READY], timeout=45,
-                error="PostgreSQL start failed")
+                error=start_error)
+        encoding = psql(name, "SHOW server_encoding", start_error)
+        require(encoding.strip() == b"UTF8", f"{start_error}. Expected UTF8.")
         with path.open("rb") as file:
             command(["podman", "exec", "-i", name, "/bin/sh", "-ec", "cat > /tmp/backup.dump"],
-                    stdin=file, error="Copy failed")
+                    stdin=file, error=f"Copy failed: {kind}")
         command(["podman", "exec", name, "pg_restore", "--exit-on-error", "--no-owner",
                  "--no-privileges", "-h", "/tmp", "-U", "postgres", "-d", "postgres", "/tmp/backup.dump"],
-                error="Restore failed")
+                error=f"Restore failed: {kind}")
         inspect_database(name, kind)
     finally:
         cleanup(label)
