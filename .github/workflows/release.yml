@@ -97,7 +97,7 @@ jobs:
           trap 'rm -f -- "$HEALTH_BODY"' EXIT
           if ! timeout 120s bash -c '
             until code=$(curl --disable --silent --show-error --max-time 10 --max-filesize 1048576 \
-              --output "$HEALTH_BODY" --write-out "%{http_code}" https://myteam7.com/api/health) &&
+              --resolve "myteam7.com:443:$(<deploy/vps/server-address)" --output "$HEALTH_BODY" --write-out "%{http_code}" https://myteam7.com/api/health) &&
               [[ $code == 200 ]] && jq -e -s ". == [{\"status\":\"ok\"}]" "$HEALTH_BODY" > /dev/null; do
               sleep 5
             done

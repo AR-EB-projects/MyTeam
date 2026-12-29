@@ -361,6 +361,11 @@ esac
       }
     });
 
+  it("checks production health at the fixed server address", () => {
+    const step = workflows["release.yml"].jobs.deploy.steps.find(({ name }) => name === "Check production health");
+    expect(step.run).toContain('--resolve "myteam7.com:443:$(<deploy/vps/server-address)"');
+  });
+
   it("passes expression values through the environment in all workflows", () => {
     expect(contains(workflows, (key, value) => key === "run" && /\$\{\{/.test(value))).toBe(false);
   });

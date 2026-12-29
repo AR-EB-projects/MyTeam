@@ -14,6 +14,18 @@ setup_ssh() {
     if grep -q STAGING_HOST_KEY "$known_hosts"; then
         fail 'The owner must replace STAGING_HOST_KEY with the verified staging host key.'
     fi
+    # GitHub runners cannot always resolve the name. Use the fixed address, but verify the pinned key of the name.
+    # A selected test host never uses the fixed address.
+    ssh_address=()
+    curl_address=()
+    if [[ -z ${STAGING_SSH_HOST:-} ]]; then
+        address=$(dirname -- "$(realpath -- "$0")")/server-address
+        [[ -f $address && -r $address ]] || fail 'Server address file is missing.'
+        address=$(<"$address")
+        [[ $address =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || fail 'Invalid server address.'
+        ssh_address=(-o "HostName=$address" -o "HostKeyAlias=$host")
+        curl_address=(--resolve "$host:443:$address")
+    fi
     [[ -n ${!key_name:-} ]] || fail "$key_name is missing."
     umask 077
     key=$(mktemp)
@@ -35,7 +47,7 @@ remote() {
         -o ForwardAgent=no -o ClearAllForwardings=yes -o StrictHostKeyChecking=yes \
         -o "UserKnownHostsFile=$known_hosts" -o GlobalKnownHostsFile=/dev/null \
         -o HostKeyAlgorithms=ssh-ed25519 -o UpdateHostKeys=no -o ConnectTimeout=10 \
-        -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -l "$user" -- "$host" "$@"
+        -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "${ssh_address[@]}" -l "$user" -- "$host" "$@"
 }
 
 # Read the exact status format from the installed release manager.
