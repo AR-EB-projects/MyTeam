@@ -19,7 +19,9 @@ setup_ssh() {
     ssh_address=()
     curl_address=()
     if [[ -z ${STAGING_SSH_HOST:-} ]]; then
-        address=$(<"$(dirname -- "$(realpath -- "$0")")/server-address") || fail 'Server address file is missing.'
+        address=$(dirname -- "$(realpath -- "$0")")/server-address
+        [[ -f $address && -r $address ]] || fail 'Server address file is missing.'
+        address=$(<"$address")
         [[ $address =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || fail 'Invalid server address.'
         ssh_address=(-o "HostName=$address" -o "HostKeyAlias=$host")
         curl_address=(--resolve "$host:443:$address")
