@@ -24,7 +24,7 @@ A new row can refer to an existing endpoint. A copied record can include a match
 
 1. Obtain separate approval for an isolated backup restore rehearsal. Complete it before the production migration.
 2. Obtain separate approval for the production configuration change. Protect the backup with a root-only directory and a root-owned file with mode 0600. Verify the copy. Check configuration sources for conflicts. Keep the existing VAPID keys.
-3. Require a reviewed commit, successful CI, a fresh completed database backup and explicit merge approval. A merge still deploys automatically.
+3. Require a reviewed commit, successful CI, a fresh completed database backup and explicit merge approval. A merge to `master` updates staging only. A production release needs a separate approval. See [releases](release.md).
 4. Match the new server start time to the deployment. Require a new UTC log entry with this content.
 
 ```text
