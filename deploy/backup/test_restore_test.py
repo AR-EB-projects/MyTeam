@@ -87,7 +87,7 @@ GH = """#!/bin/sh
 echo "$PWD" >> "$TRACE"
 echo "$@" >> "$TRACE"
 test "$FAIL" != gh || exit 1
-echo '[{"createdAt":"'"$(date -u +%FT%TZ)"'"}]'
+echo '[{"createdAt":"'"$(date -u -d '1 minute ago' +%FT%TZ)"'"}]'
 """
 
 AGE = """#!/bin/sh
