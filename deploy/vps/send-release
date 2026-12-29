@@ -71,7 +71,7 @@ else
 fi
 [[ $current == "$id" && $maintenance == no && $active == yes ]] || fail 'Release is not active. Ask the owner to check step 13.'
 code=$(curl --disable --silent --show-error --max-time 15 --max-filesize 1048576 \
-    --output /dev/null --write-out '%{http_code}' "https://$host/") || fail 'Cannot check public staging access. Ask the owner to check Basic authentication.'
+    "${curl_address[@]}" --output /dev/null --write-out '%{http_code}' "https://$host/") || fail 'Cannot check public staging access. Ask the owner to check Basic authentication.'
 [[ $code == 401 ]] || fail 'Public staging must return HTTP 401. Ask the owner to check Basic authentication.'
 printf 'Staging active: %s. Public access returns HTTP 401.\n' "$id"
 if [[ -n ${GITHUB_OUTPUT:-} ]]; then

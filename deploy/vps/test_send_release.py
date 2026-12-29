@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -14,6 +15,8 @@ ID = "20260101-0001-" + COMMIT[:12]
 OTHER = "20260101-0000-" + "b" * 12
 NEWER = "20260101-0002-" + "b" * 12
 KEY = "synthetic-private-key"
+HOST = "staging.myteam7.com"
+ADDRESS = Path(__file__).with_name("server-address").read_text().strip()
 
 SSH = '''#!/usr/bin/env python3
 import json, os, stat, sys
@@ -30,7 +33,9 @@ for option in ("StrictHostKeyChecking=yes", "IdentityAgent=none", "ForwardAgent=
     assert option in args
 assert args[args.index("-l") + 1] == "deploy"
 assert args[args.index("-p") + 1] == "2222"
-assert args[-2] == "localhost"
+host = os.environ.get("STAGING_SSH_HOST", "staging.myteam7.com")
+assert args[-2] == host
+state["fixed"] = [option for option in args if option.startswith(("HostName=", "HostKeyAlias="))]
 command = args[-1]
 state["calls"].append(command)
 state["key_file"] = str(key)
@@ -65,7 +70,9 @@ import json, os, sys
 from pathlib import Path
 state_path = Path(os.environ["FAKE_STATE"])
 state = json.loads(state_path.read_text())
-assert sys.argv[-1] == "https://localhost/"
+host = os.environ.get("STAGING_SSH_HOST", "staging.myteam7.com")
+assert sys.argv[-1] == f"https://{host}/"
+state["resolve"] = sys.argv[sys.argv.index("--resolve") + 1] if "--resolve" in sys.argv else None
 assert "--location" not in sys.argv and "--user" not in sys.argv
 state["calls"].append("curl")
 state_path.write_text(json.dumps(state))
@@ -117,6 +124,33 @@ class SenderTests(unittest.TestCase):
     def test_normal_deploy(self):
         calls, _ = self.send()
         self.assertEqual(calls, ["status", f"upload {ID} {self.digest}", f"deploy {ID}", "status", "curl"])
+
+    def test_fixed_address_only_for_the_real_host(self):
+        self.send()
+        state = json.loads(self.state.read_text())
+        self.assertEqual((state["fixed"], state["resolve"]), ([], None))
+        del self.env["STAGING_SSH_HOST"]
+        self.set_state()
+        self.test_normal_deploy()
+        state = json.loads(self.state.read_text())
+        self.assertEqual(state["fixed"], [f"HostName={ADDRESS}", f"HostKeyAlias={HOST}"])
+        self.assertEqual(state["resolve"], f"{HOST}:443:{ADDRESS}")
+
+    def test_invalid_address_before_ssh(self):
+        folder = self.base / "scripts"
+        folder.mkdir()
+        for name in ("send-release", "staging-ssh.sh"):
+            shutil.copy(SENDER.with_name(name), folder)
+        del self.env["STAGING_SSH_HOST"]
+        for address in (None, "", "example.com", "192.0.2.1 -oProxyCommand=x", "192.0.2.1\n192.0.2.2"):
+            with self.subTest(address=address):
+                if address is not None:
+                    (folder / "server-address").write_text(address)
+                result = subprocess.run([folder / "send-release", self.release, COMMIT], env=self.env, text=True,
+                                        capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("erver address", result.stderr)
+                self.assertEqual(json.loads(self.state.read_text())["calls"], [])
 
     def test_release_output_only_after_confirmation(self):
         output = self.base / "github-output"
