@@ -5,6 +5,9 @@ import io
 import json
 from pathlib import Path
 import re
+import resource
+import runpy
+import sys
 import stat
 import tempfile
 import unittest
@@ -302,6 +305,25 @@ class IndependentCheck(unittest.TestCase):
                 self.assertTrue(source.numeric_leak(value), phone)
             self.assertFalse(source.numeric_leak("2123456.00"))
 
+    def test_bare_country_prefix_retains_both_numbers(self):
+        for phone, national in (("359 2 123 4567", "21234567"), ("359 88 123 4567", "881234567")):
+            source = copy.verify_copy.Sources()
+            source.add("players.parent_phone", phone)
+            self.assertTrue(source.numeric_leak(national + ".00"))
+            self.assertTrue(source.numeric_leak("359" + national))
+        for phone in ("3591234567", "3591234567890"):
+            source = copy.verify_copy.Sources()
+            source.add("players.parent_phone", phone)
+            self.assertFalse(source.numeric_leak(phone[3:]))
+
+    def test_nullable_integer_arrays(self):
+        for table, columns in copy.RULES.items():
+            for column, (ty, rule) in columns.items():
+                if ty == "_int4":
+                    expr = copy.expression(table, column, ty, rule)
+                    self.assertIn(f'CASE WHEN "{column}" IS NOT NULL THEN ARRAY', expr)
+                    self.assertTrue(copy.verify_copy.valid(table + "." + column, None, None, {}, "key", None))
+
     def test_group_mapping_by_club(self):
         rows = [dict(club_id="a", team_group=n) for n in (0, 1, 9999, 10000, -1)]
         rows.append(dict(club_id="b", team_group=10000))
@@ -422,6 +444,41 @@ class Publication(unittest.TestCase):
         cleanup.start()
         self.addCleanup(cleanup.stop)
         self.argv = ["--output", str(self.output)]
+
+    def test_cli_disables_core_dumps(self):
+        with patch.object(resource, "setrlimit") as limit, patch.object(sys, "argv", ["make-copy", "--help"]), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+            runpy.run_path(make.__file__, run_name="__main__")
+        limit.assert_called_once_with(resource.RLIMIT_CORE, (0, 0))
+
+    def test_memory_and_swap_before_fetch(self):
+        def read(path):
+            return {"/proc/meminfo": f"MemAvailable: {available} kB\n",
+                    "/proc/swaps": f"Filename Type Size Used Priority\n{swap}",
+                    "/sys/block/zram0/backing_dev": backing}[str(path)]
+
+        with patch.object(Path, "read_text", read), patch.object(Path, "exists", return_value=True):
+            available, swap, backing = 4 * 1024**2, "", "none"
+            make.check_memory()
+            swap = "/dev/zram0 partition 200 1 -2\n"
+            make.check_memory()
+            backing = "/dev/sda1"
+            with self.assertRaisesRegex(copy.Refusal, "disk backing"):
+                make.check_memory()
+            for swap in ("/dev/sda1 partition 200 0 -2\n", "/swapfile file 200 0 -2\n"):
+                with self.assertRaisesRegex(copy.Refusal, "Disk swap"):
+                    make.check_memory()
+            available -= 1
+            with self.assertRaisesRegex(copy.Refusal, "4 GiB"):
+                make.check_memory()
+
+    def test_storage_refusal_is_specific(self):
+        with patch.object(copy.restore, "runtime", return_value=self.path), \
+                patch.object(make, "check_memory"), patch.object(make, "fetch") as fetch, \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            fetch.side_effect = OSError(28, "private")
+            self.assertEqual(make.run(self.argv), 1)
+            self.assertEqual(errors.getvalue(), "Insufficient disk space for staging copy\n")
 
     def test_refuse_checkout_and_public_folder(self):
         self.output.chmod(0o700)

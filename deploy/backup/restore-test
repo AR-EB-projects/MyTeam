@@ -9,12 +9,16 @@ import shutil
 import os
 from pathlib import Path
 import re
+import resource
 import secrets
 import signal
 import subprocess
 import sys
 import stat
 import tempfile
+
+if __name__ == "__main__":
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -149,7 +153,7 @@ def cleanup(label):
 def container(kind, image, label):
     name = "myteam-test-" + secrets.token_hex(12)
     try:
-        command(["podman", "run", "--pull=never", "--network", "none", "--detach",
+        command(["podman", "run", "--pull=never", "--network", "none", "--detach", "--ulimit", "core=0:0",
                  "--name", name, "--label", label, "--user", "postgres", "--read-only", "--log-driver=none",
                  "--tmpfs", "/tmp:rw,mode=1777", "--entrypoint", "/bin/sh", image, "-ec", START],
                 error=f"Container start failed: {kind}")

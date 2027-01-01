@@ -2,6 +2,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone, timedelta
 import fcntl
 import shutil
+import resource
+import runpy
 import signal
 import sys
 import subprocess
@@ -156,11 +158,18 @@ class RestoreTests(FakeB2):
             self.assertEqual("PASSED" in log.getvalue(), not expected)
         return log.getvalue()
 
+    def test_cli_disables_core_dumps(self):
+        with patch.object(resource, "setrlimit") as limit, patch.object(sys, "argv", ["restore-test", "--help"]), \
+                redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+            runpy.run_path(restore.__file__, run_name="__main__")
+        limit.assert_called_once_with(resource.RLIMIT_CORE, (0, 0))
+
     def test_success_and_failure_cleanup(self):
         self.run_test(0)
         trace = self.trace.read_text()
         self.assertEqual(trace.count("prompt"), 1)
         self.assertEqual(trace.count("--network none"), 2)
+        self.assertEqual(trace.count("--ulimit core=0:0"), 2)
         self.assertEqual(trace.count("--log-driver=none"), 2)
         self.assertEqual(trace.count("timeout --kill-after=15s 30m postgres"), 2)
         self.assertEqual(trace.count(">/dev/null 2>&1"), 2)

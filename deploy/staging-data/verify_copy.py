@@ -325,12 +325,14 @@ def strings(value):
         yield value
 
 
-def national_digits(s):
+def national_digits(s, *, bare_country=False):
     text = unicodedata.normalize("NFKC", s)
     digits = "".join(str(unicodedata.decimal(c)) for c in text if c.isdecimal())
     if digits.startswith("00359"):
         digits = digits[5:]
     elif text.lstrip().startswith("+") and digits.startswith("359"):
+        digits = digits[3:]
+    elif bare_country and digits.startswith("359") and len(digits) in (11, 12):
         digits = digits[3:]
     return digits.lstrip("0")
 
@@ -359,9 +361,9 @@ class Sources:
                 self.names.add(" ".join(words))
         for s in strings(value):
             if kind == "phone":
-                digits = national_digits(s)
-                if len(digits) >= 7:
-                    self.phones.add(digits)
+                for digits in (national_digits(s), national_digits(s, bare_country=True)):
+                    if len(digits) >= 7:
+                        self.phones.add(digits)
             self.ids.update(x.replace("-", "").lower() for x in UUID.findall(s))
 
     def numeric_leak(self, value):

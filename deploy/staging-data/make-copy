@@ -2,21 +2,42 @@
 """Publish a checked staging copy from the latest daily backup."""
 import argparse
 import ctypes
+import errno
 from contextlib import contextmanager
 import fcntl
 import hashlib
 from datetime import datetime, timezone
 import os
+import re
+import resource
 from pathlib import Path
 import shutil
 import sys
 import secrets
+
+if __name__ == "__main__":
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from copydata import Refusal, make_copy, require, restore, run_label, step, PREFIX
 
 DEFAULT = Path.home() / ".local/share/myteam-staging-data"
+MIN_AVAILABLE_KIB = 4 * 1024**2
+
+
+def check_memory():
+    info = Path("/proc/meminfo").read_text()
+    available = re.search(r"^MemAvailable:\s+(\d+) kB$", info, re.M)
+    if not available or int(available[1]) < MIN_AVAILABLE_KIB:
+        raise Refusal("Insufficient available memory. make-copy requires at least 4 GiB MemAvailable.")
+    for line in Path("/proc/swaps").read_text().splitlines()[1:]:
+        device = line.split()[0]
+        if not re.fullmatch(r"/dev/zram\d+", device):
+            raise Refusal("Disk swap is active. make-copy requires swap off or RAM-only zram.")
+        backing = Path("/sys/block") / Path(device).name / "backing_dev"
+        if backing.exists() and backing.read_text().strip() != "none":
+            raise Refusal("Zram has disk backing. make-copy requires RAM-only swap.")
 
 
 def output_folder(path):
@@ -59,7 +80,12 @@ def fetch(folder, identity, now):
     key = restore.unlock(identity or restore.HOME / "identity.age")
     files = api.list_names(config["buckets"]["daily"])
     latest = restore.newest(files, "daily", "myteam", now)
-    return restore.download(api, latest, folder, key)
+    try:
+        return restore.download(api, latest, folder, key)
+    except restore.Error as error:
+        if str(error) == "Insufficient temporary space":
+            raise Refusal("Insufficient temporary space. Free at least 1 GiB plus three times the encrypted backup size.") from None
+        raise
 
 
 def publish(checked, destination, cleanup=None):
@@ -101,6 +127,7 @@ def run(argv):
         with restore.signals(restore.interrupt):
             stage = "Temporary storage"
             with workspace() as work:
+                check_memory()
                 source = step("Fetch and decrypt", fetch, work, args.identity, now)
                 checked, counts = step("Copy", make_copy, source, work)
                 stage = "Publication"
@@ -119,6 +146,9 @@ def run(argv):
         return 0
     except Refusal as error:
         print(error, file=sys.stderr)
+    except OSError as error:
+        print("Insufficient disk space for staging copy" if error.errno == errno.ENOSPC else stage + " failed",
+              file=sys.stderr)
     except (Exception, KeyboardInterrupt):
         print(stage + " failed", file=sys.stderr)
     return 1

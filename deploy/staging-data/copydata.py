@@ -1,4 +1,5 @@
 """Generate SQL from the closed column inventory. Data stays in PostgreSQL."""
+import errno
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
 import importlib.machinery
@@ -99,6 +100,10 @@ def step(label, operation, *args):
         return operation(*args)
     except Refusal:
         raise
+    except OSError as error:
+        if error.errno == errno.ENOSPC:
+            raise Refusal("Insufficient disk space for staging copy") from None
+        raise Refusal(label + " failed") from None
     except (Exception, KeyboardInterrupt):
         raise Refusal(label + " failed") from None
 
@@ -269,7 +274,8 @@ def counter_expression(table, column, ty):
     low, high = COUNTERS[column.rsplit("_", 1)[-1] if table == "clubs" and column.endswith(
         ("_day", "_hour", "_minute")) else column]
     if ty == "_int4":
-        return f"ARRAY(SELECT greatest({low},least({high},x)) FROM unnest({c}) x)"
+        return f"""CASE WHEN {c} IS NOT NULL THEN ARRAY(
+            SELECT greatest({low},least({high},x)) FROM unnest({c}) x) END"""
     return f"CASE WHEN {c} IS NOT NULL THEN greatest({low},least({high},{c})) END"
 
 

@@ -8,6 +8,10 @@ The tool builds a new database from the repository migrations. It replaces names
 
 The copy needs a Linux file system that supports anonymous temporary files. The restore container runs for up to 30 minutes. If a run stops abruptly, start the tool again with the same user and runtime directory. It checks its run record and cleans up the earlier container and files before fetching another backup.
 
+Use a private tmpfs for `XDG_RUNTIME_DIR` with at least 1 GiB free plus three times the encrypted backup size. Allow extra space for larger results and PostgreSQL temporary files. The copy requires at least 4 GiB of `MemAvailable` and either disabled swap or RAM-only zram. The 112,481-row synthetic rehearsal reached 243 MiB peak process RSS. The 4 GiB minimum leaves headroom for PostgreSQL and temporary files. Check the actual backup separately.
+
+Both tools and the restore containers set the core limit to zero. Disable persistent crash collection and hibernation on the owner machine. A kernel crash handler that receives dumps through a pipe can bypass the core size limit.
+
 1. Check the [staging installation](staging.md). Require a healthy current release and the installed cleanup service. Check free space on the server for the file, the SQL, the database and the transaction log.
 2. On the owner computer, use the reviewed copy tool with the production migrations. Use the reader setup for `deploy/backup/restore-test`. The default folder is `~/.local/share/myteam-staging-data`. Use encrypted storage. For a different folder, use `--output` with an existing folder you own, mode 0700, outside Git. From the repository root, run:
 
@@ -55,6 +59,8 @@ Check `sudo /usr/local/sbin/myteam-release status`. Wait for the load, migration
 
 An interruption can hide a commit. A deploy of the displayed ID or a newer release keeps the database that survived. A rollback changes the release only.
 
-The manager sets `Loaded data: yes` before the load, even if the load later fails. The next seed runs the installed cleanup service to empty all public tables except migration history. Cleanup commits before the current release seeds in a separate transaction. The manager clears the marker after seed and health succeed or after an approved reset. If cleanup, seed or health fails, retry `seed`. A deploy after a failed seed warns the owner and can start with empty tables. It preserves the marker and the next seed repeats cleanup.
+The manager records `loaded` before each load. If `data-status` shows `Loaded data: yes`, the next seed runs the installed cleanup service to empty all public tables except migration history. An empty or unknown marker also requires cleanup.
+
+After cleanup commits, the manager records `cleaned` before seeding. If `data-status` shows `Loaded data: cleaned, seed needed`, retry `seed` during seed maintenance or deploy the displayed ID or a newer release. Deploy runs migrations, seeds the selected release and checks web health. A failure keeps maintenance active and preserves `cleaned` for retry. The manager clears the marker after seed and health succeed or after an approved reset.
 
 The manager records the current release's contract migrations before the load. It keeps all earlier contract records. The file can have an older migration history. The loader checks its names and checksums against the current release. The manager runs pending migrations before it starts web. Only the approved database reset clears the contract records.

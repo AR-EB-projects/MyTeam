@@ -560,6 +560,7 @@ class ReleaseTests(unittest.TestCase):
             self.manager.deploy(version)
         self.load(self.data_file())
         marker = self.base / "loaded-data"
+        self.assertEqual(marker.read_text(), "loaded")
         self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
         self.manager.rollback(A)
         self.assertEqual(self.manager.pointer("current"), A)
@@ -575,29 +576,74 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(self.manager, "run", fail_cleanup):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.manager.seed()
-        self.assertTrue(marker.exists())
+        self.assertEqual(marker.read_text(), "loaded")
         self.assertFalse(self.seeded)
         self.assertTrue(self.manager.maintenance())
         self.fail_seed = True
         with self.assertRaises(subprocess.CalledProcessError):
             self.manager.seed()
-        self.assertTrue(marker.exists())
-        with redirect_stdout(io.StringIO()) as output:
+        self.assertEqual(marker.read_text(), "cleaned")
+        with patch("builtins.print") as output:
+            release.dispatch(self.manager, ["data-status"])
+        output.assert_any_call("Loaded data: cleaned, seed needed.")
+        with self.assertRaises(subprocess.CalledProcessError):
             self.manager.deploy(A)
-        self.assertIn("Seed did not complete", output.getvalue())
-        self.assertTrue(marker.exists())
+        self.assertEqual(marker.read_text(), "cleaned")
+        self.assertTrue(self.manager.maintenance())
+        self.assertIsNone(self.running)
         self.fail_seed = False
         self.bad.add(A)
         with self.assertRaisesRegex(release.Refusal, "Health failed"):
-            self.manager.seed()
-        self.assertTrue(marker.exists())
+            self.manager.deploy(A)
+        self.assertEqual(marker.read_text(), "cleaned")
+        self.assertTrue(self.manager.maintenance())
+        self.assertIsNone(self.running)
         self.bad.clear()
-        self.manager.seed()
-        self.assertEqual(self.calls.count(("/usr/bin/systemctl", "start", "myteam-staging-clean.service")), 3)
+        self.manager.deploy(A)
+        self.assertEqual(self.calls.count(("/usr/bin/systemctl", "start", "myteam-staging-clean.service")), 1)
         self.assertFalse(marker.exists())
+        self.assertFalse(self.manager.maintenance())
         self.assertTrue(self.seeded)
         self.assertLess(self.calls.index(("/usr/bin/systemctl", "start", "myteam-staging-clean.service")),
                         self.calls.index(("/usr/bin/systemctl", "start", "myteam-staging-seed.service")))
+
+    def test_deploy_seeds_selected_release_after_cleanup(self):
+        self.upload(A)
+        self.manager.deploy(A)
+        self.load(self.data_file())
+        self.fail_seed = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.manager.seed()
+        self.upload(B)
+        self.fail_seed = False
+        self.calls.clear()
+
+        def check_seed(*args, **kwargs):
+            if args[-2:] == ("start", "myteam-staging-seed.service"):
+                self.assertEqual(self.manager.pointer("current"), B)
+                self.assertEqual(self.migrations[-1], B)
+                self.assertEqual(self.manager.loaded.read_text(), "cleaned")
+            return self.run_command(*args, **kwargs)
+
+        with patch.object(self.manager, "run", check_seed):
+            self.manager.deploy(B)
+        self.assertTrue(self.seeded)
+        self.assertEqual(self.running, B)
+        self.assertFalse(self.manager.loaded.exists())
+        self.assertFalse(self.manager.maintenance())
+
+    def test_legacy_and_unknown_markers_need_cleanup(self):
+        self.upload(A)
+        self.manager.deploy(A)
+        for value in ("", "unknown"):
+            self.manager.loaded.write_text(value)
+            with patch("builtins.print") as output:
+                release.dispatch(self.manager, ["data-status"])
+            output.assert_any_call("Loaded data: yes.")
+            self.calls.clear()
+            self.manager.seed()
+            self.assertIn(("/usr/bin/systemctl", "start", "myteam-staging-clean.service"), self.calls)
+            self.assertFalse(self.manager.loaded.exists())
 
     def test_load_contracts_and_failed_copy(self):
         self.upload(A, marker=True)

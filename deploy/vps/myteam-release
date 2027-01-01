@@ -345,6 +345,21 @@ class Releases:
         self.flag.unlink()
         sync_directory(self.base)
 
+    def data_marker(self):
+        if not self.loaded.exists():
+            return None
+        return "cleaned" if self.loaded.read_bytes() == b"cleaned" else "loaded"
+
+    def mark_data(self, word):
+        temporary = self.base / ".loaded-data.new"
+        temporary.unlink(missing_ok=True)
+        with os.fdopen(os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as output:
+            output.write(word)
+            output.flush()
+            os.fsync(output.fileno())
+        temporary.replace(self.loaded)
+        sync_directory(self.base)
+
     def remove_release(self, release_id):
         # Revoke rollback eligibility before deleting any release files.
         record = self.success / release_id
@@ -507,16 +522,23 @@ class Releases:
     def activate(self, release_id, state, contract):
         old = state["current"]
         self.switch("current", release_id)
+        seed_needed = self.data_marker() == "cleaned"
+        if seed_needed:
+            self.systemctl("start", "myteam-staging-seed.service")
         if self.trial(release_id, "restart"):
             (self.success / release_id).touch(mode=0o600)
             sync_directory(self.success)
             if old != release_id:
                 self.switch("previous", old)
+            if seed_needed:
+                self.loaded.unlink()
             self.clear_maintenance()
             print(f"Staging active: {release_id}.")
             return
         self.stop_trial()
         self.restore(state)
+        if seed_needed:
+            raise Refusal("Health failed after seed. Staging stopped.")
         if contract:
             raise Refusal("Health failed. Contract migration prevents switch back. Staging stopped.")
         if old is None:
@@ -563,7 +585,7 @@ class Releases:
         state = self.begin(release_id)
         pending = self.maintenance()
         require(not pending or not pending["candidate"] or release_id >= pending["candidate"], "Resume the interrupted release ID or deploy a newer ID.")
-        if pending and pending["operation"] == "seed":
+        if pending and pending["operation"] == "seed" and self.data_marker() != "cleaned":
             print("Seed did not complete. Check the synthetic data after deploy.")
         if not (pending and pending["candidate"] == release_id):
             require(not (self.success / release_id).is_file(), "Release ID is already healthy. Run status or rollback with this ID.")
@@ -688,9 +710,7 @@ class Releases:
             state = self.begin(current)
             state["operation"] = "load-data"
             self.set_maintenance(state)
-            if not self.loaded.exists():
-                os.close(os.open(self.loaded, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-            sync_directory(self.base)
+            self.mark_data("loaded")
             self.stop_trial()
             failed = None
             try:
@@ -724,8 +744,9 @@ class Releases:
         state["operation"] = "seed"
         self.set_maintenance(state)
         self.stop_trial()
-        if self.loaded.exists():
+        if self.data_marker() == "loaded":
             self.systemctl("start", CLEAN_UNIT)
+            self.mark_data("cleaned")
         self.systemctl("start", "myteam-staging-seed.service")
         self.finish_data(current, "seed")
         self.loaded.unlink(missing_ok=True)
@@ -773,7 +794,8 @@ def dispatch(manager, args):
         if args[0] in {"deploy", "rollback", "seed", "reset", "load-data"}:
             manager.start_watcher()
         if args == ["data-status"]:
-            print(f"Loaded data: {'yes' if manager.loaded.exists() else 'no'}.")
+            status = {None: "no", "loaded": "yes", "cleaned": "cleaned, seed needed"}
+            print(f"Loaded data: {status[manager.data_marker()]}.")
         elif args == ["status"]:
             print(f"Staging current: {manager.pointer('current') or 'none'}; previous: {manager.pointer('previous') or 'none'}.")
             state = manager.maintenance()

@@ -261,7 +261,7 @@ sudo /usr/local/sbin/myteam-release check &&
 sudo /usr/local/sbin/myteam-release status
 ```
 
-Only root can run `myteam-release load-data FILE`. Keep the load and cleanup units disabled. The manager starts them on demand. Use `sudo /usr/local/sbin/myteam-release data-status` to check whether the next seed needs cleanup.
+Only root can run `myteam-release load-data FILE`. Keep the load and cleanup units disabled. The manager starts them on demand. Use `sudo /usr/local/sbin/myteam-release data-status` to check the marker. `yes` means cleanup is due, `cleaned, seed needed` means cleanup committed and `no` means the marker is absent.
 
 ### 9. Install the HTTP site and certificate
 
@@ -384,7 +384,7 @@ Check `ssh deploy@staging.myteam7.com status`. The persistent maintenance record
 
 - If status shows `Maintenance operation: reset.`, repeat `reset`. Keep deployments paused until reset succeeds.
 - If status shows `Maintenance operation: load-data.`, wait for the load and migration units to finish. Follow the [data recovery steps](staging-data.md). Check the data after recovery.
-- If status shows `Maintenance operation: seed.`, wait for cleanup and seed to finish and retry `seed`. If it fails again, deploy the displayed ID or use the standard recovery below. Deploy of the displayed or a newer ID warns that seed did not complete. The database may be empty after cleanup. Deploy preserves the marker so the next seed repeats cleanup.
+- If status shows `Maintenance operation: seed.`, wait for cleanup and seed to finish and retry `seed`. You can also deploy the displayed ID or a newer release. With `cleaned, seed needed`, deploy runs migrations and seeds the selected release before starting web. Seed or health failure keeps maintenance active and the marker intact. Retry deploy during deploy maintenance. With `yes`, deploy warns and keeps the marker for cleanup on the next seed.
 - Retry the pending upload or `deploy <id>`. If upload says the ID exists, deploy that ID. For a rejected archive or a refused release, obtain separate approval to remove that pending ID only. Use `sudo flock -n /srv/myteam/staging/lock rm -r -- /srv/myteam/staging/uploads/<id>` (substitute the actual ID).
 - After maintenance starts, wait for the migration or seed unit to finish. Deploy the displayed maintenance ID or upload and deploy a newer ID. Prisma runs `migrate deploy` again. It skips applied migrations and refuses after a failed migration.
 - If retry fails, use the standard synthetic-data recovery below. Never remove the maintenance flag to force a start.
