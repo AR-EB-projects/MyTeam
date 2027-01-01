@@ -190,7 +190,16 @@ class Rules(unittest.TestCase):
         self.assertIn("web, migration, seed, load and cleanup units are inactive", staging)
         self.assertNotIn("updated seed before", staging)
         self.assertIn("myteam-release data-status", data)
-        self.assertIn("after seed and health succeed", data)
+        self.assertIn(
+            "If status shows `Maintenance operation: seed.` and `data-status` shows `Loaded data: yes`, "
+            "cleanup is unconfirmed. Web stays stopped. The manager refuses deploy, rollback and new loads.",
+            data,
+        )
+        self.assertIn(
+            "After seed and health succeed, the manager removes the marker and syncs its directory "
+            "before clearing maintenance.",
+            data,
+        )
 
     def test_owner_deletes_the_transferred_file(self):
         guide = (copy.ROOT / "docs/staging-data.md").read_text()
