@@ -16,10 +16,15 @@ $$;
 CREATE FUNCTION pg_temp.ids(v uuid[]) RETURNS uuid[] LANGUAGE sql STABLE STRICT AS $$
  SELECT ARRAY(SELECT pg_temp.id(x) FROM unnest(v) x)
 $$;
+CREATE FUNCTION pg_temp.actor_id(s text) RETURNS text LANGUAGE sql STABLE STRICT AS $$
+ SELECT pg_temp.id(CASE WHEN s ~* '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
+              THEN s::uuid ELSE md5(s)::uuid END)::text
+$$;
 CREATE FUNCTION pg_temp.actor(s text) RETURNS text LANGUAGE sql STABLE STRICT AS $$
- SELECT CASE WHEN s ~* '^[a-f0-9-]{36}$' THEN pg_temp.id(s::uuid)::text
-   WHEN s ~* '^coach-group:[a-f0-9-]{36}$' THEN 'coach-group:'||pg_temp.id(substr(s,13)::uuid)
-   ELSE pg_temp.id(md5(s)::uuid)::text END
+ SELECT CASE WHEN s IN ('env-admin','migration') THEN s
+   WHEN s ~* '^coach-group:[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
+     THEN 'coach-group:'||pg_temp.actor_id(substr(s,13))
+   ELSE pg_temp.actor_id(s) END
 $$;
 CREATE FUNCTION pg_temp.remap(s text) RETURNS text LANGUAGE plpgsql STABLE STRICT AS $$
 DECLARE v text;
@@ -34,30 +39,51 @@ CREATE FUNCTION pg_temp.birthday(d date, player uuid) RETURNS date LANGUAGE sql 
    pg_temp.number(player::text)::bigint % (days-1)) % days)::int
  FROM (SELECT (date_trunc('year',d)+interval '1 year')::date-date_trunc('year',d)::date days) y
 $$;
-CREATE FUNCTION pg_temp.person(s text) RETURNS text LANGUAGE plpgsql STABLE STRICT AS $$
+-- Reserve source names before assigning a unique name to each original identity.
+CREATE FUNCTION pg_temp.candidate(s text, person_id uuid, attempt int) RETURNS text LANGUAGE plpgsql STABLE AS $$
 DECLARE
- n text := pg_temp.number(trim(s));
- first_names text[] := ARRAY['Ива','Лия','Иво','Ана','Яна','Петър','Мария','Иван','Стефан','Никола','Даниела','Борислав','Екатерина'];
- last_names text[] := ARRAY['Фиктов','Пробнов','Демов','Мнимов','Макетов','Измислов','Тестов','Сценариев'];
- middle_names text[] := ARRAY['Фиктин','Пробинов','Деминов','Мниминов','Макетинов','Сценариев'];
+ n text := pg_temp.number(person_id::text||':'||attempt);
+ short_names text[] := ARRAY['Ива','Лия','Иво','Ана','Яна','Ема','Мия','Ева','Дея','Ясен','Жана','Лора','Вера','Мила','Рая','Крис'];
+ first_names text[] := ARRAY['Петър','Мария','Иван','Стефан','Никола','Даниела','Борислав','Екатерина','Радостин','Теодора','Димитър','Александра','Кристина','Васил','Михаил','Антония','Виктор','Симона','Росица','Калоян','Георги','Антон','Валентин','Елена'];
+ stems text[] := ARRAY['Фикт','Проб','Дем','Мним','Макет','Измисл','Тест','Сценар','Приказ','Игров','Сънов','Образ'];
+ endings text[] := ARRAY['анов','ев','инов','унов','илов','янов','иновски','овски','арев','енов','исов','иров'];
+ middle_names text[] := ARRAY['Фиктин','Пробинов','Деминов','Мниминов','Макетинов','Сценариев','Тестинов','Измислиев'];
  first_name text;
- last_name text := last_names[1+substr(n,5,3)::int%8];
+ last_name text;
 BEGIN
  IF current_setting('myteam.verify')='on' THEN
-   IF split_part(s,' ',1)=ANY(first_names) AND split_part(s,' ',-1)=ANY(last_names)
-     AND (array_length(string_to_array(s,' '),1)=2 OR
-       (array_length(string_to_array(s,' '),1)=3 AND split_part(s,' ',2)=ANY(middle_names))) THEN
+   IF (split_part(s,' ',1)=ANY(short_names) OR split_part(s,' ',1)=ANY(first_names))
+      AND EXISTS (SELECT FROM unnest(stems) a, unnest(endings) b WHERE a||b=split_part(s,' ',-1))
+      AND (array_length(string_to_array(s,' '),1)=2 OR
+           (array_length(string_to_array(s,' '),1)=3 AND split_part(s,' ',2)=ANY(middle_names))) THEN
      RETURN s;
    END IF;
-   RAISE EXCEPTION 'Invalid name';
+   RETURN NULL;
  END IF;
- IF length(s)<12 THEN first_name := first_names[1+substr(n,1,3)::int%5];
- ELSIF length(s)<18 THEN first_name := first_names[6+substr(n,1,3)::int%5];
- ELSE first_name := first_names[11+substr(n,1,3)::int%3]; END IF;
+ IF length(s)<12 THEN first_name := short_names[1+substr(n,1,3)::int%cardinality(short_names)];
+ ELSE first_name := first_names[1+substr(n,1,3)::int%cardinality(first_names)]; END IF;
+ last_name := stems[1+substr(n,4,3)::int%cardinality(stems)]||endings[1+substr(n,7,3)::int%cardinality(endings)];
  IF length(s)>18 THEN
-   RETURN first_name||' '||middle_names[1+substr(n,9,3)::int%6]||' '||last_name;
+   RETURN first_name||' '||middle_names[1+substr(n,10,3)::int%cardinality(middle_names)]||' '||last_name;
  END IF;
  RETURN first_name||' '||last_name;
+END $$;
+CREATE FUNCTION pg_temp.person(s text, person_id uuid) RETURNS text LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+ result text;
+BEGIN
+ IF s IS NULL THEN RETURN NULL; END IF;
+ IF current_setting('myteam.verify')='on' THEN RETURN pg_temp.candidate(s,NULL,0); END IF;
+ SELECT name INTO result FROM pg_temp.names WHERE original=person_id;
+ IF FOUND THEN RETURN result; END IF;
+ FOR attempt IN 0..999 LOOP
+   result := pg_temp.candidate(s,person_id,attempt);
+   IF NOT EXISTS (SELECT FROM pg_temp.reserved WHERE value=lower(result)) THEN
+     INSERT INTO pg_temp.names VALUES(person_id,result) ON CONFLICT DO NOTHING;
+     IF FOUND THEN RETURN result; END IF;
+   END IF;
+ END LOOP;
+ RAISE EXCEPTION 'No available name';
 END $$;
 -- Put a unique JPEG comment immediately after SOI. Each club can have many image rows.
 CREATE FUNCTION pg_temp.picture(v uuid, data bytea) RETURNS bytea LANGUAGE sql STABLE STRICT AS $$
@@ -68,6 +94,11 @@ CREATE FUNCTION pg_temp.checked(s text, pattern text) RETURNS text LANGUAGE plpg
 BEGIN
  IF s !~ ('^('||pattern||')$') THEN RAISE EXCEPTION 'Invalid structured field'; END IF;
  RETURN s;
+END $$;
+CREATE FUNCTION pg_temp.demo_text(s text, identity text) RETURNS text LANGUAGE plpgsql STABLE STRICT AS $$
+BEGIN
+ IF current_setting('myteam.verify')='on' THEN RETURN pg_temp.checked(s,'Демо [a-f0-9]{12}'); END IF;
+ RETURN 'Демо '||pg_temp.code(identity);
 END $$;
 CREATE FUNCTION pg_temp.dates(v jsonb, pattern text) RETURNS jsonb LANGUAGE sql IMMUTABLE STRICT AS $$
  SELECT coalesce(jsonb_agg(pg_temp.checked(d,pattern)),'[]')
@@ -84,9 +115,9 @@ CREATE FUNCTION pg_temp.activity(v jsonb) RETURNS jsonb LANGUAGE sql STABLE STRI
    CASE WHEN x->'billingStart'='true' THEN '{"billingStart":true}'::jsonb ELSE '{}'::jsonb END),'[]') END
  FROM jsonb_array_elements(nullif(v,'null')) x
 $$;
-CREATE FUNCTION pg_temp.report(v jsonb, rowdata jsonb) RETURNS jsonb LANGUAGE sql STABLE STRICT AS $$
+CREATE FUNCTION pg_temp.report(v jsonb, rowdata jsonb) RETURNS jsonb LANGUAGE sql VOLATILE STRICT AS $$
  SELECT jsonb_build_object('id', pg_temp.id((rowdata->>'id')::uuid),
-   'fullName',pg_temp.person(v->>'fullName'), 'teamGroup',(v->>'teamGroup')::int,
+   'fullName',pg_temp.person(v->>'fullName',(rowdata->>'id')::uuid), 'teamGroup',(v->>'teamGroup')::int,
    'isActive',false,'isDeleted',true,'reportActivity',pg_temp.activity(v->'reportActivity'),
    'paymentAmount',NULL,'firstBillingMonth',(v->>'firstBillingMonth')::timestamptz,
    'paymentWorkflow',(v->>'paymentWorkflow')::public.payment_workflow,
@@ -117,14 +148,15 @@ BEGIN
    IF section#>>'{drawing,layout,background,src}' IS NOT NULL THEN
      image := split_part(section#>>'{drawing,layout,background,src}','/',8)::uuid;
      result := jsonb_set(result,ARRAY['sections',idx::text,'drawing'],jsonb_build_object(
-      'sourceId', pg_temp.id((section#>>'{drawing,sourceId}')::uuid), 'title','Демо',
+      'sourceId', pg_temp.id((section#>>'{drawing,sourceId}')::uuid),
+      'title',pg_temp.demo_text(coalesce(section#>>'{drawing,title}',''),rowdata->>'id'),
       'layout', pg_temp.layout((rowdata->>'club_id')::uuid,image)));
    END IF;
    idx := idx+1;
  END LOOP;
  RETURN result;
 END $$;
-CREATE FUNCTION pg_temp.rebuild(kind text, v jsonb, rowdata jsonb) RETURNS jsonb LANGUAGE plpgsql STABLE STRICT AS $$
+CREATE FUNCTION pg_temp.rebuild(kind text, v jsonb, rowdata jsonb) RETURNS jsonb LANGUAGE plpgsql VOLATILE STRICT AS $$
 BEGIN
  CASE kind
  WHEN 'times' THEN RETURN (SELECT coalesce(jsonb_object_agg(pg_temp.checked(d,'DATE_PATTERN'),
@@ -143,7 +175,7 @@ BEGIN
  WHEN 'paid' THEN RETURN (SELECT coalesce(jsonb_agg(to_char(x::timestamptz,'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),'[]')
    FROM jsonb_array_elements_text(v) x WHERE x ~ '^DATE_PATTERNT[0-9:.]+Z$');
  WHEN 'request' THEN RETURN jsonb_build_object('months',pg_temp.dates(v->'months','MONTH_PATTERN'),
-   'paidOn',rowdata->>'paid_on','note',CASE WHEN rowdata->>'note' IS NOT NULL THEN 'Демо' END,
+   'paidOn',rowdata->>'paid_on','note',CASE WHEN current_setting('myteam.verify')='on' THEN rowdata->>'note' WHEN rowdata->>'note' IS NOT NULL THEN 'Демо '||pg_temp.code(rowdata->>'id') END,
    'expectedTotal',((rowdata->>'total')::numeric(14,2))::text);
  WHEN 'details' THEN RETURN jsonb_strip_nulls(jsonb_build_object(
    'paymentId',pg_temp.id((v->>'paymentId')::uuid),'months',pg_temp.dates(v->'months','MONTH_PATTERN'),
@@ -151,7 +183,7 @@ BEGIN
    'amount',((v->>'amount')::numeric(14,2))::text,'effectiveMonth',pg_temp.checked(v->>'effectiveMonth','MONTH_PATTERN'),
    'oldAmount',((v->>'oldAmount')::numeric(14,2))::text,'newAmount',((v->>'newAmount')::numeric(14,2))::text,
    'expectedTotal',((v->>'expectedTotal')::numeric(14,2))::text,
-   'note',CASE WHEN v->>'note' IS NOT NULL THEN 'Демо' END,
+   'note',pg_temp.demo_text(v->>'note',rowdata->>'id'),
    'billingMode',pg_temp.checked(v->>'billingMode','monthly|yearly|lifetime'),
    'kind',pg_temp.checked(v->>'kind','trial|contract'),
    'enabled',(v->>'enabled')::boolean,'cancelledAt',(v->>'cancelledAt')::timestamptz,
@@ -170,4 +202,12 @@ BEGIN
  WHEN 'document' THEN RETURN pg_temp.document(v,rowdata);
  ELSE RAISE EXCEPTION 'Unknown JSON handler';
  END CASE;
+END $$;
+
+-- Isolate a malformed JSON row without returning the database error or its contents.
+CREATE FUNCTION pg_temp.try_json(kind text, v jsonb, rowdata jsonb) RETURNS jsonb LANGUAGE plpgsql VOLATILE STRICT AS $$
+BEGIN
+ RETURN pg_temp.rebuild(kind,v,rowdata);
+EXCEPTION WHEN OTHERS THEN
+ RETURN NULL;
 END $$;

@@ -17,7 +17,7 @@
     "body": ["text", "text"],
     "club_id": ["uuid", "id"],
     "coach_group_id": ["uuid", "id"],
-    "id": ["text", "text-id"],
+    "id": ["text", "notification-id"],
     "image_public_id": ["text", "null"],
     "image_url": ["text", "null"],
     "player_id": ["uuid", "id"],
@@ -562,11 +562,11 @@
     "paid_at": ["timestamptz(6)", "keep"],
     "paid_for": ["timestamptz(6)", "keep"],
     "player_id": ["uuid", "id"],
-    "recorded_by": ["text", "actor"]
+    "recorded_by": ["text", "recorder"]
   },
   "payment_waivers": {
     "created_at": ["timestamptz(6)", "keep"],
-    "created_by": ["text", "actor"],
+    "created_by": ["text", "waiver"],
     "id": ["uuid", "id"],
     "player_id": ["uuid", "id"],
     "reason": ["text", "text"],

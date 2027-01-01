@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 """Exercise the full copy pipeline with local migrations and synthetic data."""
+from concurrent.futures import ProcessPoolExecutor
 import json
 from pathlib import Path
 import secrets
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import time
 import uuid
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -248,32 +250,91 @@ def role_test(container, output, ids, markers):
         copy.require(value.lower() not in data and value.encode().hex() not in data)
 
 
-def main():
+def realistic(db, key):
+    fixture = (copy.HERE / 'realistic.sql').read_text().replace("FIXTURE_JPEG", copy.JPEG.hex())
+    result = copy.sql(db, f"""SET myteam.key='{key}'; SET myteam.verify='off';
+        {copy.functions()} {fixture}
+        SELECT count(*) FROM roster r JOIN players p ON p.id=r.player
+        WHERE n=1 AND i IN (1,2) AND p.full_name=pg_temp.candidate(p.full_name,p.id,0)""")
+    copy.require(result.strip() == "2")
+
+
+def check_realistic(db):
+    checks = {
+        "optional times": ("SELECT count(*) FROM clubs WHERE training_time IS NULL", "2"),
+        "distinct names": ("SELECT count(*), count(DISTINCT full_name), count(DISTINCT club_id) FROM players", "300|300|3"),
+        "payment recorders": ("""SELECT count(DISTINCT recorded_by),count(*) FROM payment_logs
+            WHERE recorded_by IN ('admin','member','irispay')""", "3|300"),
+        "club and team scopes": ("""SELECT count(*) FROM training_sessions
+            WHERE scope_key IN ('club','team_group:2015')""", "6"),
+        "private documents": ("""SELECT count(*) FROM training_plan_documents
+            WHERE origin_key='private' AND owner_id LIKE 'coach-group:%'""", "3"),
+        "coach actors": ("""SELECT count(*) FROM training_notes WHERE created_by_user_id LIKE 'coach-group:%'""", "6"),
+        "waiver roles": ("SELECT count(DISTINCT created_by) FROM payment_waivers WHERE created_by IN ('admin','coach')", "2"),
+        "legacy job": ("SELECT count(*) FROM cron_job_runs WHERE job_name='monthly_status_rollover'", "1"),
+        "birthday IDs": ("""SELECT count(*) FROM admin_notifications
+            WHERE id='weekly-birthdays:'||coach_group_id||':2026-03-02'
+            OR id='daily-birthdays:club:'||club_id||':2026-03-02'""", "6"),
+        "deleted recipients": ("SELECT count(*) FROM sent_message_recipients WHERE player_id IS NULL AND player_name <> ''", "3"),
+    }
+    results = copy.sql(db, ";\n".join(query for query, _ in checks.values()) + ";").splitlines()
+    copy.require(len(results) == len(checks))
+    for (label, (_, expected)), actual in zip(checks.items(), results):
+        if actual != expected:
+            raise copy.Refusal("Realistic check failed " + label)
+
+
+def exercise(kind):
     start = time.monotonic()
     label = "myteam.restore.run=" + secrets.token_hex(24)
     with tempfile.TemporaryDirectory(dir=copy.restore.runtime()) as path:
         folder = Path(path)
         with copy.restore.container("synthetic", copy.restore.IMAGE, label) as db:
             migrate(db)
-            ids, markers, repair = plant(db)
-            try:
-                copy.transform(db, secrets.token_hex(32))
-            except ValueError:
-                print("Restricted fields refused")
+            key = copy.new_key()
+            if kind == "realistic":
+                realistic(db, key)
             else:
-                raise ValueError("Invalid text accepted")
-            copy.sql(db, "BEGIN; SET LOCAL session_replication_role=replica;\n" + "\n".join(repair) + "\nCOMMIT;")
+                ids, markers, repair = plant(db)
+                try:
+                    copy.transform(db, key)
+                except copy.Refusal as error:
+                    copy.require("Source check failed" in str(error) and "training_time time" in str(error))
+                    copy.require("payment_logs.recorded_by recorder 1" in str(error))
+                    copy.require(all(marker not in str(error) for marker in markers))
+                    print("Restricted fields refused")
+                else:
+                    raise ValueError("Invalid text accepted")
+                copy.sql(db, "BEGIN; SET LOCAL session_replication_role=replica;\n" + "\n".join(repair) + "\nCOMMIT;")
             source = folder / "source.dump"
             copy.dump(db, source)
-            print("Synthetic database", round(time.monotonic()-start, 1))
-            output, counts = copy.make_copy(source, folder)
-            print("Checked copy", len(counts), "tables", round(time.monotonic()-start, 1))
-            role_test(db, output, ids, markers)
-            print("Role and leak checks", round(time.monotonic()-start, 1))
+            print(kind, "synthetic database", round(time.monotonic()-start, 1), flush=True)
+            verify = copy.verify
+
+            def checked_copy(container, *args):
+                verify(container, *args)
+                if kind == "realistic":
+                    check_realistic(container)
+
+            with patch.object(copy, "new_key", return_value=key), patch.object(copy, "verify", checked_copy):
+                output, counts = copy.make_copy(source, folder)
+            print(kind, "checked copy", len(counts), "tables", round(time.monotonic()-start, 1), flush=True)
+            if kind == "markers":
+                role_test(db, output, ids, markers)
+            print(kind, "checks", round(time.monotonic()-start, 1), flush=True)
+
+
+def main():
+    start = time.monotonic()
+    with ProcessPoolExecutor(max_workers=2) as pool:
+        list(pool.map(exercise, ("markers", "realistic")))
+    print("Both rehearsals", round(time.monotonic()-start, 1))
 
 
 if __name__ == "__main__":
     try:
         main()
+    except copy.Refusal as error:
+        sys.exit(str(error))
     except (Exception, KeyboardInterrupt):
         sys.exit("Rehearsal failed")

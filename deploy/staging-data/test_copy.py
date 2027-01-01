@@ -93,6 +93,66 @@ class Rules(unittest.TestCase):
         with self.assertRaises(ValueError):
             copy.expression("players", "full_name", "text", "unknown")
 
+    def test_overlap_domains_and_uuids(self):
+        queries = dict(copy.fingerprint_queries())
+        for rule in ("jersey", "scope", "origin", "color", "job", "actor", "owner", "order", "recorder"):
+            self.assertTrue(copy.EXEMPT[rule])
+            matching = [sql for label, sql in queries.items() if label.endswith(" " + rule)]
+            self.assertTrue(matching)
+            for sql in matching:
+                self.assertIn("regexp_matches", sql)
+                self.assertNotIn("pg_temp.token(lower(s))", sql)
+        for rule in ("phone", "card", "name", "player", "code", "text", "partner", "name-key"):
+            self.assertNotIn(rule, copy.EXEMPT)
+            for label, sql in queries.items():
+                if label.endswith(" " + rule):
+                    self.assertIn("pg_temp.token(lower(s))", sql)
+        self.assertIn("regexp_matches", queries["sent_messages.club_ids ids"])
+        self.assertNotIn("lower(s)", queries["sent_messages.club_ids ids"])
+        self.assertIn("fullName", queries["player_report_archives.report json:report"])
+        self.assertIn("lower(s)", queries["training_plans.creator_name name"])
+
+    def test_all_refusals_are_counted_without_data(self):
+        for source in (True, False):
+            labels = [label for label, _ in copy.validate(source)]
+            expected = {"payment_logs.recorded_by recorder": 4, "player_report_archives.report json:report": 2}
+            totals = [expected.get(label, 0) for label in labels]
+            with patch.object(copy, "sql", return_value=json.dumps(totals)):
+                self.assertEqual(copy.failures("db", "key", source), expected)
+        labels = list(dict(copy.fingerprint_queries()))
+        scope = labels.index("training_sessions.scope_key scope")
+        name = labels.index("players.full_name name")
+        rows = f"{scope}|(0,1)|a\n{scope}|(0,1)|b\n{scope}|(0,2)|b\n{name}|(0,1)|a\n{name}|(0,3)|c"
+        with patch.object(copy, "inspect"), patch.object(copy, "failures", return_value=expected), \
+                patch.object(copy, "sql", return_value=rows), self.assertRaises(copy.Refusal) as error:
+            copy.verify("db", "key", {"a", "b"}, {})
+        self.assertEqual(str(error.exception).splitlines(), [
+            "Output check failed", "payment_logs.recorded_by recorder 4",
+            "player_report_archives.report json:report 2", "training_sessions.scope_key scope overlap 2",
+            "players.full_name name overlap 1"])
+
+    def test_writer_formats(self):
+        self.assertEqual(copy.pattern("payment_logs", "recorder"), "admin|member|irispay")
+        self.assertEqual(copy.pattern("payment_waivers", "waiver"), "admin|coach")
+        for rule in ("owner", "actor"):
+            self.assertIn("coach-group:", copy.invalid("t", "c", rule))
+        self.assertRegex("monthly_status_rollover", "^" + copy.PATTERNS["job"] + "$")
+        self.assertIn("training_attendance", copy.FIXED["notification"])
+        self.assertIn("competition_registration", copy.FIXED["notification"])
+        self.assertIn("training_registration", copy.FIXED["notification"])
+        self.assertIn("weekly_birthdays", copy.FIXED["notification"])
+        self.assertIn("daily_birthdays", copy.FIXED["notification"])
+        self.assertEqual(copy.expression("clubs", "training_time", "text", "time"), "nullif(\"training_time\", '')")
+        self.assertEqual(copy.expression("club_matches", "match_time", "text", "time"), '"match_time"')
+        self.assertIn("birthdays", copy.invalid("admin_notifications", "id", "notification-id"))
+
+    def test_name_identity_and_reservations(self):
+        self.assertIn("coalesce(player_id, id)", copy.expression("sent_message_recipients", "player_name", "text", "player"))
+        self.assertIn("fullName", copy.name_tables())
+        self.assertIn("name text UNIQUE", copy.name_tables())
+        self.assertIn("pg_temp.reserved", copy.functions())
+        self.assertIn("pg_temp.person(full_name,id)", (copy.HERE / "copydata.py").read_text())
+
     def test_logins(self):
         accounts = dict(copy.logins())
         self.assertEqual(set(accounts), {"admin", "coach"})
@@ -114,16 +174,16 @@ class Rules(unittest.TestCase):
             self.assertTrue(document[int(line[:10]):].startswith(f"{index} 0 obj".encode()))
 
     def test_bad_migration(self):
-        columns = json.dumps(schema(self.text))
         for rows in ([], [["extra", "bad"]], list(copy.migrations().items())[:-1]):
-            with patch.object(copy, "sql", side_effect=[columns, json.dumps(rows)]), self.assertRaises(ValueError):
+            with patch.object(copy, "sql", return_value=json.dumps(rows) + "\n0\n{}\n0"), \
+                    self.assertRaisesRegex(ValueError, "Release production or use the commit of production"):
                 copy.inspect("db")
 
     def test_refuse_unvalidated_constraints(self):
         columns = json.dumps(schema(self.text))
         applied = json.dumps(list(copy.migrations().items()))
-        for counts in (["1"], ["0", "1"]):
-            with patch.object(copy, "sql", side_effect=[columns, applied, *counts]), self.assertRaises(ValueError):
+        for responses in ([applied, "1", columns, "0"], [applied, "0", columns, "1"]):
+            with patch.object(copy, "sql", return_value="\n".join(responses)), self.assertRaises(ValueError):
                 copy.inspect("db")
 
     def test_sql_errors_are_quiet(self):
@@ -145,8 +205,8 @@ class Rules(unittest.TestCase):
             download.assert_called_once_with(api, newest.return_value, "folder", unlock.return_value)
 
     def test_final_refusals(self):
-        for receipt, hashes in (({}, set()), ({"clubs": 1}, {"old"})):
-            with patch.object(copy, "inspect"), patch.object(copy, "sql"), \
+        for receipt, hashes in (({}, {}), ({"clubs": 1}, {"players.full_name name": 1})):
+            with patch.object(copy, "inspect"), patch.object(copy, "failures", return_value={}), \
                     patch.object(copy, "receipt", return_value=receipt), \
                     patch.object(copy, "fingerprints", return_value=hashes), self.assertRaises(ValueError):
                 copy.verify("db", "key", {"old"}, {"clubs": 1})
@@ -183,7 +243,18 @@ class Publication(unittest.TestCase):
     def test_unknown_option_is_quiet(self):
         with contextlib.redirect_stderr(io.StringIO()) as errors:
             self.assertEqual(make.run(["--marker"]), 1)
-        self.assertEqual(errors.getvalue(), "Staging copy failed\n")
+        self.assertEqual(errors.getvalue(), "Arguments failed\n")
+
+    def test_check_only_runs_copy_without_publication(self):
+        with patch.object(copy.restore, "runtime", return_value=self.path), \
+                patch.object(make, "fetch") as fetch, patch.object(make, "make_copy", return_value=(None, {})) as run, \
+                patch.object(make, "publish") as publish, contextlib.redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(make.run(self.argv + ["--check-only"]), 0)
+            run.assert_called_once_with(fetch.return_value, fetch.call_args.args[0])
+            publish.assert_not_called()
+            self.assertEqual(stdout.getvalue(), "Check passed\n")
+            self.assertEqual(list(self.path.iterdir()), [self.output])
+            self.assertEqual(list(self.output.iterdir()), [])
 
     def test_cleanup_precedes_publication(self):
         checked = self.path / "checked"
@@ -223,7 +294,8 @@ class Publication(unittest.TestCase):
                 stderr = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
                 self.assertEqual(make.run(self.argv), 1)
                 self.assertEqual(stdout.getvalue(), "")
-                self.assertEqual(stderr.getvalue(), "Staging copy failed\n")
+                self.assertRegex(stderr.getvalue(), r"^[A-Za-z ]+ failed\n$")
+                self.assertNotIn("marker", stderr.getvalue())
                 self.assertEqual(active, [])
                 self.assertEqual(list(self.path.iterdir()), [self.output])
                 self.assertEqual(list(self.output.iterdir()), [])

@@ -11,7 +11,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from copydata import make_copy, require, restore
+from copydata import Refusal, make_copy, require, restore, step
 
 
 def fetch(folder, identity, now):
@@ -50,30 +50,40 @@ def run(argv):
     parser = Parser(allow_abbrev=False)
     parser.add_argument("--identity", type=Path)
     parser.add_argument("--output", type=Path, default=Path.cwd())
+    parser.add_argument("--check-only", action="store_true")
+    stage = "Arguments"
     try:
         args = parser.parse_args(argv)
-        require(args.output.is_dir() and not args.output.is_symlink())
+        stage = "Output folder"
         now = datetime.now(timezone.utc)
         path = args.output / now.strftime("staging-data_%Y%m%dT%H%M%SZ.dump")
-        require(not path.exists() and not path.is_symlink())
+        if not args.check_only:
+            require(args.output.is_dir() and not args.output.is_symlink())
+            require(not path.exists() and not path.is_symlink())
         with restore.signals(restore.interrupt):
+            stage = "Temporary storage"
             temp = tempfile.TemporaryDirectory(dir=restore.runtime(), prefix="myteam-staging-")
             with temp as work:
-                source = fetch(Path(work), args.identity, now)
-                checked, counts = make_copy(source, Path(work))
+                source = step("Fetch and decrypt", fetch, Path(work), args.identity, now)
+                checked, counts = step("Copy", make_copy, source, Path(work))
+                stage = "Publication"
                 with restore.signals(restore.signal.SIG_IGN):
-                    publish(checked, path, temp.cleanup)
+                    if not args.check_only:
+                        publish(checked, path, temp.cleanup)
                     try:
                         for table, count in counts.items():
                             print(table, count)
-                        print(path, flush=True)
+                        print("Check passed" if args.check_only else path, flush=True)
                     except BaseException:
-                        path.unlink()
+                        if not args.check_only:
+                            path.unlink()
                         raise
         return 0
+    except Refusal as error:
+        print(error, file=sys.stderr)
     except (Exception, KeyboardInterrupt):
-        print("Staging copy failed", file=sys.stderr)
-        return 1
+        print(stage + " failed", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":
