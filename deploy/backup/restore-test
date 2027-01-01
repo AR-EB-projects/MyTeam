@@ -145,7 +145,8 @@ def cleanup(label):
                 error="Container cleanup failed")
 
 
-def restore(path, kind, image, label):
+@contextmanager
+def container(kind, image, label):
     name = "myteam-test-" + secrets.token_hex(12)
     try:
         command(["podman", "run", "--pull=never", "--network", "none", "--detach",
@@ -157,15 +158,24 @@ def restore(path, kind, image, label):
                 error=start_error)
         encoding = psql(name, "SHOW server_encoding", start_error)
         require(encoding.strip() == b"UTF8", f"{start_error}. Expected UTF8.")
-        with path.open("rb") as file:
-            command(["podman", "exec", "-i", name, "/bin/sh", "-ec", "cat > /tmp/backup.dump"],
-                    stdin=file, error=f"Copy failed: {kind}")
-        command(["podman", "exec", name, "pg_restore", "--exit-on-error", "--no-owner",
-                 "--no-privileges", "-h", "/tmp", "-U", "postgres", "-d", "postgres", "/tmp/backup.dump"],
-                error=f"Restore failed: {kind}")
-        inspect_database(name, kind)
+        yield name
     finally:
         cleanup(label)
+
+
+def load_dump(name, path, kind):
+    with path.open("rb") as file:
+        command(["podman", "exec", "-i", name, "/bin/sh", "-ec", "cat > /tmp/backup.dump"],
+                stdin=file, error=f"Copy failed: {kind}")
+    command(["podman", "exec", name, "pg_restore", "--exit-on-error", "--no-owner",
+             "--no-privileges", "-h", "/tmp", "-U", "postgres", "-d", "postgres", "/tmp/backup.dump"],
+            error=f"Restore failed: {kind}")
+
+
+def restore(path, kind, image, label):
+    with container(kind, image, label) as name:
+        load_dump(name, path, kind)
+        inspect_database(name, kind)
 
 
 def settings(path, paths):

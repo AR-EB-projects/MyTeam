@@ -1,0 +1,81 @@
+#!/usr/bin/python3 -I
+"""Publish a checked staging copy from the latest daily backup."""
+import argparse
+import ctypes
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from copydata import make_copy, require, restore
+
+
+def fetch(folder, identity, now):
+    config = restore.read(restore.HOME / "reader.json")
+    api = restore.authorize(config, "reader")
+    key = restore.unlock(identity or restore.HOME / "identity.age")
+    files = api.list_names(config["buckets"]["daily"])
+    latest = restore.newest(files, "daily", "myteam", now)
+    return restore.download(api, latest, folder, key)
+
+
+def publish(checked, destination, cleanup=None):
+    # A same-directory rename with RENAME_NOREPLACE prevents a concurrent overwrite.
+    fd, temporary = tempfile.mkstemp(dir=destination.parent, prefix=".staging-data-")
+    try:
+        with os.fdopen(fd, "wb") as file, checked.open("rb") as source:
+            os.fchmod(fd, 0o600)
+            shutil.copyfileobj(source, file)
+            file.flush()
+            os.fsync(fd)
+        if cleanup:
+            cleanup()
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+        require(rename(-100, os.fsencode(temporary), -100, os.fsencode(destination), 1) == 0)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError("Invalid arguments")
+
+
+def run(argv):
+    parser = Parser(allow_abbrev=False)
+    parser.add_argument("--identity", type=Path)
+    parser.add_argument("--output", type=Path, default=Path.cwd())
+    try:
+        args = parser.parse_args(argv)
+        require(args.output.is_dir() and not args.output.is_symlink())
+        now = datetime.now(timezone.utc)
+        path = args.output / now.strftime("staging-data_%Y%m%dT%H%M%SZ.dump")
+        require(not path.exists() and not path.is_symlink())
+        with restore.signals(restore.interrupt):
+            temp = tempfile.TemporaryDirectory(dir=restore.runtime(), prefix="myteam-staging-")
+            with temp as work:
+                source = fetch(Path(work), args.identity, now)
+                checked, counts = make_copy(source, Path(work))
+                with restore.signals(restore.signal.SIG_IGN):
+                    publish(checked, path, temp.cleanup)
+                    try:
+                        for table, count in counts.items():
+                            print(table, count)
+                        print(path, flush=True)
+                    except BaseException:
+                        path.unlink()
+                        raise
+        return 0
+    except (Exception, KeyboardInterrupt):
+        print("Staging copy failed", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    sys.exit(run(sys.argv[1:]))

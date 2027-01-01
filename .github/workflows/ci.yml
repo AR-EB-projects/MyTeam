@@ -49,6 +49,7 @@ jobs:
             sudo apt-get install -y age
           fi
           python3 -m unittest discover -s deploy/backup -p 'test_*.py'
+          python3 -m unittest discover -s deploy/staging-data -p 'test_*.py'
       # Independent checks run also after an earlier check failed, so that each reports its result.
       - name: Site URL check (source)
         if: ${{ !cancelled() }}
