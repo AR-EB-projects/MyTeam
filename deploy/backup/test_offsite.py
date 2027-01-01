@@ -319,7 +319,11 @@ class Jobs(FakeB2):
     def test_invalid_config(self):
         for change in ({"settings_paths": []}, {"settings_paths": ["relative"]},
                        {"settings_paths": ["/a/../b"]}, {"daily": self.config["hourly"]},
-                       {"hourly": {"key": SECRET}}, {"extra": SECRET}):
+                       {"hourly": {"key": SECRET}}, {"extra": SECRET},
+                       {"hourly": {**self.config["hourly"], "key_id": "id/+"}},
+                       {"hourly": {**self.config["hourly"], "bucket_id": "id/+"}},
+                       {"hourly": {**self.config["hourly"], "key": SECRET + "\n"}},
+                       {"hourly": {**self.config["hourly"], "key": ""}}):
             self.private(self.job.config, json.dumps({**self.config, **change}))
             self.run_job(1, "check")
             self.assertFalse(self.server.requests)

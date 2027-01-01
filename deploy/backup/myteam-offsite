@@ -86,9 +86,11 @@ class Offsite:
         require(config.keys() == {"hourly", "daily", "settings_paths"}, "Invalid config")
         for bucket in BUCKETS:
             key = config[bucket]
+            # A B2 application key can contain "/" and "+". The two IDs cannot.
             require(key.keys() == {"bucket_id", "key_id", "key"} and all(
-                isinstance(value, str) and re.fullmatch("[A-Za-z0-9_-]+", value)
-                for value in key.values()), "Invalid key data")
+                isinstance(value, str) and re.fullmatch(
+                    "[A-Za-z0-9+/_-]+" if name == "key" else "[A-Za-z0-9_-]+", value)
+                for name, value in key.items()), "Invalid key data")
         require(config["hourly"]["bucket_id"] != config["daily"]["bucket_id"], "Same bucket")
         paths = config["settings_paths"]
         require(isinstance(paths, list) and paths and all(
