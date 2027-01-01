@@ -261,7 +261,7 @@ sudo /usr/local/sbin/myteam-release check &&
 sudo /usr/local/sbin/myteam-release status
 ```
 
-Deploy the reviewed release with the updated seed before you use `myteam-release load-data FILE`. Only root can run this command. Keep the load unit disabled. The manager starts it for one load.
+Only root can run `myteam-release load-data FILE`. Keep the load and cleanup units disabled. The manager starts them on demand. Use `sudo /usr/local/sbin/myteam-release data-status` to check whether the next seed needs cleanup.
 
 ### 9. Install the HTTP site and certificate
 
@@ -364,7 +364,7 @@ Expect active service, correct user and limits, health and accepted configuratio
 sudo /usr/local/sbin/myteam-release seed
 ```
 
-Expect `Staging active after seed: <id>.`. The owner command uses the release lock and maintenance flag. The seed runs in one transaction. The manager starts web after a successful seed. Check the seed log separately.
+Expect `Staging active after seed: <id>.`. The owner command uses the release lock and maintenance flag. After a load, the installed cleanup service commits the removal of public data first. The current release seeds in a separate transaction. The manager clears the loaded-data marker after seed and web health succeed. Check the seed log separately.
 
 ```sh
 sudo journalctl -u myteam-staging-seed.service -n 10 --no-pager
@@ -384,12 +384,12 @@ Check `ssh deploy@staging.myteam7.com status`. The persistent maintenance record
 
 - If status shows `Maintenance operation: reset.`, repeat `reset`. Keep deployments paused until reset succeeds.
 - If status shows `Maintenance operation: load-data.`, wait for the load and migration units to finish. Follow the [data recovery steps](staging-data.md). Check the data after recovery.
-- If status shows `Maintenance operation: seed.`, wait for the seed unit to finish and retry `seed`. If it fails again, deploy the displayed ID or use the standard recovery below. Deploy of the displayed or a newer ID warns that seed did not complete.
+- If status shows `Maintenance operation: seed.`, wait for cleanup and seed to finish and retry `seed`. If it fails again, deploy the displayed ID or use the standard recovery below. Deploy of the displayed or a newer ID warns that seed did not complete. The database may be empty after cleanup. Deploy preserves the marker so the next seed repeats cleanup.
 - Retry the pending upload or `deploy <id>`. If upload says the ID exists, deploy that ID. For a rejected archive or a refused release, obtain separate approval to remove that pending ID only. Use `sudo flock -n /srv/myteam/staging/lock rm -r -- /srv/myteam/staging/uploads/<id>` (substitute the actual ID).
 - After maintenance starts, wait for the migration or seed unit to finish. Deploy the displayed maintenance ID or upload and deploy a newer ID. Prisma runs `migrate deploy` again. It skips applied migrations and refuses after a failed migration.
 - If retry fails, use the standard synthetic-data recovery below. Never remove the maintenance flag to force a start.
 
-**Separate destructive approval.** Pause deployments until reset succeeds. Confirm from the installation records that this installation owns the disposable database. Check that the release manager reports maintenance active or no current release. Confirm that the web, migration and seed units are inactive. Keep the existing maintenance record during database replacement. Recreate only the staging database. Keep the staging role and password.
+**Separate destructive approval.** Pause deployments until reset succeeds. Confirm from the installation records that this installation owns the disposable database. Check that the release manager reports maintenance active or no current release. Confirm that the web, migration, seed, load and cleanup units are inactive. Keep the existing maintenance record during database replacement. Recreate only the staging database. Keep the staging role and password.
 
 ```sh
 sudo -u postgres psql -X -p 5432 -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS myteam_staging;'
@@ -413,7 +413,7 @@ Check new connections as in step 6 and the production baseline. Only after the d
 sudo /usr/local/sbin/myteam-release reset
 ```
 
-Expect `Staging reset. Upload and deploy a reviewed release.`. The owner command records reset in progress, clears old release records and uploads, then records the empty state. If interrupted, repeat reset before any other operation. Maintenance stays active. Upload and deploy a reviewed release, then seed again. Recovery deletes synthetic data. An approved staging-only backup is the only undo.
+Expect `Staging reset. Upload and deploy a reviewed release.`. The owner command records reset in progress, clears old release records, uploads and the loaded-data marker, then records the empty state. If interrupted, repeat reset before any other operation. Maintenance stays active. Upload and deploy a reviewed release, then seed again. Recovery deletes synthetic data. An approved staging-only backup is the only undo.
 
 ### 14. Remove staging
 
@@ -428,6 +428,6 @@ Expect a root shell. If the lock is busy, stop and wait. Run these operations in
 1. `systemctl disable --now myteam-staging.service`. Check inactive service. Undo by enabling and starting only after approval and health checks.
 2. Save and unlink the staging site files. Run `nginx -t`. Only if accepted, reload Nginx. Repeat the unknown-host and production checks from step 1. Remove only the staging certificate with `certbot delete --cert-name staging.myteam7.com`, its renewal configuration and staging DNS record. Remove the staging password file. Undo by restoring protected files and obtaining a new certificate if necessary.
 3. Approve destructive removal of the staging database and role. Run `sudo -u postgres psql -X -v ON_ERROR_STOP=1 -c 'DROP DATABASE myteam_staging;'`. On success, run the same command with `DROP ROLE myteam_staging;`. Undo only from an approved staging backup. Remove the staging HBA rules, check and reload as in step 5. Check new connections.
-4. Remove the five staging systemd files and run `systemctl daemon-reload`. Undo by reinstalling the reviewed units. Remove `/run/myteam-staging-trial` if present.
+4. Remove the six staging systemd files and run `systemctl daemon-reload`. Undo by reinstalling the reviewed units. Remove `/run/myteam-staging-trial` if present.
 5. Remove `/etc/ssh/sshd_config.d/myteam-deploy.conf`. Check `sshd -t` before reload. Undo by reinstalling the reviewed SSH and sudo files and key.
 6. Remove `/usr/local/sbin/myteam-gate`, `/usr/local/sbin/myteam-release`, `/usr/local/sbin/myteam-staging-load`, `/usr/local/sbin/myteam-secret-hashes` and `/etc/myteam/production-secret-hashes`. Inspect `/srv/myteam/staging` with `ls -ld`. Approve destructive removal of this directory only, then use `rm -r -- /srv/myteam/staging`. Remove the two accounts only if created for staging and unused elsewhere. Keep shared parent directories. Exit the locked shell. Check the full baseline in step 1. Undo by reinstalling and restoring staging-only backups.

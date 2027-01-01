@@ -204,28 +204,70 @@ def regex(value, regex):
 
 # Writer limits and staging caps for counters with no application ceiling.
 COUNTERS = {
-    "team_group": (1, 9999), "team_groups": (1, 9999),
     "training_duration_minutes": (1, 1440), "duration_minutes": (1, 1440),
     "training_weekdays": (1, 7), "training_window_days": (0, 366),
     "max_spots": (1, 200), "home_score": (0, 999), "away_score": (0, 999),
     "training_credits": (1, 999), "default_online_training_credits": (0, 999),
     "remaining_training_credits": (0, 999999), "recipient_count": (0, 999999),
-    "revision": (1, 999999), "version": (0, 999999), "run_month": (1, 12), "run_year": (1, 9999),
+    "revision": (1, 999999), "version": (0, 999999),
     "sort_order": (0, 999999), "expense_sort_order": (0, 999999), "revenue_sort_order": (0, 999999),
     "day": (1, 28), "hour": (0, 23), "minute": (0, 59),
 }
+
+
+def group_club(table):
+    if table == "attendance_memberships":
+        return "(SELECT club_id FROM public.players WHERE id=t.player_id)"
+    if table == "training_session_players":
+        return "(SELECT club_id FROM public.training_sessions WHERE id=t.training_session_id)"
+    return "t.club_id"
+
+
+def group_table():
+    values = []
+    for table, columns in RULES.items():
+        for column in ("team_group", "team_groups", "scope_key", "report"):
+            if column not in columns:
+                continue
+            value = column
+            if column == "team_groups":
+                value = "unnest(team_groups)"
+            elif column == "scope_key":
+                value = "substring(scope_key from '^team_group:(-?[0-9]+)$')::int"
+            elif column == "report":
+                value = "(report->>'teamGroup')::int"
+            values.append(f"SELECT {group_club(table)} AS club, {value} AS original FROM public.{table} t")
+    return f"""CREATE TEMP TABLE team_map AS
+    WITH groups AS ({' UNION '.join(values)}),
+    outside AS (
+        SELECT club, original, row_number() OVER (PARTITION BY club ORDER BY original) AS position
+        FROM groups WHERE original NOT BETWEEN 0 AND 9999
+    ), available AS (
+        SELECT c.club, n, row_number() OVER (PARTITION BY c.club ORDER BY n) AS position
+        FROM (SELECT DISTINCT club FROM outside) c CROSS JOIN generate_series(1,9999) n
+        WHERE NOT EXISTS (SELECT FROM groups g WHERE g.club=c.club AND g.original=n)
+    )
+    SELECT o.club, o.original, a.n AS replacement FROM outside o
+    LEFT JOIN available a USING (club, position);
+    ALTER TABLE team_map ALTER COLUMN replacement SET NOT NULL;
+    CREATE UNIQUE INDEX ON team_map(club,original);"""
 
 
 def counter_expression(table, column, ty):
     c = ident(column)
     if table == "team_discount_configs" and column == "order":
         return '(row_number() OVER (PARTITION BY club_id,team_group ORDER BY "order",id) - 1)::int'
+    if column == "revision" and table.endswith("_price_revisions"):
+        return "row_number() OVER (ORDER BY revision)::int"
+    if column in ("run_month", "run_year"):
+        return c
+    if column == "team_group":
+        return f"pg_temp.team({group_club(table)}, {c})"
+    if column == "team_groups":
+        return f"""CASE WHEN {c} IS NOT NULL THEN ARRAY(
+            SELECT pg_temp.team(t.club_id,x) FROM unnest({c}) WITH ORDINALITY AS a(x,i) ORDER BY i) END"""
     low, high = COUNTERS[column.rsplit("_", 1)[-1] if table == "clubs" and column.endswith(
         ("_day", "_hour", "_minute")) else column]
-    if (table, column) in (("club_matches", "team_groups"), ("team_discount_configs", "team_group"),
-                           ("club_training_group_schedules", "team_group"), ("limited_training_events", "team_group"),
-                           ("training_sessions", "team_group")):
-        low = 0
     if ty == "_int4":
         return f"ARRAY(SELECT greatest({low},least({high},x)) FROM unnest({c}) x)"
     return f"CASE WHEN {c} IS NOT NULL THEN greatest({low},least({high},{c})) END"
@@ -262,7 +304,10 @@ def expression(table, column, ty, rule):
         return f"pg_temp.rebuild({quote(rule[5:])}, {c}, to_jsonb(t))"
     if rule.startswith("label:"):
         value = f"{quote(rule[6:] + ' ')} || pg_temp.code(id::text)"
-    elif rule in ("scope", "group", "job", "origin", "occurrence"):
+    elif rule == "scope":
+        value = f"""CASE WHEN {c} LIKE 'team_group:%' THEN 'team_group:' ||
+            pg_temp.team({group_club(table)},split_part({c},':',2)::int) ELSE pg_temp.remap({c}) END"""
+    elif rule in ("group", "job", "origin", "occurrence"):
         value = f"pg_temp.remap({c})"
     elif rule in ("actor", "owner"):
         value = f"pg_temp.actor({c})"
@@ -336,9 +381,10 @@ def transfers():
         path = quote("/tmp/" + table + ".data")
         export = f"COPY (SELECT {values} FROM {source} ORDER BY {order}) TO {path};"
         load = f"COPY {name} ({fields}) FROM {path};"
-        if queue:
-            load += f"""SELECT setval(pg_get_serial_sequence('{name}','id'),
-                         coalesce(max(id),0)+1,false) FROM {name};"""
+        if queue or table.endswith("_price_revisions"):
+            sequence = "id" if queue else "revision"
+            load += f"""SELECT setval(pg_get_serial_sequence('{name}','{sequence}'),
+                         coalesce(max({sequence}),0)+1,false) FROM {name};"""
         yield export, load
 
 
@@ -428,7 +474,8 @@ def validate(source=False):
                 if rule == "json:activity":
                     condition += f" AND {c} <> 'null'"
             elif source and rule in ("scope", "group", "job", "origin", "occurrence"):
-                condition = "NOT " + regex(ident(column), pattern(table, rule).replace(UUID, UUID.replace("a-f", "a-fA-F")))
+                grammar = pattern(table, rule).replace(UUID, UUID.replace("a-f", "a-fA-F"))
+                condition = "NOT " + regex(ident(column), grammar.replace("[0-9]{1,4}", "-?[0-9]{1,10}"))
             elif source and column == "training_time" and rule == "time":
                 condition = f"{ident(column)} <> '' AND {invalid(table, column, rule)}"
             elif source and rule not in (*PATTERNS, *FIXED, "action", "dates", "fields", "migration"):
@@ -468,7 +515,7 @@ def failures(container, key, source=False):
     script = f"""BEGIN; SET LOCAL TIME ZONE 'UTC'; SET LOCAL jit=off;
     SET LOCAL myteam.key='{key}'; SET LOCAL myteam.verify='{'off' if source else 'on'}';
     {functions()}
-    {name_tables() if source else ''}
+    {name_tables() + group_table() if source else ''}
     SELECT json_agg(total ORDER BY n) FROM ({counts}) results;
     ROLLBACK;"""
     totals = json.loads(sql(container, script))
@@ -519,6 +566,7 @@ def transform(container, key):
     SET LOCAL myteam.verify = 'off';
     {functions()}
     {name_tables()}
+    {group_table()}
     SELECT count(pg_temp.person(full_name,id)) FROM public.players;
     CREATE TEMP TABLE payments AS SELECT player_id original, id payment FROM public.payment_logs;
     CREATE INDEX ON payments(payment);

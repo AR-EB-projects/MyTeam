@@ -43,6 +43,9 @@ cmp -s "$checksum" <(printf '%s  %s.tar.gz\n' "$digest" "$id") || fail 'Archive 
 setup_staging_ssh
 
 read_status
+if [[ $operation == load-data ]]; then
+    fail 'Staging data load maintenance is active. Ask the owner to complete recovery in docs/staging-data.md before deploying.'
+fi
 if [[ $operation == seed || $operation == reset ]]; then
     fail 'Maintenance is active. Ask the owner to complete step 13 in docs/staging.md.'
 fi

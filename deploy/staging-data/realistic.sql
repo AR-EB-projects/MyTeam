@@ -129,6 +129,23 @@ INSERT INTO club_matches(club_id,category,event_type,match_date,match_time,oppon
  SELECT club,'friendly','match','2026-03-02','12:00','Демо','Демо',now() FROM fixture;
 UPDATE club_matches SET team_groups=ARRAY[0,2015],duration_minutes=1440,home_score=0,away_score=999,
   max_spots=200,event_type='competition';
+UPDATE club_matches SET team_groups=NULL WHERE club_id=(SELECT club FROM fixture WHERE n=3);
+UPDATE club_matches SET team_groups=ARRAY[0,-1,9999,10000] WHERE club_id=(SELECT club FROM fixture WHERE n=2);
+INSERT INTO team_discount_configs(club_id,discount_id,team_group,"order")
+ SELECT club,id,g,1 FROM fixture,partner_discounts,unnest(ARRAY[-1,9999,10000]) g WHERE code='Demo';
+UPDATE players SET team_group=CASE i WHEN 14 THEN 0 WHEN 15 THEN -1 ELSE 10000 END
+ FROM roster WHERE id=player AND i BETWEEN 14 AND 16;
+UPDATE training_session_players SET team_group=p.team_group FROM players p WHERE p.id=player_id;
+UPDATE club_training_schedule_groups SET team_groups=ARRAY[10000,-1,0];
+UPDATE training_sessions SET team_group=10000,scope_key='team_group:10000',team_groups=ARRAY[-1,10000]
+ WHERE scope_type='teamGroup' AND club_id=(SELECT club FROM fixture WHERE n=2);
+UPDATE attendance_memberships SET scope_key='team_group:10000' WHERE player_id IN (SELECT player FROM roster WHERE i=16);
+UPDATE training_notes SET scope_key='team_group:-1' WHERE training_date='2026-03-06';
+UPDATE player_report_archives SET report=jsonb_set(report,'{teamGroup}','10000');
+INSERT INTO calculator_price_revisions(id,revision,billing_mode,effective_month,monthly,actor_id)
+ SELECT gen_random_uuid(),r,'monthly',m,50,'env-admin' FROM (VALUES (1000001,'2026-03'),(1000000,'2026-02')) v(r,m);
+INSERT INTO training_plan_price_revisions(id,revision,billing_mode,effective_month,monthly,actor_id)
+ SELECT gen_random_uuid(),r,'monthly',m,50,'env-admin' FROM (VALUES (1000001,'2026-03'),(1000000,'2026-02')) v(r,m);
 INSERT INTO club_match_registrations(id,match_id,player_id)
  SELECT 987654321+i,m.id,player FROM roster r JOIN club_matches m ON m.club_id=r.club
  WHERE n=1 AND i<=3;

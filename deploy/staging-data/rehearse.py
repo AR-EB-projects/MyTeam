@@ -1,8 +1,8 @@
 #!/usr/bin/python3 -I
 """Exercise the full copy pipeline with local migrations and synthetic data."""
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+import io
 import json
-import hashlib
 import os
 from pathlib import Path
 import secrets
@@ -219,11 +219,6 @@ def plant(container):
     return ids, markers, repair
 
 
-def envelope(payload):
-    digest = hashlib.sha256(payload).hexdigest()
-    return f"MYTEAM-STAGING-DATA v1\n{digest}\n{len(payload)}\n".encode() + payload
-
-
 def install_tools(container):
     # Copy only the runtime and the seed's explicit dependencies. No project environment files.
     root = copy.ROOT
@@ -245,96 +240,141 @@ def install_tools(container):
         copy.require(proc.wait() == 0)
 
 
-def load_test(container, output, raw):
+def prepare_load(container, folder):
+    install_tools(container)
+    # The prepared database was cloned before planting the full source fixture.
+    copy.sql((container, "prepared"), f"""
+        INSERT INTO clubs(name) VALUES ('Клуб 0123456789ab');
+        INSERT INTO players(club_id,full_name,updated_at)
+            SELECT id,'Иван Фиктанов',now() FROM clubs;
+        INSERT INTO users(roles,password) VALUES
+            ('{{admin}}','synthetic'), ('{{coach}}','synthetic');
+        INSERT INTO page_clicks(action) VALUES ('unknown');
+        INSERT INTO partner_discounts(name,code,logo_url,updated_at)
+            VALUES ('Партньор 0123456789ab','DEMO0123456789ab',{copy.quote(copy.IMAGE)},now());""")
+    output = folder / "prepared.dump"
+    copy.dump(container, output, "prepared")
+    return output
+
+
+def load_test(container, output, source):
     secret = secrets.token_hex(24)
     copy.sql(container, f"ALTER ROLE myteam_staging PASSWORD '{secret}';")
     address = f"postgresql://myteam_staging:{secret}@127.0.0.1:5432/myteam_staging?sslmode=disable"
     env = {**os.environ, "APP_ENV": "staging", "DIRECT_URL": address,
-           "DATABASE_URL": address + "&connection_limit=4"}
-    cmd = ["podman", "exec", "-i", "-w", "/tmp", "--env", "APP_ENV", "--env", "DATABASE_URL",
-           "--env", "DIRECT_URL", container]
-
-    def run(args, data=b"", success=True, status=None, **overrides):
-        options = ["--env", "PGPASSWORD"] if "PGPASSWORD" in overrides else []
-        result = subprocess.run(cmd[:-1] + options + [container] + args, input=data, capture_output=True,
-                                env={**env, **overrides}, timeout=90)
-        copy.require((result.returncode == 0) == success)
-        if status is not None and (result.returncode != status or result.stderr or result.stdout):
-            raise copy.Refusal(f"Expected silent load failure at stage {status}, got exit {result.returncode}")
-        return result.stdout.strip()
-
-    def query(sql):
-        return run(["psql", "-XqAt", "-h", "127.0.0.1", "-U", "myteam_staging", "-d", "myteam_staging",
-                    "-v", "ON_ERROR_STOP=1"], sql.encode(), PGPASSWORD=secret)
-
-    def load(data, success=False, **overrides):
-        run(["/bin/bash", "deploy/vps/myteam-staging-load"], data, success, **overrides)
-
-    checked = envelope(output.read_bytes())
-    query("CREATE TABLE sentinel(n int); INSERT INTO sentinel VALUES (7);")
-    load(raw, status=22)
-    load(envelope(raw))
-    load(checked[:-1], status=22)
-    load(envelope(output.read_bytes()[:-100]), status=23)
-    load(checked, APP_ENV="production", status=21)
-    load(checked, DATABASE_URL=address.replace(secret, secrets.token_hex(24)) + "&connection_limit=4")
-    wrong = address.replace(secret, secrets.token_hex(24))
-    load(checked, DIRECT_URL=wrong, DATABASE_URL=wrong + "&connection_limit=4")
-    copy.require(query("SELECT n FROM sentinel") == b"7")
-    load(checked, True)
-    copy.require(query("SELECT action FROM page_clicks") == b"unknown")
-    copy.require(query("SELECT count(*) FROM partner_discounts WHERE theme_color IS NOT NULL") == b"0")
-    before = query("SELECT id FROM players ORDER BY id")
-    copy.require(before)
-    def dump():
-        return run(["pg_dump", "-Fc", "-h", "127.0.0.1", "-U", "myteam_staging",
-                    "myteam_staging"], PGPASSWORD=secret)
-
-    for table in ("players", "clubs"):
-        query("TRUNCATE " + table + " CASCADE")
-        load(envelope(dump()), status=25)
-        copy.require(query("SELECT count(*) FROM " + table) == b"0")
-        load(checked, True)
-    query("UPDATE partner_discounts SET code='raw'")
-    load(envelope(dump()), status=25)
-    copy.require(query("SELECT code FROM partner_discounts") == b"raw")
-    query("UPDATE partner_discounts SET code='DEMO123456789abc'")
-    query("UPDATE _prisma_migrations SET migration_name='future' WHERE id=(SELECT min(id) FROM _prisma_migrations)")
-    load(envelope(dump()), status=25)
-    copy.require(query("SELECT id FROM players ORDER BY id") == before)
-    copy.require(query("SELECT count(*) FROM _prisma_migrations WHERE migration_name='future'") == b"1")
-    load(checked, True)
-    copy.require(query("SELECT id FROM players ORDER BY id") == before)
-    run(["/bin/bash", "deploy/vps/myteam-staging-load", "clean"])
-    copy.require(query("SELECT count(*) FROM _prisma_migrations") != b"0")
-    copy.require(query("SELECT count(*) FROM page_clicks") == b"0")
-    copy.require(query("SELECT count(*) FROM partner_discounts") == b"0")
-    run(["/bin/bash", "-c", "LD_LIBRARY_PATH=/tmp exec ./node scripts/seed-synthetic.mjs"])
-    copy.require(query("SELECT count(*) FROM players") == b"3")
-    copy.require(query("SELECT count(*) FROM page_clicks") == b"0")
-    copy.require(query("SELECT count(*) FROM partner_discounts") == b"0")
+           "DATABASE_URL": address + "&connection_limit=4", "PGPASSWORD": secret,
+           "WRONG_URL": address.replace(secret, secrets.token_hex(24))}
+    # One exec keeps the individual loader invocations and the TCP connection tests
+    # inside the isolated container. Only the two synthetic dumps cross stdin.
+    script = r"""
+set -eu
+umask 077
+tar -xf -
+query() {
+    psql -XqAt -h 127.0.0.1 -U myteam_staging -d myteam_staging -v ON_ERROR_STOP=1 -c "$1"
+}
+envelope() {
+    local sum
+    sum=$(sha256sum "$1")
+    printf 'MYTEAM-STAGING-DATA v1\n%s\n%s\n' "${sum%% *}" "$(stat -c%s "$1")"
+    cat "$1"
+}
+load() {
+    local rc=0
+    bash deploy/vps/myteam-staging-load < "$1" > stdout 2> stderr || rc=$?
+    if [[ $2 == failure ]]; then
+        [[ $rc != 0 ]]
+    else
+        [[ $rc == "$2" && ! -s stdout && ! -s stderr ]]
+    fi
+}
+reject_current() {
+    pg_dump -Fc -h 127.0.0.1 -U myteam_staging myteam_staging > current
+    envelope current > rejected
+    load rejected 25
+}
+envelope prepared > checked
+query "CREATE TABLE sentinel(n int); INSERT INTO sentinel VALUES (7);"
+head -c -1 checked > short
+load short 22
+head -c -100 prepared > damaged
+envelope damaged > invalid
+load invalid 23
+APP_ENV=production load checked 21
+DATABASE_URL="$WRONG_URL&connection_limit=4" load checked failure
+DIRECT_URL="$WRONG_URL" DATABASE_URL="$WRONG_URL&connection_limit=4" load checked failure
+load raw 22
+envelope raw > wrapped
+load wrapped failure
+[[ $(query 'SELECT n FROM sentinel') == 7 ]]
+load checked 0
+[[ $(query 'SELECT action FROM page_clicks;
+    SELECT count(*) FROM partner_discounts WHERE theme_color IS NOT NULL') == $'unknown\n0' ]]
+players='SELECT id FROM players ORDER BY id'
+before=$(query "$players")
+[[ -n $before ]]
+for table in players clubs; do
+    query "TRUNCATE $table CASCADE"
+    reject_current
+    [[ $(query "SELECT count(*) FROM $table") == 0 ]]
+    load checked 0
+done
+query "UPDATE partner_discounts SET code='raw'"
+reject_current
+[[ $(query 'SELECT code FROM partner_discounts') == raw ]]
+query "UPDATE partner_discounts SET code='DEMO123456789abc';
+    UPDATE _prisma_migrations SET migration_name='future' WHERE id=(SELECT min(id) FROM _prisma_migrations)"
+reject_current
+[[ $(query "$players") == "$before" ]]
+[[ $(query "SELECT count(*) FROM _prisma_migrations WHERE migration_name='future'") == 1 ]]
+load checked 0
+[[ $(query "$players") == "$before" ]]
+bash deploy/vps/myteam-staging-load clean
+[[ $(query 'SELECT count(*) FROM _prisma_migrations') != 0 ]]
+empty='SELECT count(*) FROM page_clicks; SELECT count(*) FROM partner_discounts'
+[[ $(query "$empty") == $'0\n0' ]]
+LD_LIBRARY_PATH=/tmp ./node scripts/seed-synthetic.mjs
+[[ $(query "SELECT count(*) FROM players; $empty") == $'3\n0\n0' ]]
+"""
+    cmd = ["podman", "exec", "-i", "-w", "/tmp"]
+    for name in ("APP_ENV", "DATABASE_URL", "DIRECT_URL", "PGPASSWORD", "WRONG_URL"):
+        cmd.extend(["--env", name])
+    with tempfile.TemporaryFile() as payload:
+        with tarfile.open(fileobj=payload, mode="w") as archive:
+            archive.add(output, "prepared")
+            raw = tarfile.TarInfo("raw")
+            raw.size = len(source)
+            archive.addfile(raw, io.BytesIO(source))
+        payload.seek(0)
+        result = subprocess.run(cmd + [container, "bash", "-ec", script], stdin=payload,
+                                env=env, capture_output=True, timeout=90)
+    if result.returncode:
+        raise copy.Refusal(f"TCP tests failed with exit {result.returncode}")
     print("TCP load, refusal, rollback, repeat and seed passed", flush=True)
 
 
 def role_test(container, output, ids, markers):
-    cmd = ["podman", "exec", "-i", container]
-    connect = ["-h", "/tmp", "-U", "myteam_staging", "-d", "probe"]
-    with output.open("rb") as file:
-        script = copy.restore.command(cmd + ["pg_restore", "--no-owner", "--no-privileges", "-f", "-"],
-                                      stdin=file, capture=True)
-    prefix = b"BEGIN; DROP EXTENSION IF EXISTS pgcrypto; DROP SCHEMA public CASCADE; CREATE SCHEMA public;\n"
-    command = cmd + ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"] + connect
-    subprocess.run(command, input=b"CREATE EXTENSION IF NOT EXISTS pgcrypto; CREATE TABLE sentinel(n int);",
-                   capture_output=True, check=True)
-    failure = subprocess.run(command, input=prefix + script + b"\nSELECT 1/0; COMMIT;\n", capture_output=True)
-    copy.require(failure.returncode != 0)
-    before = subprocess.run(command, input=b"SELECT count(*) FROM sentinel;", capture_output=True, check=True)
-    copy.require(before.stdout.strip() == b"0")
-    result = subprocess.run(command, input=prefix + script + b"\nCOMMIT;\n", capture_output=True)
-    copy.require(result.returncode == 0)
     rows = " UNION ALL ".join(f"SELECT to_jsonb(t)::text FROM {copy.ident(t)} t" for t in copy.RULES)
-    result = subprocess.run(command, input=rows.encode(), capture_output=True, check=True)
-    data = result.stdout.decode().lower()
+    script = """
+set -eu
+psql_probe() {
+    psql -XqAt -v ON_ERROR_STOP=1 -h /tmp -U myteam_staging -d probe "$@"
+}
+pg_restore --no-owner --no-privileges -f /tmp/probe.sql
+psql_probe -c 'CREATE EXTENSION IF NOT EXISTS pgcrypto; CREATE TABLE sentinel(n int);'
+restore() {
+    printf 'BEGIN; DROP EXTENSION IF EXISTS pgcrypto; DROP SCHEMA public CASCADE; CREATE SCHEMA public;\n'
+    cat /tmp/probe.sql
+    printf '\n%s\n' "$1"
+}
+if restore 'SELECT 1/0; COMMIT;' | psql_probe; then exit 1; fi
+[[ $(psql_probe -c 'SELECT count(*) FROM sentinel') == 0 ]]
+restore 'COMMIT;' | psql_probe
+psql_probe -c "$1"
+"""
+    cmd = ["podman", "exec", "-i", container, "bash", "-ec", script, "probe", rows]
+    with output.open("rb") as file:
+        data = copy.restore.command(cmd, stdin=file, capture=True).decode().lower()
     for value in (*ids.values(), *markers, PHONE, '"unknown":'):
         copy.require(value.lower() not in data and value.encode().hex() not in data)
 
@@ -357,8 +397,19 @@ def check_realistic(db):
         "whole club order": ("""SELECT count(*) FROM team_discount_configs d
             JOIN partner_discounts p ON p.id=d.discount_id WHERE d.team_group=0
             AND d."order"=CASE WHEN p.theme_color IS NULL THEN 1 ELSE 0 END""", "6"),
-        "match limits": ("""SELECT count(*) FROM club_matches WHERE team_groups=ARRAY[0,2015]
+        "match limits": ("""SELECT count(*) FROM club_matches WHERE
+            (team_groups=ARRAY[0,2015] OR team_groups=ARRAY[0,1,9999,2] OR team_groups IS NULL)
             AND home_score=0 AND away_score=999 AND max_spots=200 AND duration_minutes=1440""", "3"),
+        "group collisions": ("""SELECT count(*) FROM team_discount_configs
+            WHERE team_group IN (0,1,2,9999)""", "15"),
+        "archived groups": ("SELECT count(*) FROM player_report_archives WHERE report->>'teamGroup'='2'", "3"),
+        "snapshot groups": ("""SELECT count(*) FROM training_session_players s JOIN players p ON p.id=s.player_id
+            WHERE s.team_group=p.team_group AND p.team_group IN (0,1,2)""", "63"),
+        "group scopes": ("""SELECT count(*) FROM attendance_memberships WHERE scope_key='team_group:2'""", "3"),
+        "group notes": ("SELECT count(*) FROM training_notes WHERE scope_key='team_group:1'", "3"),
+        "group arrays": ("SELECT count(*) FROM club_training_schedule_groups WHERE team_groups=ARRAY[2,1,0]", "3"),
+        "session groups": ("""SELECT count(*) FROM training_sessions WHERE scope_key='team_group:2'
+            AND team_group=2 AND team_groups=ARRAY[1,2]""", "1"),
         "bounded sort": ("SELECT count(*) FROM club_finance_categories WHERE sort_order=999999", "3"),
         "bounded credits": ("SELECT count(*) FROM players WHERE team_group=9999 AND remaining_training_credits=999999", "3"),
         "reserved names": ("""SELECT count(*) FROM players WHERE full_name ~* '(^| )(Иван|Демо|Клуб|Отбор)( |$)'""", "0"),
@@ -366,7 +417,7 @@ def check_realistic(db):
         "payment recorders": ("""SELECT count(DISTINCT recorded_by),count(*) FROM payment_logs
             WHERE recorded_by IN ('admin','member','irispay')""", "3|300"),
         "club and team scopes": ("""SELECT count(*) FROM training_sessions
-            WHERE scope_key IN ('club','team_group:2015')""", "6"),
+            WHERE scope_key IN ('club','team_group:2015')""", "5"),
         "private documents": ("""SELECT count(*) FROM training_plan_documents
             WHERE origin_key='private' AND owner_id LIKE 'coach-group:%'""", "3"),
         "coach actors": ("""SELECT count(*) FROM training_notes WHERE created_by_user_id LIKE 'coach-group:%'""", "6"),
@@ -394,86 +445,96 @@ def check_realistic(db):
         "historical difference": ("""SELECT count(*) FROM club_subscription_payments p
           JOIN club_subscription_payment_months m ON p.id=m.payment_id WHERE p.total-m.amount=49""", "3"),
     }
-    results = copy.sql(db, ";\n".join(query for query, _ in checks.values()) + ";").removesuffix("\n").split("\n")
+    for table in ("calculator_price_revisions", "training_plan_price_revisions"):
+        checks[table] = (f"SELECT array_agg(revision ORDER BY effective_month) FROM {table}", "{1,2}")
+        checks[table + " next"] = (f"""INSERT INTO {table}(id,billing_mode,effective_month,monthly,actor_id)
+            VALUES(gen_random_uuid(),'monthly','2026-04',50,'env-admin') RETURNING revision""", "3")
+    results = copy.sql(db, "BEGIN;\n" + ";\n".join(query for query, _ in checks.values()) +
+                       ";\nROLLBACK;").removesuffix("\n").split("\n")
     copy.require(len(results) == len(checks))
     for (label, (_, expected)), actual in zip(checks.items(), results):
         if actual != expected:
             raise copy.Refusal("Realistic check failed " + label)
 
 
-def exercise(kind):
+def exercise(kind, db, tools=None, prepared=None):
     start = time.monotonic()
-    label = "myteam.restore.run=" + secrets.token_hex(24)
-    if kind == "markers":
-        # Only the disposable source container accepts TCP. Keep the copy restores socket-only.
-        start_db = copy.restore.START
-        copy.restore.START = start_db.replace("-A trust", "--auth-local=trust --auth-host=scram-sha-256").replace(
-            "-h ''", "-h 127.0.0.1")
     with tempfile.TemporaryDirectory(dir=copy.restore.runtime()) as path:
         folder = Path(path)
-        with copy.restore.container("synthetic", copy.restore.IMAGE, label) as db, ThreadPoolExecutor(2) as tools:
-            if kind == "markers":
-                copy.restore.START = start_db
-                installed = tools.submit(install_tools, db)
-                role = (copy.ROOT / "deploy/vps/staging.sql").read_text().replace("\\password myteam_staging", "")
-                copy.sql(db, role + "\nCREATE DATABASE probe OWNER myteam_staging;")
-            copy.migrate(db)
-            key = copy.new_key()
-            if kind in ("realistic", "large"):
-                realistic(db, key)
-                if kind == "large":
-                    copy.sql(db, "INSERT INTO page_clicks(action) SELECT 'page_visit' FROM generate_series(1,106000)")
+        key = copy.new_key()
+        source = folder / "source.dump"
+        if kind == "markers":
+            ids, markers, repair = plant(db)
+            try:
+                copy.transform(db, key)
+            except copy.Refusal as error:
+                copy.require("Source check failed" in str(error) and "training_time time" in str(error))
+                copy.require("payment_logs.recorded_by recorder 1" in str(error))
+                copy.require(all(marker not in str(error) for marker in markers))
+                print("Restricted fields refused")
             else:
-                ids, markers, repair = plant(db)
-                try:
-                    copy.transform(db, key)
-                except copy.Refusal as error:
-                    copy.require("Source check failed" in str(error) and "training_time time" in str(error))
-                    copy.require("payment_logs.recorded_by recorder 1" in str(error))
-                    copy.require(all(marker not in str(error) for marker in markers))
-                    print("Restricted fields refused")
-                else:
-                    raise ValueError("Invalid text accepted")
-                copy.sql(db, "BEGIN; SET LOCAL session_replication_role=replica;\n" + "\n".join(repair) + "\nCOMMIT;")
-            source = folder / "source.dump"
+                raise ValueError("Invalid text accepted")
+            copy.sql(db, "BEGIN; SET LOCAL session_replication_role=replica;\n" + "\n".join(repair) + "\nCOMMIT;")
             copy.dump(db, source)
-            if kind == "markers":
-                raw = source.read_bytes()
-            print(kind, "synthetic database", round(time.monotonic()-start, 1), flush=True)
-            verify = copy.verify
-            audit = copy.verify_copy.audit
-
-            def checked_audit(*args):
-                return audit(*args, probe=kind == "markers")
-
-            def checked_copy(container, *args):
-                verify(container, *args)
-                if kind in ("realistic", "large"):
-                    check_realistic(container)
-
-            with patch.object(copy, "new_key", return_value=key), patch.object(copy, "verify", checked_copy), \
-                    patch.object(copy.verify_copy, "audit", checked_audit):
-                output, counts = copy.make_copy(source, folder)
-            print(kind, "checked copy", len(counts), "tables", round(time.monotonic()-start, 1), flush=True)
+            tcp = tools.submit(load_test, db, prepared.result(), source.read_bytes())
+        else:
+            realistic((db, "realistic"), key)
             if kind == "large":
-                copy.require(counts["page_clicks"] == 106002)
-                print("Restored rows", sum(counts.values()), flush=True)
-            if kind == "markers":
-                installed.result()
-                role = tools.submit(role_test, db, output, ids, markers)
-                load_test(db, output, raw)
-                role.result()
-            print(kind, "checks", round(time.monotonic()-start, 1), flush=True)
+                copy.sql((db, "realistic"), "INSERT INTO page_clicks(action) SELECT 'page_visit' FROM generate_series(1,106000)")
+            copy.dump(db, source, "realistic")
+        print(kind, "synthetic database", round(time.monotonic()-start, 1), flush=True)
+        verify = copy.verify
+        audit = copy.verify_copy.audit
+
+        def checked_audit(*args):
+            return audit(*args, probe=kind == "markers")
+
+        def checked_copy(container, *args):
+            verify(container, *args)
+            if kind != "markers":
+                check_realistic(container)
+
+        with patch.object(copy, "new_key", return_value=key), patch.object(copy, "verify", checked_copy), \
+                patch.object(copy.verify_copy, "audit", checked_audit):
+            output, counts = copy.make_copy(source, folder)
+        print(kind, "checked copy", len(counts), "tables", round(time.monotonic()-start, 1), flush=True)
+        if kind == "large":
+            copy.require(counts["page_clicks"] == 106002)
+            print("Restored rows", sum(counts.values()), flush=True)
+        if kind == "markers":
+            role_test(db, output, ids, markers)
+            tcp.result()
+        print(kind, "checks", round(time.monotonic()-start, 1), flush=True)
 
 
 def main():
-    if sys.argv[1:] == ["--large"]:
-        exercise("large")
-        return
-    copy.require(not sys.argv[1:])
+    copy.require(sys.argv[1:] in ([], ["--large"]))
     start = time.monotonic()
-    with ProcessPoolExecutor(max_workers=2) as pool:
-        list(pool.map(exercise, ("markers", "realistic")))
+    label = "myteam.restore.run=" + secrets.token_hex(24)
+    # Share one disposable source, with separate databases for the fixtures and TCP tests.
+    # Each copy still runs in its own socket-only container.
+    start_db = copy.restore.START
+    if not sys.argv[1:]:
+        copy.restore.START = start_db.replace("-A trust", "--auth-local=trust --auth-host=scram-sha-256").replace(
+            "-h ''", "-h 127.0.0.1")
+    with copy.restore.container("synthetic", copy.restore.IMAGE, label) as db:
+        copy.restore.START = start_db
+        copy.migrate(db)
+        if sys.argv[1:]:
+            copy.sql(db, "CREATE DATABASE realistic TEMPLATE postgres")
+            exercise("large", db)
+            return
+        role = (copy.ROOT / "deploy/vps/staging.sql").read_text().replace("\\password myteam_staging", "")
+        copy.sql(db, role + """
+            CREATE DATABASE realistic TEMPLATE postgres;
+            CREATE DATABASE prepared TEMPLATE postgres;
+            CREATE DATABASE probe OWNER myteam_staging;""")
+        with ProcessPoolExecutor(1) as pool, tempfile.TemporaryDirectory(dir=copy.restore.runtime()) as path:
+            other = pool.submit(exercise, "realistic", db)
+            with ThreadPoolExecutor(1) as tools:
+                prepared = tools.submit(prepare_load, db, Path(path))
+                exercise("markers", db, tools, prepared)
+            other.result()
     print("Both rehearsals", round(time.monotonic()-start, 1))
 
 

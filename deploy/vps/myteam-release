@@ -481,10 +481,9 @@ class Releases:
     def systemctl(self, action, unit=SERVICE):
         # A pending start/stop can take effect even after the manager dies.
         # Only the synchronous child shares the flock, never the watcher.
-        if self._lock is not None and not self._lock.closed:
-            self.run("/usr/bin/systemctl", action, unit, pass_fds=(self._lock.fileno(),))
-        else:
-            self.run("/usr/bin/systemctl", action, unit)
+        fds = (self._lock.fileno(),) if self._lock is not None and not self._lock.closed else ()
+        self.run("/usr/bin/timeout", "--kill-after=10s", "640s", "/usr/bin/systemctl",
+                 action, unit, pass_fds=fds)
 
     def stop_trial(self):
         self.trial_path.unlink(missing_ok=True)
@@ -631,6 +630,8 @@ class Releases:
         for path in self.uploads.iterdir():
             shutil.rmtree(path)
         self.sync_files()
+        self.loaded.unlink(missing_ok=True)
+        sync_directory(self.base)
         self.set_maintenance({**empty, "operation": "deploy"})
         print("Staging reset. Upload and deploy a reviewed release.")
 
@@ -725,10 +726,10 @@ class Releases:
         self.stop_trial()
         if self.loaded.exists():
             self.systemctl("start", CLEAN_UNIT)
-            self.loaded.unlink()
-            sync_directory(self.base)
         self.systemctl("start", "myteam-staging-seed.service")
         self.finish_data(current, "seed")
+        self.loaded.unlink(missing_ok=True)
+        sync_directory(self.base)
         print(f"Staging active after seed: {current}.")
 
 
@@ -748,7 +749,7 @@ def verify_root_directories():
 
 def main(args):
     require(os.geteuid() == 0, "Run the installed release manager as root.")
-    require(args == ["status"] or args == ["check"] or args == ["seed"] or args == ["reset"] or args == ["watch"] or
+    require(args == ["status"] or args == ["data-status"] or args == ["check"] or args == ["seed"] or args == ["reset"] or args == ["watch"] or
             (len(args) == 2 and args[0] == "load-data") or
             (len(args) == 2 and args[0] in {"deploy", "rollback"} and ID.fullmatch(args[1])) or
             (len(args) == 3 and args[0] == "upload" and ID.fullmatch(args[1]) and SHA.fullmatch(args[2])),
@@ -763,19 +764,20 @@ def dispatch(manager, args):
     if args == ["watch"]:
         manager.watch()
         return
-    wait = 30 if args[0] in {"status", "deploy", "rollback", "upload"} else 0
+    wait = 30 if args[0] in {"status", "data-status", "deploy", "rollback", "upload"} else 0
     with manager.locked(wait=wait):
         (manager.uploads / ".load-data").unlink(missing_ok=True)
         state = manager.maintenance()
-        require(not state or state["operation"] != "reset" or args[0] in {"status", "reset"},
+        require(not state or state["operation"] != "reset" or args[0] in {"status", "data-status", "reset"},
                 "Reset in progress. Repeat reset before other operations.")
         if args[0] in {"deploy", "rollback", "seed", "reset", "load-data"}:
             manager.start_watcher()
-        if args == ["status"]:
+        if args == ["data-status"]:
+            print(f"Loaded data: {'yes' if manager.loaded.exists() else 'no'}.")
+        elif args == ["status"]:
             print(f"Staging current: {manager.pointer('current') or 'none'}; previous: {manager.pointer('previous') or 'none'}.")
             state = manager.maintenance()
             print(f"Maintenance active: {'yes' if state else 'no'}.")
-            print(f"Loaded data: {'yes' if manager.loaded.exists() else 'no'}.")
             if state:
                 print(f"Maintenance release: {state['candidate'] or 'none'}.")
                 print(f"Maintenance operation: {state['operation']}.")

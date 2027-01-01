@@ -180,6 +180,15 @@ class Rules(unittest.TestCase):
             self.assertIn("[бвгджзклмнпрстфх]{8}", pattern)
         self.assertIn("8),'0123456789abcdef','бвгджзклмнпрстфх'", sql)
 
+    def test_owner_recovery_instructions(self):
+        staging = (copy.ROOT / "docs/staging.md").read_text()
+        data = (copy.ROOT / "docs/staging-data.md").read_text()
+        self.assertIn("six staging systemd files", staging)
+        self.assertIn("web, migration, seed, load and cleanup units are inactive", staging)
+        self.assertNotIn("updated seed before", staging)
+        self.assertIn("myteam-release data-status", data)
+        self.assertIn("after seed and health succeed", data)
+
     def test_owner_deletes_the_transferred_file(self):
         guide = (copy.ROOT / "docs/staging-data.md").read_text()
         local = guide.index('local_dump="$HOME/.local/share/myteam-staging-data/staging-data_TIME.dump"')
@@ -284,6 +293,35 @@ class IndependentCheck(unittest.TestCase):
         self.assertEqual(verify.compare(schema, {"players": [old]}, {"players": [new]}, "key", None),
                          {"players.payment_amount": 1})
 
+    def test_international_phone_digits(self):
+        for phone in ("+359\u00a02\u00a0123\u00a04567", "00359 2 123 4567", "０２/１２３４５６７", "٠٢١٢٣٤٥٦٧"):
+            source = copy.verify_copy.Sources()
+            source.add("players.parent_phone", phone)
+            for value in ("21234567.00", "0212345.67", {"total": 21234567}, [{"amount": "212345.67"}],
+                          {"number": copy.verify_copy.Decimal("2.1234567E+7")}):
+                self.assertTrue(source.numeric_leak(value), phone)
+            self.assertFalse(source.numeric_leak("2123456.00"))
+
+    def test_group_mapping_by_club(self):
+        rows = [dict(club_id="a", team_group=n) for n in (0, 1, 9999, 10000, -1)]
+        rows.append(dict(club_id="b", team_group=10000))
+        mapping = copy.verify_copy.group_numbers({"players": [dict(id=i, **r) for i, r in enumerate(rows)],
+                                                  "team_discount_configs": rows})
+        self.assertEqual([mapping[id(r)][r["team_group"]] for r in rows], [0, 1, 9999, 3, 2, 1])
+        self.assertIn("IS NOT NULL", copy.counter_expression("club_matches", "team_groups", "_int4"))
+        self.assertTrue(copy.verify_copy.valid("club_matches.team_groups", None, None, {}, "key", None))
+        self.assertIn("pg_temp.team", copy.functions())
+        self.assertIn("pg_temp.team", copy.expression("training_notes", "scope_key", "text", "scope"))
+
+    def test_price_sequences_and_period_keys(self):
+        for table in ("calculator_price_revisions", "training_plan_price_revisions"):
+            self.assertIn("ORDER BY revision", copy.counter_expression(table, "revision", "int4"))
+            load = next(load for _, load in copy.transfers() if table in load)
+            self.assertIn("max(revision)", load)
+            self.assertIn("pg_get_serial_sequence", load)
+        for column in ("run_month", "run_year"):
+            self.assertEqual(copy.counter_expression("cron_job_runs", column, "int4"), copy.ident(column))
+
     def test_numeric_limits_and_valid_empty_values(self):
         check = copy.verify_copy.valid
         times = {"2026-03-02": "", "2026-03-03": "23:59", "unknown": "private"}
@@ -302,7 +340,10 @@ class IndependentCheck(unittest.TestCase):
             for column, (ty, rule) in columns.items():
                 if ty in ("int4", "_int4") and rule == "keep" and table != "_prisma_migrations":
                     expr = copy.expression(table, column, ty, rule)
-                    self.assertRegex(expr, "least|row_number", table + "." + column)
+                    if column in ("run_month", "run_year"):
+                        self.assertEqual(expr, copy.ident(column))
+                    else:
+                        self.assertRegex(expr, "least|row_number|pg_temp.team", table + "." + column)
 
     def test_discount_order_per_club_and_team(self):
         verify = copy.verify_copy

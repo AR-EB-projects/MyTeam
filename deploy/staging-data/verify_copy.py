@@ -325,15 +325,14 @@ def strings(value):
         yield value
 
 
-def phones(s):
-    for match in re.finditer(r"\+?\d(?:[ ().-]*\d){6,}", s):
-        digits = re.sub(r"\D", "", match.group())
-        yield digits
-        if digits.startswith("359"):
-            yield "0" + digits[3:]
-            yield digits[3:]
-        elif digits.startswith("0"):
-            yield digits[1:]
+def national_digits(s):
+    text = unicodedata.normalize("NFKC", s)
+    digits = "".join(str(unicodedata.decimal(c)) for c in text if c.isdecimal())
+    if digits.startswith("00359"):
+        digits = digits[5:]
+    elif text.lstrip().startswith("+") and digits.startswith("359"):
+        digits = digits[3:]
+    return digits.lstrip("0")
 
 
 class Sources:
@@ -360,7 +359,9 @@ class Sources:
                 self.names.add(" ".join(words))
         for s in strings(value):
             if kind == "phone":
-                self.phones.update(phones(s))
+                digits = national_digits(s)
+                if len(digits) >= 7:
+                    self.phones.add(digits)
             self.ids.update(x.replace("-", "").lower() for x in UUID.findall(s))
 
     def numeric_leak(self, value):
@@ -368,10 +369,12 @@ class Sources:
             return any(self.numeric_leak(v) for v in value.values())
         if isinstance(value, list):
             return any(self.numeric_leak(v) for v in value)
-        if not isinstance(value, (Decimal, int, float, str)) or not re.fullmatch(r"-?\d+(?:\.\d+)?", str(value)):
+        if not isinstance(value, (Decimal, int, float, str)):
             return False
-        digits = str(value).lstrip("-")
-        return any(s in self.phones for s in (digits.replace(".", ""), digits.split(".")[0]))
+        digits = format(value, "f") if isinstance(value, Decimal) else str(value)
+        if not re.fullmatch(r"-?\d+(?:\.\d+)?", digits):
+            return False
+        return any(national_digits(part) in self.phones for part in (digits, digits.split(".")[0]))
 
     def leaks(self, value, words=True):
         for s in strings(value):
@@ -380,7 +383,8 @@ class Sources:
                 return True
             if not words:
                 continue
-            if self.phones and any(x in self.phones for x in phones(s)):
+            if self.phones and any(national_digits(m[0]) in self.phones
+                                   for m in re.finditer(r"\+?\d(?:[\s().-]*\d){6,}", s)):
                 return True
             words = re.findall(r"[^\W_]+", s)
             if self.surnames.intersection(words) or " ".join(words) in self.names:
@@ -431,17 +435,14 @@ def bounded_counter(path, old):
         "training_weekdays": (1, 7), "training_window_days": (0, 366), "max_spots": (1, 200),
         "home_score": (0, 999), "away_score": (0, 999), "training_credits": (1, 999),
         "default_online_training_credits": (0, 999), "remaining_training_credits": (0, 999999),
-        "run_year": (1, 9999), "run_month": (1, 12), "version": (0, 999999),
+        "version": (0, 999999),
         "revision": (1, 999999), "recipient_count": (0, 999999),
         "sort_order": (0, 999999), "expense_sort_order": (0, 999999), "revenue_sort_order": (0, 999999),
         "duration_minutes": (1, 1440), "training_duration_minutes": (1, 1440),
-        "team_group": (1, 9999), "team_groups": (1, 9999),
     }
-    if path in ("team_discount_configs.team_group", "club_matches.team_groups",
-                "club_training_group_schedules.team_group", "limited_training_events.team_group",
-                "training_sessions.team_group"):
-        low, high = 0, 9999
-    elif path.startswith("clubs.") and field.endswith(("_day", "_hour", "_minute")):
+    if field in ("team_group", "team_groups", "run_year", "run_month"):
+        return old
+    if path.startswith("clubs.") and field.endswith(("_day", "_hour", "_minute")):
         low, high = {"day": (1, 28), "hour": (0, 23), "minute": (0, 59)}[field.split("_")[-1]]
     else:
         low, high = limits[field]
@@ -472,6 +473,12 @@ def valid(path, old, new, row, key, today, source_id=None):
     if kind == "terms":
         return new == []
     if kind == "counter":
+        if path.endswith((".team_group", ".team_groups")):
+            return new == old and all(0 <= n <= 9999 for n in (new if isinstance(new, list) else [new]))
+        if path == "cron_job_runs.run_year":
+            return new == old and 1 <= new <= 9999
+        if path == "cron_job_runs.run_month":
+            return new == old and 1 <= new <= 12
         return path != "team_discount_configs.order" and new == bounded_counter(path, old)
     if kind == "amount":
         return new == old
@@ -571,7 +578,7 @@ def json_valid(kind, old, new, key):
         if type(value) is bool:
             return field in ("isActive", "isDeleted", "billingStart", "enabled")
         if type(value) is int:
-            bounds = {"teamGroup": (1, 9999), "weekday": (1, 7), "trainingDurationMinutes": (1, 1440)}
+            bounds = {"teamGroup": (0, 9999), "weekday": (1, 7), "trainingDurationMinutes": (1, 1440)}
             if field in bounds:
                 low, high = bounds[field]
                 return low <= value <= high
@@ -645,9 +652,39 @@ def discount_positions(rows):
     return positions
 
 
+def group_numbers(before):
+    clubs = {table: {r["id"]: r.get("club_id") for r in before.get(table, [])}
+             for table in ("players", "training_sessions")}
+    groups = {}
+    sources = {}
+    for table, rows in before.items():
+        for row in rows:
+            club = row.get("club_id")
+            if table == "attendance_memberships":
+                club = clubs["players"][row["player_id"]]
+            elif table == "training_session_players":
+                club = clubs["training_sessions"][row["training_session_id"]]
+            numbers = set(row.get("team_groups") or [])
+            numbers.add(row.get("team_group"))
+            if (row.get("scope_key") or "").startswith("team_group:"):
+                numbers.add(int(row["scope_key"].split(":")[1]))
+            if table == "player_report_archives" and row.get("report"):
+                numbers.add(row["report"].get("teamGroup"))
+            numbers.discard(None)
+            if numbers:
+                sources[id(row)] = club
+                groups.setdefault(club, set()).update(numbers)
+    mapping = {}
+    for club, numbers in groups.items():
+        free = (n for n in range(1, 10000) if n not in numbers)
+        mapping[club] = {n: n if 0 <= n <= 9999 else next(free) for n in sorted(numbers)}
+    return {row: mapping[club] for row, club in sources.items()}
+
+
 def compare(schema, before, after, key, today, probe=False):
     errors = Counter()
     sources = Sources()
+    groups = group_numbers(before)
     for table, rows in before.items():
         for row in rows:
             for field, value in row.items():
@@ -674,6 +711,8 @@ def compare(schema, before, after, key, today, probe=False):
             continue
         if table == "team_discount_configs":
             positions = discount_positions(before[table])
+        if table.endswith("_price_revisions"):
+            revisions = {n: i for i, n in enumerate(sorted(r["revision"] for r in before[table]), 1)}
         output = {identity(table, row): row for row in after[table]}
         if len(output) != len(after[table]) or len(output) != len(before[table]):
             errors[table] += 1
@@ -686,6 +725,12 @@ def compare(schema, before, after, key, today, probe=False):
             for field, ty in fields.items():
                 path = table + "." + field
                 value, result = old[field], new[field]
+                if value is not None and field == "team_group":
+                    value = groups[id(old)][value]
+                elif value and field == "team_groups":
+                    value = [groups[id(old)][n] for n in value]
+                elif field == "scope_key" and value and value.startswith("team_group:"):
+                    value = "team_group:" + str(groups[id(old)][int(value.split(":")[1])])
 
                 def accepted(candidate):
                     if ty == "uuid":
@@ -700,13 +745,17 @@ def compare(schema, before, after, key, today, probe=False):
                     kind = COLUMNS.get(path)
                     if path == "team_discount_configs.order":
                         return candidate == positions[old["id"]] and not sources.numeric_leak(candidate)
+                    if field == "revision" and table.endswith("_price_revisions"):
+                        return candidate == revisions[value] and not sources.numeric_leak(candidate)
                     if not valid(path, value, candidate, new, key, today, old.get("id")):
                         return False
-                    if kind in ("amount", "counter", "json:report", "json:request", "json:details"):
+                    if kind in ("amount", "counter") or ty == "jsonb":
                         if sources.numeric_leak(candidate):
                             return False
                     if kind == "json:report" and candidate is not None:
-                        return not sources.leaks(candidate.get("fullName"))
+                        number = value.get("teamGroup")
+                        expected = groups[id(old)][number] if number is not None else None
+                        return candidate.get("teamGroup") == expected and not sources.leaks(candidate.get("fullName"))
                     if kind == "name":
                         return not sources.leaks(candidate)
                     return ty == "bytea" or path == "training_images.sha256" or not sources.leaks(candidate, words=False)

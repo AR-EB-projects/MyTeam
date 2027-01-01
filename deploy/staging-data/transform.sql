@@ -2,6 +2,13 @@
 CREATE FUNCTION pg_temp.bounded(v int, lo int, hi int) RETURNS int LANGUAGE sql IMMUTABLE STRICT AS $$
  SELECT greatest(lo,least(hi,v))
 $$;
+CREATE FUNCTION pg_temp.team(club_id uuid, value int) RETURNS int LANGUAGE plpgsql STABLE STRICT AS $$
+DECLARE result int;
+BEGIN
+ IF value BETWEEN 0 AND 9999 OR current_setting('myteam.verify')='on' THEN RETURN value; END IF;
+ SELECT replacement INTO STRICT result FROM pg_temp.team_map WHERE club=club_id AND original=value;
+ RETURN result;
+END $$;
 CREATE FUNCTION pg_temp.token(s text) RETURNS bytea LANGUAGE sql STABLE STRICT AS $$
  SELECT sha256(convert_to(current_setting('myteam.key') || ':' || s, 'UTF8'))
 $$;
@@ -139,7 +146,7 @@ $$;
 CREATE FUNCTION pg_temp.report(v jsonb, rowdata jsonb) RETURNS jsonb LANGUAGE sql VOLATILE STRICT AS $$
  SELECT jsonb_build_object('id', pg_temp.id((rowdata->>'id')::uuid),
    'fullName',pg_temp.person(v->>'fullName',(rowdata->>'id')::uuid),
-   'teamGroup',pg_temp.bounded((v->>'teamGroup')::int,1,9999),
+   'teamGroup',pg_temp.team((rowdata->>'club_id')::uuid,(v->>'teamGroup')::int),
    'isActive',false,'isDeleted',true,'reportActivity',pg_temp.activity(v->'reportActivity'),
    'paymentAmount',NULL,'firstBillingMonth',(v->>'firstBillingMonth')::timestamptz,
    'paymentWorkflow',(v->>'paymentWorkflow')::public.payment_workflow,

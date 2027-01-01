@@ -70,7 +70,7 @@ read_status() {
         pattern="^Maintenance release: ($id_pattern|none)\.$"
         [[ ${lines[2]:-} =~ $pattern ]] || fail 'Unexpected staging status. Ask the owner to check step 13.'
         candidate=${BASH_REMATCH[1]}
-        [[ ${lines[3]:-} =~ ^Maintenance\ operation:\ (deploy|seed|reset)\.$ ]] || fail 'Unexpected staging status. Ask the owner to check step 13.'
+        [[ ${lines[3]:-} =~ ^Maintenance\ operation:\ (deploy|seed|reset|load-data)\.$ ]] || fail 'Unexpected staging status. Ask the owner to check step 13.'
         operation=${BASH_REMATCH[1]}
         index=4
     fi

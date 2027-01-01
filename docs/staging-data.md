@@ -38,11 +38,11 @@ The copy needs a Linux file system that supports anonymous temporary files. The 
 
    Use a new destination. The file must have one link and a path with no symbolic links. The limit is 3 GiB including the header. Expect `Staging active after load-data`, no maintenance and an active service. Check the staging site and the generated names. Keep deployments paused until you finish.
 5. Delete the file on the server with `sudo rm -- /root/staging-data_TIME.dump`. Delete the local file with `rm -- "$local_dump"`. Remove any transfer copies after failure too.
-6. To return to synthetic data, run `sudo /usr/local/sbin/myteam-release seed`. Check that status shows `Loaded data: no` and verify the two synthetic clubs before you resume deployments.
+6. To return to synthetic data, run `sudo /usr/local/sbin/myteam-release seed`. Check that `sudo /usr/local/sbin/myteam-release data-status` shows `Loaded data: no` and verify the two synthetic clubs before you resume deployments.
 
 ## Recovery
 
-Check `sudo /usr/local/sbin/myteam-release status`. Wait for the load, migration and seed units to finish. The manager removes its private copy. After a reboot, status also removes a copy left by an interrupted command.
+Check `sudo /usr/local/sbin/myteam-release status`. Wait for the load, migration, cleanup and seed units to finish. The manager removes its private copy. After a reboot, status also removes a copy left by an interrupted command.
 
 | Result | Owner action |
 | --- | --- |
@@ -55,6 +55,6 @@ Check `sudo /usr/local/sbin/myteam-release status`. Wait for the load, migration
 
 An interruption can hide a commit. A deploy of the displayed ID or a newer release keeps the database that survived. A rollback changes the release only.
 
-The manager sets `Loaded data: yes` before the load, even if the load later fails. The next seed runs the installed cleanup service to empty all public tables except migration history. After cleanup commits, the manager clears the marker and starts the current release’s seed. If cleanup fails, keep maintenance active and retry `seed`.
+The manager sets `Loaded data: yes` before the load, even if the load later fails. The next seed runs the installed cleanup service to empty all public tables except migration history. Cleanup commits before the current release seeds in a separate transaction. The manager clears the marker after seed and health succeed or after an approved reset. If cleanup, seed or health fails, retry `seed`. A deploy after a failed seed warns the owner and can start with empty tables. It preserves the marker and the next seed repeats cleanup.
 
 The manager records the current release's contract migrations before the load. It keeps all earlier contract records. The file can have an older migration history. The loader checks its names and checksums against the current release. The manager runs pending migrations before it starts web. Only the approved database reset clears the contract records.

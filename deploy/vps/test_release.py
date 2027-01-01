@@ -31,7 +31,7 @@ def run_watch(base):
     base = Path(base)
 
     def run(*args, **kwargs):
-        assert args == ("/usr/bin/systemctl", "stop", release.SERVICE)
+        assert args[3:] == ("/usr/bin/systemctl", "stop", release.SERVICE)
         (base / "running").unlink(missing_ok=True)
 
     manager = release.Releases(base, base / "hashes", run=run, trial_path=base / "trial")
@@ -105,6 +105,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue((self.base / name).exists(), name)
 
     def run_command(self, *args, **kwargs):
+        if args[0] == "/usr/bin/timeout":
+            self.assertEqual(args[:4], ("/usr/bin/timeout", "--kill-after=10s", "640s", "/usr/bin/systemctl"))
+            args = args[3:]
         self.calls.append(args)
         if args[0].endswith("systemd-run"):
             self.assertFalse(kwargs.get("pass_fds"))
@@ -561,11 +564,11 @@ class ReleaseTests(unittest.TestCase):
         self.manager.rollback(A)
         self.assertEqual(self.manager.pointer("current"), A)
         with patch("builtins.print") as output:
-            release.dispatch(self.manager, ["status"])
+            release.dispatch(self.manager, ["data-status"])
         output.assert_any_call("Loaded data: yes.")
 
         def fail_cleanup(*args, **kwargs):
-            if args[1:] == ("start", "myteam-staging-clean.service"):
+            if args[-2:] == ("start", "myteam-staging-clean.service"):
                 raise subprocess.CalledProcessError(1, args)
             return self.run_command(*args, **kwargs)
 
@@ -575,7 +578,22 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue(marker.exists())
         self.assertFalse(self.seeded)
         self.assertTrue(self.manager.maintenance())
+        self.fail_seed = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.manager.seed()
+        self.assertTrue(marker.exists())
+        with redirect_stdout(io.StringIO()) as output:
+            self.manager.deploy(A)
+        self.assertIn("Seed did not complete", output.getvalue())
+        self.assertTrue(marker.exists())
+        self.fail_seed = False
+        self.bad.add(A)
+        with self.assertRaisesRegex(release.Refusal, "Health failed"):
+            self.manager.seed()
+        self.assertTrue(marker.exists())
+        self.bad.clear()
         self.manager.seed()
+        self.assertEqual(self.calls.count(("/usr/bin/systemctl", "start", "myteam-staging-clean.service")), 3)
         self.assertFalse(marker.exists())
         self.assertTrue(self.seeded)
         self.assertLess(self.calls.index(("/usr/bin/systemctl", "start", "myteam-staging-clean.service")),
@@ -709,7 +727,7 @@ while not (base / "resume").exists():
 (base / "stopped").touch()
 """
         def paused(*args, **kwargs):
-            if args[1:] == ("stop", release.SERVICE):
+            if args[-2:] == ("stop", release.SERVICE):
                 return release.command(sys.executable, "-c", script, str(self.base), **kwargs)
             return self.run_command(*args, **kwargs)
 
@@ -1030,6 +1048,31 @@ while not (base / "resume").exists():
         self.assertEqual(self.manager.pointer("previous"), A)
         self.assertFalse((self.base / "releases" / B).exists())
 
+    def test_hanging_stop_releases_lock_after_manager_dies(self):
+        def hang(*args, **kwargs):
+            self.assertEqual(args[:4], ("/usr/bin/timeout", "--kill-after=10s", "640s", "/usr/bin/systemctl"))
+            script = "import signal,sys,pathlib; signal.signal(signal.SIGTERM,signal.SIG_IGN); pathlib.Path(sys.argv[1]).touch(); signal.pause()"
+            release.command(args[0], "--kill-after=0.2s", "0.5s", sys.executable, "-c", script,
+                            str(self.base / "paused"), **kwargs)
+
+        pid = os.fork()
+        if pid == 0:
+            try:
+                self.manager.run = hang
+                with self.manager.locked():
+                    self.manager.stop_trial()
+            finally:
+                os._exit(1)
+        try:
+            self.wait_for_path("paused")
+        finally:
+            os.kill(pid, 9)
+            os.waitpid(pid, 0)
+        with self.assertRaises(release.Refusal):
+            self.manager.locked()
+        with self.manager.locked(wait=3):
+            pass
+
     def test_reset(self):
         self.upload(A)
         self.manager.deploy(A)
@@ -1038,7 +1081,9 @@ while not (base / "resume").exists():
         self.fail_seed = True
         with self.assertRaises(subprocess.CalledProcessError):
             self.manager.seed()
+        self.manager.loaded.touch()
         self.manager.reset()
+        self.assertFalse(self.manager.loaded.exists())
         self.assertTrue(self.manager.flag.exists())
         self.assertIsNone(self.running)
         self.assertFalse(list((self.base / "releases").iterdir()))
@@ -1148,6 +1193,37 @@ while not (base / "resume").exists():
         with self.manager.locked():
             pass
 
+    def test_status_through_both_senders(self):
+        current = (HERE / "staging-ssh.sh").read_text()
+        # Reconstruct the exact 69c0b2a3 function even in a shallow CI checkout.
+        old = current.replace("deploy|seed|reset|load-data", "deploy|seed|reset")
+        legacy = old[old.index("read_status() {"):]
+        self.assertEqual(hashlib.sha256(legacy.encode()).hexdigest(),
+                         "81e517ee52d9a442ed7ecfea4515167636e7089965af2b5eb2b3c3a8429596c8")
+        self.upload(A)
+        self.manager.deploy(A)
+        for operation in ("none", "pending", "loaded", "deploy", "seed", "reset", "load-data"):
+            with self.subTest(operation=operation):
+                if operation == "pending":
+                    self.upload(B)
+                if operation == "loaded":
+                    self.manager.loaded.touch()
+                if operation in ("deploy", "seed", "reset", "load-data"):
+                    candidate = None if operation == "reset" else A
+                    self.manager.set_maintenance(dict(current=A, previous=None, candidate=candidate, operation=operation))
+                with redirect_stdout(io.StringIO()) as output:
+                    release.dispatch(self.manager, ["status"])
+                status = output.getvalue()
+                self.assertNotIn("Loaded data:", status)
+                for parser in ([current] if operation == "load-data" else [current, old]):
+                    script = parser + '\nremote() { printf "%s" "$response"; }\nread_status\nprintf "%s %s" "$operation" "$pending"'
+                    result = subprocess.run(["bash", "-ec", script], env={"response": status},
+                                            text=True, capture_output=True, check=True)
+                    expected = operation if operation not in ("loaded", "pending") else "none"
+                    self.assertEqual(result.stdout, status + expected + " " + (B if operation == "pending" else "none"))
+                if operation == "pending":
+                    self.manager.uploads.joinpath(B).rename(self.base / "pending-test")
+
     def test_status_waits_for_lock(self):
         with ThreadPoolExecutor(max_workers=1) as pool, redirect_stdout(io.StringIO()) as output:
             with self.manager.locked():
@@ -1171,7 +1247,7 @@ while not (base / "resume").exists():
             proc = subprocess.run([gate], env={"SSH_ORIGINAL_COMMAND": original}, capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(proc.stdout.splitlines(), ["-n", "--", "/usr/local/sbin/myteam-release", *suffix])
-        for original in ("", "deploy", f"deploy  {A}", f"deploy {A} extra", "status\n", f"upload {A} bad", "production", "seed", "reset", "watch", "check", "load-data /tmp/test"):
+        for original in ("", "deploy", f"deploy  {A}", f"deploy {A} extra", "status\n", f"upload {A} bad", "production", "seed", "reset", "watch", "check", "data-status", "load-data /tmp/test"):
             proc = subprocess.run([gate], env={"SSH_ORIGINAL_COMMAND": original}, capture_output=True, text=True)
             self.assertNotEqual(proc.returncode, 0)
             self.assertEqual(proc.stdout, "")
