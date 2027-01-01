@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import b2
 
-SECRET = "synthetic-never-print"
+SECRET = "K005synthetic/never+print"
 TOKEN = "token-never-print"
 
 
