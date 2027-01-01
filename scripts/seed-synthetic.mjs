@@ -28,8 +28,18 @@ function hashPassword(password) {
 async function seed(prisma) {
   const trainingDate = new Date(`${sofiaTomorrow()}T00:00:00Z`);
   await prisma.$transaction(async (tx) => {
-    // Remove earlier test data. CASCADE follows the foreign keys of clubs and players.
-    await tx.$executeRawUnsafe('TRUNCATE TABLE "clubs", "users" CASCADE');
+    if (decodeURIComponent(new URL(process.env.DATABASE_URL).pathname) === "/myteam_staging") {
+      // Staging also has tables with no club or user link, such as page clicks.
+      await tx.$executeRawUnsafe(`DO $$
+        DECLARE tables text;
+        BEGIN
+          SELECT string_agg(format('%I.%I', schemaname, tablename), ', ') INTO tables
+          FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations';
+          EXECUTE 'TRUNCATE TABLE ' || tables;
+        END $$`);
+    } else {
+      await tx.$executeRawUnsafe('TRUNCATE TABLE "clubs", "users" CASCADE');
+    }
     await tx.user.createMany({
       data: [
         { password: hashPassword(ADMIN_PASSWORD), roles: ["admin"] },

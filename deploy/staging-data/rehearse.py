@@ -1,11 +1,14 @@
 #!/usr/bin/python3 -I
 """Exercise the full copy pipeline with local migrations and synthetic data."""
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import json
+import hashlib
+import os
 from pathlib import Path
 import secrets
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import uuid
@@ -137,6 +140,8 @@ def plant(container):
                     marker = PHONE + str(secrets.randbelow(10000000))
                 markers.add(marker)
                 fields[name] = f"ARRAY['{marker}']" if ty == "_text" else copy.quote(marker)
+                if (table, column) in copy.OPEN_INPUT:
+                    continue
                 if rule in (*copy.PATTERNS, *copy.FIXED, "action", "dates", "fields"):
                     if ty == "_text":
                         value = "ARRAY['rank']" if rule == "fields" else "ARRAY['2026-03-02']"
@@ -225,6 +230,86 @@ def plant(container):
     return ids, markers, repair
 
 
+def envelope(payload):
+    digest = hashlib.sha256(payload).hexdigest()
+    return f"MYTEAM-STAGING-DATA v1\n{digest}\n{len(payload)}\n".encode() + payload
+
+
+def install_tools(container):
+    # Copy only the runtime and the seed's explicit dependencies. No project environment files.
+    root = copy.ROOT
+    node = Path(subprocess.check_output(["node", "-p", "process.execPath"], text=True).strip())
+    with subprocess.Popen(["podman", "exec", "-i", container, "tar", "-x", "-C", "/tmp"],
+                          stdin=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        with tarfile.open(fileobj=proc.stdin, mode="w|") as archive:
+            archive.add(node, "node")
+            atomic = Path("/usr/lib/libatomic.so.1")
+            if atomic.exists():
+                archive.add(atomic.resolve(), "libatomic.so.1")
+            for name in ("deploy/vps/myteam-staging-load", "scripts/seed-synthetic.mjs",
+                         "scripts/ci/testDatabaseGuard.mjs", "e2e/fixtures.mjs",
+                         "node_modules/@prisma/client", "node_modules/.prisma/client"):
+                archive.add(root / name, name)
+            for migration in copy.MIGRATIONS.glob("*/migration.sql"):
+                archive.add(migration, migration.relative_to(root))
+        proc.stdin.close()
+        copy.require(proc.wait() == 0)
+
+
+def load_test(container, output, raw):
+    secret = secrets.token_hex(24)
+    copy.sql(container, f"ALTER ROLE myteam_staging PASSWORD '{secret}';")
+    address = f"postgresql://myteam_staging:{secret}@127.0.0.1:5432/myteam_staging?sslmode=disable"
+    env = {**os.environ, "APP_ENV": "staging", "DIRECT_URL": address,
+           "DATABASE_URL": address + "&connection_limit=4"}
+    cmd = ["podman", "exec", "-i", "-w", "/tmp", "--env", "APP_ENV", "--env", "DATABASE_URL",
+           "--env", "DIRECT_URL", container]
+
+    def run(args, data=b"", success=True, **overrides):
+        options = ["--env", "PGPASSWORD"] if "PGPASSWORD" in overrides else []
+        result = subprocess.run(cmd[:-1] + options + [container] + args, input=data, capture_output=True,
+                                env={**env, **overrides}, timeout=90)
+        copy.require((result.returncode == 0) == success)
+        return result.stdout.strip()
+
+    def query(sql):
+        return run(["psql", "-XqAt", "-h", "127.0.0.1", "-U", "myteam_staging", "-d", "myteam_staging",
+                    "-v", "ON_ERROR_STOP=1"], sql.encode(), PGPASSWORD=secret)
+
+    def load(data, success=False, **overrides):
+        run(["/bin/bash", "deploy/vps/myteam-staging-load"], data, success, **overrides)
+
+    checked = envelope(output.read_bytes())
+    query("CREATE TABLE sentinel(n int); INSERT INTO sentinel VALUES (7);")
+    load(raw)
+    load(envelope(raw))
+    load(checked[:-1])
+    load(envelope(output.read_bytes()[:-100]))
+    load(checked, APP_ENV="production")
+    load(checked, DATABASE_URL=address.replace(secret, secrets.token_hex(24)) + "&connection_limit=4")
+    wrong = address.replace(secret, secrets.token_hex(24))
+    load(checked, DIRECT_URL=wrong, DATABASE_URL=wrong + "&connection_limit=4")
+    copy.require(query("SELECT n FROM sentinel") == b"7")
+    load(checked, True)
+    copy.require(query("SELECT action FROM page_clicks") == b"unknown")
+    copy.require(query("SELECT count(*) FROM partner_discounts WHERE theme_color IS NOT NULL") == b"0")
+    before = query("SELECT id FROM players ORDER BY id")
+    copy.require(before)
+    query("UPDATE _prisma_migrations SET migration_name='future' WHERE id=(SELECT min(id) FROM _prisma_migrations)")
+    newer = run(["pg_dump", "-Fc", "-h", "127.0.0.1", "-U", "myteam_staging", "myteam_staging"],
+                PGPASSWORD=secret)
+    load(envelope(newer))
+    copy.require(query("SELECT id FROM players ORDER BY id") == before)
+    copy.require(query("SELECT count(*) FROM _prisma_migrations WHERE migration_name='future'") == b"1")
+    load(checked, True)
+    copy.require(query("SELECT id FROM players ORDER BY id") == before)
+    run(["/bin/bash", "-c", "LD_LIBRARY_PATH=/tmp exec ./node scripts/seed-synthetic.mjs"])
+    copy.require(query("SELECT count(*) FROM players") == b"3")
+    copy.require(query("SELECT count(*) FROM page_clicks") == b"0")
+    copy.require(query("SELECT count(*) FROM partner_discounts") == b"0")
+    print("TCP load, refusal, rollback, repeat and seed passed", flush=True)
+
+
 def role_test(container, output, ids, markers):
     role = (copy.ROOT / "deploy/vps/staging.sql").read_text().replace("\\password myteam_staging", "")
     copy.sql(container, role)
@@ -287,9 +372,17 @@ def check_realistic(db):
 def exercise(kind):
     start = time.monotonic()
     label = "myteam.restore.run=" + secrets.token_hex(24)
+    if kind == "markers":
+        # Only the disposable source container accepts TCP. Keep the copy restores socket-only.
+        start_db = copy.restore.START
+        copy.restore.START = start_db.replace("-A trust", "--auth-local=trust --auth-host=scram-sha-256").replace(
+            "-h ''", "-h 127.0.0.1")
     with tempfile.TemporaryDirectory(dir=copy.restore.runtime()) as path:
         folder = Path(path)
-        with copy.restore.container("synthetic", copy.restore.IMAGE, label) as db:
+        with copy.restore.container("synthetic", copy.restore.IMAGE, label) as db, ThreadPoolExecutor(1) as tools:
+            if kind == "markers":
+                copy.restore.START = start_db
+                installed = tools.submit(install_tools, db)
             migrate(db)
             key = copy.new_key()
             if kind == "realistic":
@@ -308,6 +401,8 @@ def exercise(kind):
                 copy.sql(db, "BEGIN; SET LOCAL session_replication_role=replica;\n" + "\n".join(repair) + "\nCOMMIT;")
             source = folder / "source.dump"
             copy.dump(db, source)
+            if kind == "markers":
+                raw = source.read_bytes()
             print(kind, "synthetic database", round(time.monotonic()-start, 1), flush=True)
             verify = copy.verify
 
@@ -320,7 +415,9 @@ def exercise(kind):
                 output, counts = copy.make_copy(source, folder)
             print(kind, "checked copy", len(counts), "tables", round(time.monotonic()-start, 1), flush=True)
             if kind == "markers":
+                installed.result()
                 role_test(db, output, ids, markers)
+                load_test(db, output, raw)
             print(kind, "checks", round(time.monotonic()-start, 1), flush=True)
 
 

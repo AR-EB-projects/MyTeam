@@ -93,6 +93,21 @@ class Rules(unittest.TestCase):
         with self.assertRaises(ValueError):
             copy.expression("players", "full_name", "text", "unknown")
 
+    def test_open_page_actions(self):
+        source = dict(copy.validate(source=True))
+        self.assertFalse("page_clicks.action action" in source)
+        self.assertFalse("partner_discounts.theme_color color" in source)
+        self.assertIn("club_finance_categories.color color", source)
+        self.assertIn("ELSE NULL", copy.expression("partner_discounts", "theme_color", "text", "color"))
+        self.assertIn("partner_discount_usage.action action", source)
+        self.assertIn("page_clicks.action action", dict(copy.validate()))
+        expression = copy.expression("page_clicks", "action", "text", "action")
+        for action in ("page_visit", "unknown", "chatbot_option_fees", "chatbot_option_schedule",
+                       "chatbot_option_communication", "chatbot_option_discounts", "chatbot_option_other",
+                       "chatbot_cta_call", "chatbot_cta_form"):
+            self.assertIn(action, expression)
+        self.assertIn("ELSE 'unknown'", expression)
+
     def test_overlap_domains_and_uuids(self):
         queries = dict(copy.fingerprint_queries())
         for rule in ("jersey", "scope", "origin", "color", "job", "actor", "owner", "order", "recorder"):
@@ -230,7 +245,8 @@ class Publication(unittest.TestCase):
         checked.write_bytes(b"replacement")
         with self.assertRaises(ValueError):
             make.publish(checked, path)
-        self.assertEqual(path.read_bytes(), b"synthetic")
+        digest = hashlib.sha256(b"synthetic").hexdigest()
+        self.assertEqual(path.read_bytes(), f"MYTEAM-STAGING-DATA v1\n{digest}\n9\nsynthetic".encode())
         self.assertEqual(list(self.output.iterdir()), [path])
 
     def test_failure_removes_partial_output(self):

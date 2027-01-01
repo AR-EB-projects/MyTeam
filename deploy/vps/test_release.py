@@ -67,6 +67,8 @@ class ReleaseTests(unittest.TestCase):
         self.migrations = []
         self.fail_migration = False
         self.fail_seed = False
+        self.fail_load = False
+        self.loaded = []
         self.seeded = False
         self.active_jobs = set()
         self.fail_watcher = False
@@ -143,6 +145,12 @@ class ReleaseTests(unittest.TestCase):
                 release_id = unit.split("@", 1)[1].removesuffix(".service")
                 self.migrations.append(release_id)
                 if self.fail_migration:
+                    raise subprocess.CalledProcessError(1, args)
+            elif action == "start" and unit == "myteam-staging-load.service":
+                self.assertIsNone(self.running)
+                self.assertEqual(self.manager.maintenance()["operation"], "load-data")
+                self.loaded.append((self.base / "uploads/.load-data").read_bytes())
+                if self.fail_load:
                     raise subprocess.CalledProcessError(1, args)
             elif action == "start" and "seed" in unit:
                 self.assertIsNone(self.running)
@@ -464,6 +472,204 @@ class ReleaseTests(unittest.TestCase):
         self.manager.clean_leftovers()
         self.assertFalse((self.base / "releases" / A).exists())
         self.assertEqual(len(list((self.base / "releases").iterdir())), 3)
+
+    def data_file(self):
+        path = self.base / "data"
+        payload = b"PGDMP synthetic"
+        digest = hashlib.sha256(payload).hexdigest()
+        path.write_bytes(f"MYTEAM-STAGING-DATA v1\n{digest}\n{len(payload)}\n".encode() + payload)
+        path.chmod(0o600)
+        return path
+
+    def load(self, path):
+        with patch.object(release, "DATA_UID", os.getuid()), patch.object(release, "DISK_RESERVE", 0):
+            self.manager.load_data(path)
+
+    def test_load_refusals(self):
+        path = self.data_file()
+        with self.assertRaises(release.Refusal):
+            self.load(path)
+        self.upload(A)
+        self.manager.deploy(A)
+        link = self.base / "link"
+        link.symlink_to(path)
+        parent = self.base / "parent"
+        parent.symlink_to(self.base)
+        fifo = self.base / "fifo"
+        os.mkfifo(fifo)
+        hard = self.base / "hard"
+        hard.hardlink_to(path)
+        for bad in (Path("relative"), link, parent / "data", self.base, path, fifo, self.base / "absent"):
+            with self.assertRaises(release.Refusal):
+                self.load(bad)
+        hard.unlink()
+        path.chmod(0o640)
+        with self.assertRaises(release.Refusal):
+            self.load(path)
+        path.chmod(0o600)
+        for key, value in (("DATA_UID", os.getuid()+1), ("DATA_LIMIT", 1), ("DISK_RESERVE", 10**20),
+                           ("INODE_RESERVE", 10**20)):
+            with patch.object(release, "DATA_UID", os.getuid()), patch.object(release, key, value), \
+                    self.assertRaises(release.Refusal):
+                self.manager.load_data(path)
+        data = path.read_bytes()
+        for bad in (b"PGDMP", data[:-1], data+b"x", data.replace(b"v1", b"v2"),
+                    data.replace(b"15\nPG", b"14\nPG"), data.replace(b"synthetic", b"modified!"),
+                    data.replace(b"15\nPG", b"015\nPG")):
+            path.write_bytes(bad)
+            with self.assertRaises(release.Refusal):
+                self.load(path)
+        self.assertFalse(self.loaded)
+        self.assertEqual(self.running, A)
+        self.assertIsNone(self.manager.maintenance())
+        self.assertFalse((self.base / "uploads/.load-data").exists())
+
+    def test_load_and_recover(self):
+        self.upload(A, marker=True)
+        self.manager.deploy(A)
+        path = self.data_file()
+        original = path.read_bytes()
+        self.active_jobs.add("myteam-staging-load.service")
+        with self.assertRaisesRegex(release.Refusal, "still running"):
+            self.load(path)
+        self.active_jobs.clear()
+        with patch.object(self.manager, "stop_trial", side_effect=lambda: path.unlink() or setattr(self, "running", None)):
+            self.load(path)
+        self.assertEqual(self.loaded, [original])
+        self.assertEqual(self.migrations, [A, A])
+        self.assertEqual(self.running, A)
+        self.assertFalse(self.manager.maintenance())
+        self.assertFalse((self.base / "uploads/.load-data").exists())
+        self.fail_load = True
+        with self.assertRaisesRegex(release.Refusal, "Load failed"):
+            self.load(self.data_file())
+        self.assertEqual(self.running, A)
+        self.assertFalse(self.manager.maintenance())
+        self.assertFalse((self.base / "uploads/.load-data").exists())
+        self.assertFalse(self.manager.barrier(A))
+
+    def test_load_contracts_and_failed_copy(self):
+        self.upload(A, marker=True)
+        self.manager.deploy(A)
+        path = self.data_file()
+        private = self.base / "uploads/.load-data"
+        with patch.object(release.os, "fsync", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.load(path)
+        self.assertFalse(private.exists())
+        self.assertIsNone(self.manager.maintenance())
+        self.assertEqual(self.running, A)
+        contract = self.base / "releases" / A / "prisma/migrations/one/migration.sql"
+        contract.chmod(0o600)
+        contract.write_text("SELECT 2;\n" + release.MARKER)
+        with self.assertRaisesRegex(release.Refusal, "Contract"):
+            self.load(path)
+        self.assertFalse(private.exists())
+        self.assertFalse(self.loaded)
+        self.assertEqual(self.running, A)
+
+    def test_load_dispatch_and_orphan_cleanup(self):
+        self.upload(A)
+        self.manager.deploy(A)
+        path = self.data_file()
+        private = self.base / "uploads/.load-data"
+        private.write_bytes(b"interrupted")
+        release.dispatch(self.manager, ["status"])
+        self.assertFalse(private.exists())
+        with patch.object(release.os, "geteuid", return_value=2002), self.assertRaisesRegex(release.Refusal, "root"):
+            release.main(["load-data", str(path)])
+        with patch.object(release, "DATA_UID", os.getuid()), patch.object(release, "DISK_RESERVE", 0):
+            release.dispatch(self.manager, ["load-data", str(path)])
+        self.assertEqual(self.watcher.wait(timeout=5), 0)
+        self.assertEqual(self.loaded, [path.read_bytes()])
+        self.assertFalse(private.exists())
+
+    def test_load_service_timeout(self):
+        self.upload(A)
+        self.manager.deploy(A)
+        path = self.data_file()
+        original = self.manager.systemctl
+
+        def timeout(action, unit=release.SERVICE):
+            if unit == release.LOAD_UNIT:
+                self.active_jobs.add(unit)
+                raise subprocess.TimeoutExpired(unit, 1)
+            original(action, unit)
+
+        with patch.object(self.manager, "systemctl", timeout), self.assertRaises(subprocess.TimeoutExpired):
+            self.load(path)
+        self.assertEqual(self.manager.maintenance()["operation"], "load-data")
+        self.assertIsNone(self.running)
+        self.assertFalse((self.base / "uploads/.load-data").exists())
+        for command in (lambda: self.load(path), self.manager.seed, lambda: self.manager.deploy(A)):
+            with self.assertRaisesRegex(release.Refusal, "still running"):
+                command()
+        self.active_jobs.clear()
+        self.manager.deploy(A)
+        self.assertEqual(self.running, A)
+
+    def test_load_maintenance(self):
+        self.upload(A)
+        self.manager.deploy(A)
+        path = self.data_file()
+        for retry in ("load-data", "seed", "deploy"):
+            with self.subTest(retry=retry):
+                self.fail_migration = retry != "deploy"
+                self.bad = {A} if retry == "deploy" else set()
+                with self.assertRaises(release.Refusal):
+                    self.load(path)
+                self.assertIsNone(self.running)
+                self.assertEqual(self.manager.maintenance()["operation"], "load-data")
+                self.assertFalse((self.base / "uploads/.load-data").exists())
+                self.fail_migration = False
+                self.bad.clear()
+                if retry == "load-data":
+                    self.load(path)
+                elif retry == "seed":
+                    self.manager.seed()
+                    self.assertTrue(self.seeded)
+                else:
+                    self.manager.deploy(A)
+                self.assertIsNone(self.manager.maintenance())
+                self.assertEqual(self.running, A)
+
+    def test_killed_load(self):
+        self.upload(A)
+        self.manager.deploy(A)
+        path = self.data_file()
+        with patch.object(self.manager, "stop_trial", side_effect=self.interrupt):
+            self.kill_at(lambda: self.load(path))
+        self.assertEqual(self.manager.maintenance()["operation"], "load-data")
+        self.manager.watch()
+        self.assertFalse((self.base / "uploads/.load-data").exists())
+        self.assertIsNone(self.running)
+        self.manager.deploy(A)
+        self.assertEqual(self.running, A)
+
+    def test_killed_load_after_commit(self):
+        self.upload(A)
+        self.manager.deploy(A)
+        path = self.data_file()
+        for point in ("migrate", "clear_maintenance"):
+            with patch.object(self.manager, point, side_effect=lambda *args: self.interrupt()):
+                self.kill_at(lambda: self.load(path))
+            self.manager.watch()
+            self.assertEqual(self.manager.maintenance()["operation"], "load-data")
+            self.assertIsNone(self.running)
+            self.assertFalse(self.manager.trial_path.exists())
+            self.manager.seed()
+            self.assertEqual(self.running, A)
+
+    def test_load_unit_restrictions(self):
+        seed = (HERE / "myteam-staging-seed.service").read_text().splitlines()
+        load = (HERE / "myteam-staging-load.service").read_text().splitlines()
+        for line in seed:
+            if not line.startswith(("Description=", "ExecStart=")):
+                self.assertIn(line, load)
+        self.assertIn("StandardInput=file:/srv/myteam/staging/uploads/.load-data", load)
+        self.assertIn("StandardOutput=null", load)
+        self.assertIn("StandardError=null", load)
+        self.assertIn("ExecStart=/bin/bash /usr/local/sbin/myteam-staging-load", load)
+        self.assertNotIn("load-data", (HERE / "myteam-staging.sudoers").read_text())
 
     def test_seed(self):
         self.upload(A)
@@ -878,7 +1084,7 @@ class ReleaseTests(unittest.TestCase):
             proc = subprocess.run([gate], env={"SSH_ORIGINAL_COMMAND": original}, capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(proc.stdout.splitlines(), ["-n", "--", "/usr/local/sbin/myteam-release", *suffix])
-        for original in ("", "deploy", f"deploy  {A}", f"deploy {A} extra", "status\n", f"upload {A} bad", "production", "seed", "reset", "watch", "check"):
+        for original in ("", "deploy", f"deploy  {A}", f"deploy {A} extra", "status\n", f"upload {A} bad", "production", "seed", "reset", "watch", "check", "load-data /tmp/test"):
             proc = subprocess.run([gate], env={"SSH_ORIGINAL_COMMAND": original}, capture_output=True, text=True)
             self.assertNotEqual(proc.returncode, 0)
             self.assertEqual(proc.stdout, "")

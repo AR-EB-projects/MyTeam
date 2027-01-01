@@ -2,6 +2,7 @@
 """Publish a checked staging copy from the latest daily backup."""
 import argparse
 import ctypes
+import hashlib
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -29,6 +30,10 @@ def publish(checked, destination, cleanup=None):
     try:
         with os.fdopen(fd, "wb") as file, checked.open("rb") as source:
             os.fchmod(fd, 0o600)
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+            size = source.tell()
+            source.seek(0)
+            file.write(f"MYTEAM-STAGING-DATA v1\n{digest}\n{size}\n".encode())
             shutil.copyfileobj(source, file)
             file.flush()
             os.fsync(fd)

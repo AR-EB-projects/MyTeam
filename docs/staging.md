@@ -1,6 +1,6 @@
 # MyTeam staging on the shared VPS
 
-Staging at `https://staging.myteam7.com` uses synthetic data, its own user, database and service. It has no scheduled jobs or provider credentials. External delivery requires `APP_ENV=production`.
+Staging at `https://staging.myteam7.com` uses its own user, database and service. It has no scheduled jobs or provider credentials. External delivery requires `APP_ENV=production`. Treat staging as private.
 
 | Item | Purpose |
 | --- | --- |
@@ -10,7 +10,7 @@ Staging at `https://staging.myteam7.com` uses synthetic data, its own user, data
 | `shared/.env`, `shared/cache/<id>` | Root-only configuration, service-owned image cache |
 | `/etc/myteam/production-secret-hashes` | Root-only production value hashes |
 | `myteam-staging.service` | Next.js on 127.0.0.1:3003 |
-| `myteam-staging-migrate@<id>.service`, `myteam-staging-seed.service` | Restricted migration and seed operations |
+| `myteam-staging-migrate@<id>.service`, `myteam-staging-seed.service`, `myteam-staging-load.service` | Restricted migration, seed and data load operations |
 
 Each unit is limited to 768 MiB and 256 tasks. The slice is limited to 1 GiB and 384 tasks. Task use depends on CPU cores. CPU weight 25 is relative to the default of 100. Systemd permits loopback traffic, private temporary files and cache writes. It hides production paths and home directories. Node JIT needs executable memory.
 
@@ -45,7 +45,7 @@ Only one run of this workflow can deploy at a time. Do not start a manual stagin
 
 ## Owner procedure
 
-Get separate owner approval for each step. Work from trusted `deploy/vps` files unless instructed otherwise. Stop on unexpected output or a failed check. Keep the owner SSH session open. Never copy production data or secrets to staging.
+Get separate owner approval for each step. Work from trusted `deploy/vps` files unless instructed otherwise. Stop on unexpected output or a failed check. Keep the owner SSH session open. Never copy production secrets or raw data to staging. Use synthetic data or only the checked output of `deploy/staging-data/make-copy`. Follow the [owner data procedure](staging-data.md).
 
 After each change to SSH, Nginx, PostgreSQL or systemd, check production health, PM2 process ID and start time, and database connection count against step 1. After each Nginx reload, also compare the unknown-host responses and certificates. Save protected copies before you change existing files.
 
@@ -104,7 +104,7 @@ Expect `Staging users and folders present.` twice. New accounts use the IDs 2001
 ### 3. Install commands and SSH restrictions
 
 ```sh
-sudo install -o root -g root -m 0755 myteam-gate myteam-release myteam-secret-hashes /usr/local/sbin/ &&
+sudo install -o root -g root -m 0755 myteam-gate myteam-release myteam-secret-hashes myteam-staging-load /usr/local/sbin/ &&
 sudo install -o root -g root -m 0440 myteam-staging.sudoers /etc/sudoers.d/myteam-staging &&
 sudo visudo -c
 ```
@@ -222,8 +222,8 @@ Expect `Staging configuration accepted.`. Undo by restoring protected copies or 
 ### 8. Install systemd units
 
 ```sh
-sudo install -o root -g root -m 0644 myteam-staging.service myteam-staging-migrate@.service myteam-staging-seed.service myteam-staging.slice /etc/systemd/system/ &&
-sudo systemd-analyze verify /etc/systemd/system/myteam-staging.service /etc/systemd/system/myteam-staging-migrate@.service /etc/systemd/system/myteam-staging-seed.service /etc/systemd/system/myteam-staging.slice
+sudo install -o root -g root -m 0644 myteam-staging.service myteam-staging-migrate@.service myteam-staging-seed.service myteam-staging-load.service myteam-staging.slice /etc/systemd/system/ &&
+sudo systemd-analyze verify /etc/systemd/system/myteam-staging.service /etc/systemd/system/myteam-staging-migrate@.service /etc/systemd/system/myteam-staging-seed.service /etc/systemd/system/myteam-staging-load.service /etc/systemd/system/myteam-staging.slice
 ```
 
 Continue only if verification succeeds.
@@ -246,6 +246,22 @@ sudo systemd-run --wait --collect --pipe -p User=myteam-staging -p IPAddressDeny
 ```
 
 Expect failure. A reachable outside address, unavailable BPF enforcement or unreachable baseline is a blocker. Undo by removing the new units and reloading systemd.
+
+#### Update an existing installation
+
+Pause deployments. Check `myteam-release status` as root. Wait for all jobs to finish. Require a healthy release with no maintenance. Save the current manager in a private owner folder. From the reviewed `deploy/vps` folder, run these commands.
+
+```sh
+sudo install -o root -g root -m 0755 myteam-staging-load /usr/local/sbin/ &&
+sudo install -o root -g root -m 0644 myteam-staging-load.service /etc/systemd/system/ &&
+sudo systemd-analyze verify /etc/systemd/system/myteam-staging-load.service &&
+sudo systemctl daemon-reload &&
+sudo install -o root -g root -m 0755 myteam-release /usr/local/sbin/ &&
+sudo /usr/local/sbin/myteam-release check &&
+sudo /usr/local/sbin/myteam-release status
+```
+
+Deploy the reviewed release with the updated seed before you use `myteam-release load-data FILE`. Only root can run this command. Keep the load unit disabled. The manager starts it for one load.
 
 ### 9. Install the HTTP site and certificate
 
@@ -342,7 +358,7 @@ sudo /usr/local/sbin/myteam-release check
 
 Expect active service, correct user and limits, health and accepted configuration. Check the PID working directory, hidden paths, read-only releases and network filter. Make an image request and check that only `shared/cache/<id>` changes. Check the login page, assets, health, robots headers on all responses, staging URLs and concurrent requests. Use Basic authentication prompts.
 
-**Separate destructive seed approval.** Pause deployments. Seed replaces synthetic data. It accepts `myteam_staging` on localhost with `APP_ENV=staging` and `CI` unset. Repository fixture logins are fixed. Basic authentication is the only real barrier to users with those logins. Use strong separate credentials. Never use `seed-users.mjs`.
+**Separate destructive seed approval.** Pause deployments. Seed replaces all staging data with synthetic data. It accepts `myteam_staging` on localhost with `APP_ENV=staging` and `CI` unset. Repository fixture logins are fixed. Basic authentication is the only real barrier to users with those logins. Use strong separate credentials. Never use `seed-users.mjs`.
 
 ```sh
 sudo /usr/local/sbin/myteam-release seed
@@ -367,6 +383,7 @@ Undo with `sudo systemctl disable myteam-staging.service`. Check production agai
 Check `ssh deploy@staging.myteam7.com status`. The persistent maintenance record blocks boot startup and saves the earlier link pair. Only a temporary `/run` authorization permits a health trial. A separate systemd watcher unit stops web under the lock if maintenance remains. After reboot, `/run` is empty. If the watcher fails, pause deployments, hold the release lock, stop `myteam-staging.service` and remove `/run/myteam-staging-trial`. Release the lock. The four SSH commands wait up to 30 seconds for the lock. If the lock is busy, wait and repeat status before recovery.
 
 - If status shows `Maintenance operation: reset.`, repeat `reset`. Keep deployments paused until reset succeeds.
+- If status shows `Maintenance operation: load-data.`, wait for the load and migration units to finish. Follow the [data recovery steps](staging-data.md). Check the data after recovery.
 - If status shows `Maintenance operation: seed.`, wait for the seed unit to finish and retry `seed`. If it fails again, deploy the displayed ID or use the standard recovery below. Deploy of the displayed or a newer ID warns that seed did not complete.
 - Retry the pending upload or `deploy <id>`. If upload says the ID exists, deploy that ID. For a rejected archive or a refused release, obtain separate approval to remove that pending ID only. Use `sudo flock -n /srv/myteam/staging/lock rm -r -- /srv/myteam/staging/uploads/<id>` (substitute the actual ID).
 - After maintenance starts, wait for the migration or seed unit to finish. Deploy the displayed maintenance ID or upload and deploy a newer ID. Prisma runs `migrate deploy` again. It skips applied migrations and refuses after a failed migration.
@@ -411,6 +428,6 @@ Expect a root shell. If the lock is busy, stop and wait. Run these operations in
 1. `systemctl disable --now myteam-staging.service`. Check inactive service. Undo by enabling and starting only after approval and health checks.
 2. Save and unlink the staging site files. Run `nginx -t`. Only if accepted, reload Nginx. Repeat the unknown-host and production checks from step 1. Remove only the staging certificate with `certbot delete --cert-name staging.myteam7.com`, its renewal configuration and staging DNS record. Remove the staging password file. Undo by restoring protected files and obtaining a new certificate if necessary.
 3. Approve destructive removal of the staging database and role. Run `sudo -u postgres psql -X -v ON_ERROR_STOP=1 -c 'DROP DATABASE myteam_staging;'`. On success, run the same command with `DROP ROLE myteam_staging;`. Undo only from an approved staging backup. Remove the staging HBA rules, check and reload as in step 5. Check new connections.
-4. Remove the four staging systemd files and run `systemctl daemon-reload`. Undo by reinstalling the reviewed units. Remove `/run/myteam-staging-trial` if present.
+4. Remove the five staging systemd files and run `systemctl daemon-reload`. Undo by reinstalling the reviewed units. Remove `/run/myteam-staging-trial` if present.
 5. Remove `/etc/ssh/sshd_config.d/myteam-deploy.conf`. Check `sshd -t` before reload. Undo by reinstalling the reviewed SSH and sudo files and key.
-6. Remove `/usr/local/sbin/myteam-gate`, `/usr/local/sbin/myteam-release`, `/usr/local/sbin/myteam-secret-hashes` and `/etc/myteam/production-secret-hashes`. Inspect `/srv/myteam/staging` with `ls -ld`. Approve destructive removal of this directory only, then use `rm -r -- /srv/myteam/staging`. Remove the two accounts only if created for staging and unused elsewhere. Keep shared parent directories. Exit the locked shell. Check the full baseline in step 1. Undo by reinstalling and restoring staging-only backups.
+6. Remove `/usr/local/sbin/myteam-gate`, `/usr/local/sbin/myteam-release`, `/usr/local/sbin/myteam-staging-load`, `/usr/local/sbin/myteam-secret-hashes` and `/etc/myteam/production-secret-hashes`. Inspect `/srv/myteam/staging` with `ls -ld`. Approve destructive removal of this directory only, then use `rm -r -- /srv/myteam/staging`. Remove the two accounts only if created for staging and unused elsewhere. Keep shared parent directories. Exit the locked shell. Check the full baseline in step 1. Undo by reinstalling and restoring staging-only backups.

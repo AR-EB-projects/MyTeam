@@ -48,12 +48,15 @@ FIXED = {
     "waiver": "admin coach",
 }
 ACTIONS = {
-    "page_clicks": "unknown page_visit",
+    "page_clicks": """unknown page_visit chatbot_option_fees chatbot_option_schedule
+        chatbot_option_communication chatbot_option_discounts chatbot_option_other chatbot_cta_call chatbot_cta_form""",
     "partner_discount_usage": "view copy link_click",
     "club_subscription_changes": "setup initial_trial configure contract trial start_paid fee payment void",
     "club_calculator_changes": "configure price grant payment restore void",
     "club_training_plan_changes": "configure price grant payment restore void",
 }
+# These two routes accept arbitrary text. Check the replacement on output.
+OPEN_INPUT = {("page_clicks", "action"): "'unknown'", ("partner_discounts", "theme_color"): "NULL"}
 PATTERNS = {
     "date": DATE, "month": MONTH, "time": TIME, "color": "#[a-fA-F0-9]{6}",
     "currency": "EUR|BGN", "checksum": "[a-f0-9]{64}",
@@ -182,6 +185,9 @@ def regex(value, regex):
 
 def expression(table, column, ty, rule):
     c = ident(column)
+    if (table, column) in OPEN_INPUT:
+        require(ty == "text" and rule in ("action", "color"))
+        return f"CASE WHEN {regex(c, pattern(table, rule))} THEN {c} ELSE {OPEN_INPUT[table, column]} END"
     if rule == "keep":
         require(ty.split("(")[0] in {
             "bool", "int4", "int8", "_int4", "float8", "date", "numeric", "timestamp",
@@ -346,6 +352,8 @@ def validate(source=False):
                 yield f"{table}.* empty", f"SELECT 1 FROM {name}"
             continue
         for column, (_, rule) in columns.items():
+            if source and (table, column) in OPEN_INPUT:
+                continue
             if source and rule.startswith("json:"):
                 c = ident(column)
                 condition = f"{c} IS NOT NULL AND pg_temp.try_json({quote(rule[5:])}, {c}, to_jsonb(t)) IS NULL"

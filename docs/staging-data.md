@@ -1,0 +1,52 @@
+# Load a checked copy into staging
+
+Only the owner can load a copy. Get separate approval for the copy, the load and the seed. Pause deployments. Limit access to staging. Keep the file and staging private. Dates, amounts and attendance can identify small groups.
+
+1. Check the [staging installation](staging.md). Require a healthy current release with the updated seed. Check free space on the server for the file, the SQL, the database and the transaction log.
+2. On the owner computer, use the reviewed copy tool with the production migrations. Use the reader setup for `deploy/backup/restore-test`. Use a private folder on encrypted storage. From the repository root, run:
+
+   ```sh
+   umask 077
+   mkdir -m 0700 "$HOME/staging-copy"
+   deploy/staging-data/make-copy --output "$HOME/staging-copy"
+   ```
+
+   Use only the new `staging-data_TIME.dump` after all checks pass. The first three lines give the format, the SHA-256 and the byte count of the dump. The hash checks integrity. Trust the source of the file. Never add a header to a raw dump.
+3. Use your verified owner SSH connection. Replace `TIME` and `OWNER` below. Send the file to a new private folder. Use the same name on both computers.
+
+   ```sh
+   ssh OWNER 'umask 077 && mkdir -m 0700 staging-copy'
+   scp "$HOME/staging-copy/staging-data_TIME.dump" OWNER:staging-copy/
+   ```
+
+4. In the owner session on the server, run:
+
+   ```sh
+   file="$HOME/staging-copy/staging-data_TIME.dump"
+   sudo test ! -e /root/staging-data_TIME.dump &&
+   sudo install -o root -g root -m 0600 "$file" /root/staging-data_TIME.dump &&
+   rm -- "$file" &&
+   sudo /usr/local/sbin/myteam-release load-data /root/staging-data_TIME.dump
+   sudo /usr/local/sbin/myteam-release status
+   ```
+
+   Use a new destination. The file must have one link and a path with no symbolic links. The limit is 3 GiB including the header. Expect `Staging active after load-data`, no maintenance and an active service. Check the staging site and the generated names. Keep deployments paused until you finish.
+5. Delete the file on the server with `sudo rm -- /root/staging-data_TIME.dump`. Delete the local file with `rm -- "$HOME/staging-copy/staging-data_TIME.dump"`. Remove any transfer copies after failure too.
+6. To return to synthetic data, run `sudo /usr/local/sbin/myteam-release seed`. Check status and the two synthetic clubs before you resume deployments.
+
+## Recovery
+
+Check `sudo /usr/local/sbin/myteam-release status`. Wait for the load, migration and seed units to finish. The manager removes its private copy. After a reboot, status also removes a copy left by an interrupted command.
+
+| Result | Owner action |
+| --- | --- |
+| File check fails before maintenance | Check the file or free space. Repeat `load-data FILE`. |
+| Load fails before commit | The old rows stay. The manager runs migrations and checks health. Check status and the data. |
+| Maintenance shows `load-data` | Check free space and job status. Use `deploy ID` with the displayed ID to run migrations and start staging. Check which data is present. |
+| You want to replace the data again | Repeat `load-data FILE` with a checked file. A new load replaces the whole public schema. |
+| You want synthetic data during load maintenance | Run `seed`. It runs current migrations first. |
+| Migration or health fails again | Keep maintenance active. Follow [staging recovery](staging.md#13-recover-an-interruption-or-failure). |
+
+An interruption can hide a commit. A deploy of the displayed ID or a newer release keeps the database that survived. A rollback changes the release only.
+
+The manager records the current release's contract migrations before the load. It keeps all earlier contract records. The file can have an older migration history. The loader checks its names and checksums against the current release. The manager runs pending migrations before it starts web. Only the approved database reset clears the contract records.
