@@ -61,6 +61,10 @@ An interruption can hide a commit. A deploy of the displayed ID or a newer relea
 
 The manager records `loaded` before each load. If `data-status` shows `Loaded data: yes`, the next seed runs the installed cleanup service to empty all public tables except migration history. An empty or unknown marker also requires cleanup.
 
-After cleanup commits, the manager records `cleaned` before seeding. If `data-status` shows `Loaded data: cleaned, seed needed`, retry `seed` during seed maintenance or deploy the displayed ID or a newer release. Deploy runs migrations, seeds the selected release and checks web health. A failure keeps maintenance active and preserves `cleaned` for retry. The manager clears the marker after seed and health succeed or after an approved reset.
+If status shows `Maintenance operation: seed.` and `data-status` shows `Loaded data: yes`, cleanup is unconfirmed. Web stays stopped. The manager refuses deploy, rollback and new loads. Wait for cleanup and seed to finish, then retry `seed` or follow the [approved reset procedure](staging.md#13-recover-an-interruption-or-failure).
+
+After cleanup commits, the manager records `cleaned` before seeding. If `data-status` shows `Loaded data: cleaned, seed needed`, retry `seed` during seed maintenance or deploy the displayed ID or a newer release. Deploy runs migrations, seeds the selected release and checks web health. Seed or health failure keeps maintenance active and preserves `cleaned` for retry.
+
+After seed and health succeed, the manager removes the marker and syncs its directory before clearing maintenance. If removal or sync fails, web stops and maintenance stays active. Check `status` and `data-status` again before retrying. An approved reset also clears the marker.
 
 The manager records the current release's contract migrations before the load. It keeps all earlier contract records. The file can have an older migration history. The loader checks its names and checksums against the current release. The manager runs pending migrations before it starts web. Only the approved database reset clears the contract records.

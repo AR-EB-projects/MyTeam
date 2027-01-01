@@ -350,6 +350,18 @@ class Releases:
             return None
         return "cleaned" if self.loaded.read_bytes() == b"cleaned" else "loaded"
 
+    def require_cleanup_confirmed(self, state):
+        require(not (state and state["operation"] == "seed" and self.data_marker() == "loaded"),
+                "Staging clean-up is not confirmed. Run seed again or do an approved reset.")
+
+    def clear_seed_marker(self):
+        try:
+            self.loaded.unlink(missing_ok=True)
+            sync_directory(self.base)
+        except OSError:
+            self.stop_trial()
+            raise
+
     def mark_data(self, word):
         temporary = self.base / ".loaded-data.new"
         temporary.unlink(missing_ok=True)
@@ -531,7 +543,7 @@ class Releases:
             if old != release_id:
                 self.switch("previous", old)
             if seed_needed:
-                self.loaded.unlink()
+                self.clear_seed_marker()
             self.clear_maintenance()
             print(f"Staging active: {release_id}.")
             return
@@ -581,6 +593,7 @@ class Releases:
         return state
 
     def deploy(self, release_id):
+        self.require_cleanup_confirmed(self.maintenance())
         self.clean_leftovers()
         state = self.begin(release_id)
         pending = self.maintenance()
@@ -697,6 +710,8 @@ class Releases:
         if not self.trial(current, "start"):
             self.stop_trial()
             raise Refusal(f"Health failed after {action}. Staging stopped.")
+        if action == "seed":
+            self.clear_seed_marker()
         self.clear_maintenance()
 
     def load_data(self, path):
@@ -749,8 +764,6 @@ class Releases:
             self.mark_data("cleaned")
         self.systemctl("start", "myteam-staging-seed.service")
         self.finish_data(current, "seed")
-        self.loaded.unlink(missing_ok=True)
-        sync_directory(self.base)
         print(f"Staging active after seed: {current}.")
 
 
@@ -787,8 +800,10 @@ def dispatch(manager, args):
         return
     wait = 30 if args[0] in {"status", "data-status", "deploy", "rollback", "upload"} else 0
     with manager.locked(wait=wait):
-        (manager.uploads / ".load-data").unlink(missing_ok=True)
         state = manager.maintenance()
+        if args[0] in {"deploy", "rollback", "load-data"}:
+            manager.require_cleanup_confirmed(state)
+        (manager.uploads / ".load-data").unlink(missing_ok=True)
         require(not state or state["operation"] != "reset" or args[0] in {"status", "data-status", "reset"},
                 "Reset in progress. Repeat reset before other operations.")
         if args[0] in {"deploy", "rollback", "seed", "reset", "load-data"}:

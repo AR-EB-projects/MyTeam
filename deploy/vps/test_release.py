@@ -1,6 +1,7 @@
 """Local tests. The manager uses temporary paths and stub service commands."""
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextlib import redirect_stdout
+import errno
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -606,6 +607,145 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue(self.seeded)
         self.assertLess(self.calls.index(("/usr/bin/systemctl", "start", "myteam-staging-clean.service")),
                         self.calls.index(("/usr/bin/systemctl", "start", "myteam-staging-seed.service")))
+
+    def test_unconfirmed_cleanup_blocks_recovery(self):
+        for failure in ("kill", "enospc"):
+            with self.subTest(failure=failure):
+                self.setUp()
+                self.upload(A)
+                self.manager.deploy(A)
+                path = self.data_file()
+                self.load(path)
+                self.upload(B)
+                self.calls.clear()
+                cleanup = ("/usr/bin/systemctl", "start", release.CLEAN_UNIT)
+                if failure == "kill":
+                    def interrupt_marker(word):
+                        self.assertEqual(word, "cleaned")
+                        self.assertIn(cleanup, self.calls)
+                        self.interrupt()
+
+                    with patch.object(self.manager, "mark_data", interrupt_marker):
+                        self.kill_at(lambda: release.dispatch(self.manager, ["seed"]), locked=False)
+                    self.wait_for_path("watch-done")
+                else:
+                    replace = Path.replace
+
+                    def fail_replace(source, target):
+                        if target == self.manager.loaded:
+                            raise OSError(errno.ENOSPC, "Disk full")
+                        return replace(source, target)
+
+                    with patch.object(Path, "replace", fail_replace), self.assertRaises(OSError) as error:
+                        self.manager.seed()
+                    self.assertEqual(error.exception.errno, errno.ENOSPC)
+                    self.assertEqual((self.base / ".loaded-data.new").read_text(), "cleaned")
+                    self.assertIn(cleanup, self.calls)
+
+                self.assertEqual(self.manager.maintenance()["operation"], "seed")
+                self.assertEqual(self.manager.loaded.read_text(), "loaded")
+                flag = self.manager.flag.read_bytes()
+                private = self.base / "uploads/.load-data"
+                private.touch()
+                self.fail_load = True
+                self.calls.clear()
+                message = "clean-up is not confirmed.*seed.*approved reset"
+                for args in (["deploy", A], ["deploy", B], ["rollback", A], ["load-data", str(path)]):
+                    with self.assertRaisesRegex(release.Refusal, message):
+                        release.dispatch(self.manager, args)
+                    self.assertEqual(self.manager.flag.read_bytes(), flag)
+                    self.assertEqual(self.manager.loaded.read_text(), "loaded")
+                    self.assertEqual(self.manager.pointer("current"), A)
+                    self.assertIsNone(self.manager.pointer("previous"))
+                    self.assertIsNone(self.running)
+                    self.assertTrue(private.exists())
+                    self.assertFalse(self.calls)
+                for marker in ("", "unknown"):
+                    self.manager.loaded.write_text(marker)
+                    with self.assertRaisesRegex(release.Refusal, message):
+                        self.manager.deploy(B)
+                if failure == "kill":
+                    release.dispatch(self.manager, ["seed"])
+                    self.assertEqual(self.running, A)
+                    self.assertIn(cleanup, self.calls)
+                else:
+                    release.dispatch(self.manager, ["reset"])
+                    self.assertIsNone(self.running)
+                self.assertEqual(self.watcher.wait(timeout=5), 0)
+                self.assertTrue((self.base / "watch-done").exists())
+                self.assertFalse(self.manager.loaded.exists())
+
+    def prepare_seed_recovery(self, operation):
+        self.upload(A)
+        self.manager.deploy(A)
+        self.load(self.data_file())
+        if operation == "deploy":
+            self.fail_seed = True
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.manager.seed()
+            self.fail_seed = False
+            return ["deploy", A]
+        return ["seed"]
+
+    def test_seed_marker_is_durable_before_maintenance_clears(self):
+        for operation in ("seed", "deploy"):
+            for point in ("before unlink", "before clear", "after clear"):
+                with self.subTest(operation=operation, point=point):
+                    self.setUp()
+                    args = self.prepare_seed_recovery(operation)
+                    clear = self.manager.clear_maintenance
+                    sync = release.sync_directory
+                    synced = self.base / "marker-synced"
+
+                    def record_sync(path):
+                        sync(path)
+                        if path == self.base and self.manager.flag.exists() and not self.manager.loaded.exists():
+                            synced.touch()
+
+                    def interrupt_clear():
+                        if point == "after clear":
+                            clear()
+                        self.interrupt()
+
+                    unlink = Path.unlink
+
+                    def interrupt_unlink(path, *args, **kwargs):
+                        if point == "before unlink" and path == self.manager.loaded:
+                            self.assertEqual(self.running, A)
+                            self.interrupt()
+                        return unlink(path, *args, **kwargs)
+
+                    with patch.object(release, "sync_directory", record_sync), \
+                            patch.object(Path, "unlink", interrupt_unlink), \
+                            patch.object(self.manager, "clear_maintenance", interrupt_clear):
+                        self.kill_at(lambda: release.dispatch(self.manager, args), locked=False)
+                    self.wait_for_path("watch-done")
+                    self.assertEqual(synced.exists(), point != "before unlink")
+                    self.assertEqual(self.manager.loaded.exists(), point == "before unlink")
+                    self.assertEqual(self.manager.flag.exists(), point != "after clear")
+                    self.assertEqual(self.running, A if point == "after clear" else None)
+
+    def test_seed_marker_unlink_error_stops_web(self):
+        for operation in ("seed", "deploy"):
+            with self.subTest(operation=operation):
+                self.setUp()
+                self.prepare_seed_recovery(operation)
+                unlink = Path.unlink
+
+                def fail_unlink(path, *args, **kwargs):
+                    if path == self.manager.loaded:
+                        self.assertEqual(self.running, A)
+                        raise OSError(errno.EIO, "Unlink failed")
+                    return unlink(path, *args, **kwargs)
+
+                with patch.object(Path, "unlink", fail_unlink), self.assertRaises(OSError):
+                    if operation == "seed":
+                        self.manager.seed()
+                    else:
+                        self.manager.deploy(A)
+                self.assertIsNone(self.running)
+                self.assertTrue(self.manager.flag.exists())
+                self.assertEqual(self.manager.loaded.read_text(), "cleaned")
 
     def test_deploy_seeds_selected_release_after_cleanup(self):
         self.upload(A)
