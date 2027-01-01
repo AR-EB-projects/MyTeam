@@ -19,6 +19,8 @@ from test_setup_storage import load
 
 restore = load("restore-test")
 
+
+
 PODMAN = r"""#!/bin/sh
 echo "$@" >> "$TRACE"
 case "$1" in
@@ -159,6 +161,9 @@ class RestoreTests(FakeB2):
         trace = self.trace.read_text()
         self.assertEqual(trace.count("prompt"), 1)
         self.assertEqual(trace.count("--network none"), 2)
+        self.assertEqual(trace.count("--log-driver=none"), 2)
+        self.assertEqual(trace.count("timeout --kill-after=15s 30m postgres"), 2)
+        self.assertEqual(trace.count(">/dev/null 2>&1"), 2)
         self.assertEqual(trace.count("SHOW server_encoding"), 2)
         self.assertEqual(trace.count("pg_restore --exit-on-error --no-owner --no-privileges"), 2)
         for failure in ("restore", "interrupt", "collision", "migration", "empty"):

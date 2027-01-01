@@ -1,5 +1,6 @@
 """Generate SQL from the closed column inventory. Data stays in PostgreSQL."""
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 import importlib.machinery
 import json
 from pathlib import Path
@@ -9,6 +10,7 @@ import subprocess
 import sys
 
 from assets import IMAGE, JPEG, pdf
+import verify_copy
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -116,9 +118,10 @@ def ident(value):
 
 
 def sql(container, script):
+    name, database = container if isinstance(container, tuple) else (container, "postgres")
     # Feed stdin, never argv, for the run key and the hashes.
     result = subprocess.run(
-        ["podman", "exec", "-i", container, "psql", "-XqAt", "-h", "/tmp",
+        ["podman", "exec", "-i", name, "psql", "-d", database, "-XqAt", "-h", "/tmp",
          "-U", "postgres", "-v", "ON_ERROR_STOP=1"], input=script.encode(),
         capture_output=True, timeout=300)
     require(result.returncode == 0)
@@ -158,6 +161,22 @@ def inspect(container):
         raise Refusal("Migration check failed. Release production or use the commit of production.")
     check_schema(json.loads(columns))
     require(unvalidated == "0")
+
+
+MIGRATION_TABLE = """CREATE TABLE _prisma_migrations(
+ id varchar(36) PRIMARY KEY, checksum varchar(64) NOT NULL, finished_at timestamptz,
+ migration_name varchar(255) NOT NULL, logs text, rolled_back_at timestamptz,
+ started_at timestamptz NOT NULL DEFAULT now(), applied_steps_count int NOT NULL DEFAULT 0);"""
+
+
+def migrate(container):
+    statements = [MIGRATION_TABLE]
+    for name, checksum in migrations().items():
+        statements.append((MIGRATIONS / name / "migration.sql").read_text())
+        statements.append(f"""INSERT INTO _prisma_migrations(id,checksum,finished_at,migration_name,applied_steps_count)
+                            VALUES(gen_random_uuid(),'{checksum}',now(),'{name}',1);""")
+    sql(container, "\n".join(statements))
+    inspect(container)
 
 
 def logins():
@@ -200,7 +219,13 @@ def expression(table, column, ty, rule):
     if rule in ("null", "login"):
         return "NULL"
     if rule == "birthdate":
-        return f"pg_temp.birthday({c}, id)"
+        return "fake.day"
+    if rule == "age":
+        return "CASE WHEN fake.day <= today THEN extract(year FROM age(today,fake.day))::int END"
+    if rule == "weight":
+        return "pg_temp.draw(weight,20,90)"
+    if rule == "sequence":
+        return "row_number() OVER (ORDER BY id)"
     if rule.startswith("json:"):
         require(ty == "jsonb")
         return f"pg_temp.rebuild({quote(rule[5:])}, {c}, to_jsonb(t))"
@@ -231,7 +256,7 @@ def expression(table, column, ty, rule):
     elif rule == "group-name":
         value = "'Група ' || pg_temp.code(split_part(group_key,':',2))"
     elif rule == "jersey":
-        value = f"(pg_temp.number({c})::bigint % 100)::text"
+        value = f"pg_temp.draw(CASE WHEN trim({c}) ~ '^[0-9]{{1,2}}$' THEN trim({c})::int ELSE -1 END,0,99)::text"
     elif rule == "code":
         value = f"'DEMO' || pg_temp.code({c})"
     elif rule == "partner":
@@ -264,25 +289,36 @@ def expression(table, column, ty, rule):
     return f"CASE WHEN {c} IS NOT NULL THEN {value} END"
 
 
-def changes():
+def transfers():
     for table, columns in RULES.items():
-        name = "public." + ident(table)
-        if table == "users" or all(rule == "empty" for _, rule in columns.values()):
-            yield f"DELETE FROM {name};"
+        if table in ("users", "_prisma_migrations") or all(rule == "empty" for _, rule in columns.values()):
             continue
-        assignments = []
-        for column, (ty, rule) in columns.items():
-            value = expression(table, column, ty, rule)
-            if value != ident(column):
-                assignments.append(f"{ident(column)} = {value}")
-        if assignments:
-            yield f"UPDATE {name} t SET " + ",\n".join(assignments) + ";"
-    for role, password in logins():
-        yield f"INSERT INTO public.users(password,roles) VALUES ({quote(password)}, ARRAY['{role}'::public.\"UserRole\"]);"
+        name = "public." + ident(table)
+        fields = ", ".join(ident(c) for c in columns)
+        values = ", ".join(expression(table, c, *spec) for c, spec in columns.items())
+        source = name + " t"
+        if table == "players":
+            source += """ CROSS JOIN LATERAL (SELECT pg_temp.birthday(t.birth_date) AS day,
+                       (now() AT TIME ZONE 'Europe/Sofia')::date AS today) fake"""
+        queue = columns.get("id", [None])[0] == "int8"
+        order = "t.id" if queue else "random()"
+        path = quote("/tmp/" + table + ".data")
+        export = f"COPY (SELECT {values} FROM {source} ORDER BY {order}) TO {path};"
+        load = f"COPY {name} ({fields}) FROM {path};"
+        if queue:
+            load += f"""SELECT setval(pg_get_serial_sequence('{name}','id'),
+                         coalesce(max(id),0)+1,false) FROM {name};"""
+        yield export, load
 
 
 def invalid(table, column, rule):
     c = ident(column)
+    if rule == "age":
+        return "age IS DISTINCT FROM CASE WHEN birth_date <= today THEN extract(year FROM age(today,birth_date))::int END".replace("today", "(now() AT TIME ZONE 'Europe/Sofia')::date")
+    if rule == "weight":
+        return "weight NOT BETWEEN 20 AND 90 OR weight <> trunc(weight)"
+    if rule == "sequence":
+        return "id <= 0"
     if rule == "null":
         return f"{c} IS NOT NULL"
     if rule == "fields":
@@ -341,6 +377,7 @@ def functions():
                  sections=[dict(title=s, organization="", coaching="", repetitions="",
                                 duration="", drawing=None) for s in sections])
     return ((HERE / "transform.sql").read_text().replace("BLANK_DOCUMENT", json.dumps(blank, ensure_ascii=False))
+            .replace("UUID_PATTERN", UUID.replace("a-f", "a-fA-F"))
             .replace("MONTH_PATTERN", MONTH).replace("DATE_PATTERN", DATE).replace("TIME_PATTERN", TIME))
 
 
@@ -359,6 +396,8 @@ def validate(source=False):
                 condition = f"{c} IS NOT NULL AND pg_temp.try_json({quote(rule[5:])}, {c}, to_jsonb(t)) IS NULL"
                 if rule == "json:activity":
                     condition += f" AND {c} <> 'null'"
+            elif source and rule in ("scope", "group", "job", "origin", "occurrence"):
+                condition = "NOT " + regex(ident(column), pattern(table, rule).replace(UUID, UUID.replace("a-f", "a-fA-F")))
             elif source and column == "training_time" and rule == "time":
                 condition = f"{ident(column)} <> '' AND {invalid(table, column, rule)}"
             elif source and rule not in (*PATTERNS, *FIXED, "action", "dates", "fields", "migration"):
@@ -383,11 +422,6 @@ def validate(source=False):
     for table in ("training_session_players", "sent_message_recipients"):
         yield f"{table}.player_name player", f"""SELECT 1 FROM public.{table} t JOIN public.players p ON p.id=t.player_id
                   WHERE t.player_name <> p.full_name"""
-    yield f"club_subscription_payments.total total", """SELECT 1 FROM public.club_subscription_payments p
-             WHERE total IS DISTINCT FROM (SELECT sum(amount) FROM public.club_subscription_payment_months
-                                          WHERE payment_id=p.id)"""
-    yield f"sent_messages.recipient_count total", """SELECT 1 FROM public.sent_messages m WHERE recipient_count <>
-             (SELECT count(*) FROM public.sent_message_recipients WHERE message_id=m.id)"""
     yield f"training_session_documents.row_id id", """SELECT 1 FROM public.training_session_documents d JOIN public.training_microcycles c ON c.id=d.cycle_id
              WHERE NOT EXISTS (SELECT FROM jsonb_array_elements(c.content->'rows') x WHERE x->>'id'=d.row_id::text)"""
     yield f"training_document_images.image_id id", """SELECT 1 FROM public.training_document_images i JOIN public.training_plan_documents d ON d.id=i.document_id
@@ -417,21 +451,37 @@ def refuse(label, errors):
 
 
 def name_tables():
-    reserved = ["SELECT lower(report->>'fullName') FROM public.player_report_archives"]
+    reserved = ["SELECT report->>'fullName' FROM public.player_report_archives"]
     for table, columns in RULES.items():
         for column, (ty, rule) in columns.items():
-            if ty == "text" and rule not in EXEMPT:
-                reserved.append(f"SELECT lower({ident(column)}) FROM public.{ident(table)}")
+            if rule in ("name", "player", "finance-player"):
+                reserved.append(f"SELECT {ident(column)} FROM public.{ident(table)}")
     return f"""CREATE TEMP TABLE names(original uuid PRIMARY KEY, name text UNIQUE);
-    CREATE TEMP TABLE reserved AS SELECT DISTINCT value FROM ({' UNION ALL '.join(reserved)}) r(value);
-    CREATE INDEX ON reserved(value);"""
+    CREATE TEMP TABLE reserved AS SELECT DISTINCT lower(word COLLATE "C.utf8") AS value
+    FROM ({' UNION ALL '.join(reserved)}) r(value),
+      regexp_split_to_table(normalize(value,NFKC), '[[:space:][:punct:]]+') word
+    WHERE length(word) BETWEEN 1 AND 64;
+    CREATE INDEX ON reserved(value);
+    -- Only reuse an archived name for a unique match within the snapshot's club.
+    CREATE TEMP TABLE aliases AS
+    SELECT r.id snapshot, (array_agg(a.id))[1] original
+    FROM public.sent_message_recipients r JOIN public.sent_messages m ON m.id=r.message_id
+    JOIN public.player_report_archives a ON a.club_id=ANY(m.club_ids) AND a.report->>'fullName'=r.player_name
+    WHERE r.player_id IS NULL GROUP BY r.id HAVING count(*)=1
+    UNION ALL
+    SELECT r.id, (array_agg(a.id))[1]
+    FROM public.training_session_players r JOIN public.training_sessions s ON s.id=r.training_session_id
+    JOIN public.player_report_archives a ON a.club_id=s.club_id AND a.report->>'fullName'=r.player_name
+    WHERE r.player_id IS NULL GROUP BY r.id HAVING count(*)=1;
+    CREATE INDEX ON aliases(snapshot);"""
 
 
 def transform(container, key):
     refuse("Source check", step("Source check", failures, container, key, True))
+    exports, imports = zip(*transfers())
     script = f"""BEGIN;
+    SET LOCAL jit = off;
     SET LOCAL TIME ZONE 'UTC';
-    SET LOCAL session_replication_role = replica;
     SET LOCAL myteam.key = '{key}';
     SET LOCAL myteam.verify = 'off';
     {functions()}
@@ -439,11 +489,18 @@ def transform(container, key):
     SELECT count(pg_temp.person(full_name,id)) FROM public.players;
     CREATE TEMP TABLE payments AS SELECT player_id original, id payment FROM public.payment_logs;
     CREATE INDEX ON payments(payment);
-    {chr(10).join(changes())}
-    SET LOCAL session_replication_role = origin;
+    {chr(10).join(exports)}
     COMMIT;"""
     step("Transform", sql, container, script)
-    refuse("Output check", step("Output check", failures, container, key))
+    target = (container, "clean")
+    accounts = [f"""INSERT INTO public.users(password,roles)
+                   VALUES ({quote(password)}, ARRAY['{role}'::public."UserRole"]);"""
+                for role, password in logins()]
+    tables = ", ".join("public." + ident(t) for t in RULES if t != "_prisma_migrations")
+    step("Copy rows", sql, target, "\n".join(["BEGIN; SET LOCAL session_replication_role=replica;",
+                                               "TRUNCATE " + tables + ";",
+                                               *imports, *accounts, "COMMIT;"]))
+    refuse("Output check", step("Output check", failures, target, key))
 
 
 def fingerprint_queries():
@@ -501,7 +558,7 @@ def receipt(container):
         sha256(convert_to(coalesce(string_agg(h,'' ORDER BY h),''),'UTF8'))
         FROM (SELECT encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex') h
               FROM public.{ident(table)} t) rows""")
-    result = sql(container, "SET TIME ZONE 'UTC'; SELECT json_object_agg(name, json_build_array(n,h)) FROM ("
+    result = sql(container, "SET jit=off; SET TIME ZONE 'UTC'; SELECT json_object_agg(name, json_build_array(n,h)) FROM ("
                  + " UNION ALL ".join(queries) + ") summary(name,n,h);")
     data = json.loads(result)
     require(data.keys() == RULES.keys())
@@ -518,10 +575,10 @@ def verify(container, key, original, expected):
         raise Refusal("Output digest failed")
 
 
-def dump(container, destination):
+def dump(container, destination, database="postgres"):
     with destination.open("xb") as file:
         result = subprocess.run(["podman", "exec", container, "pg_dump", "-Fc", "--no-owner",
-                                 "--no-privileges", "-h", "/tmp", "-U", "postgres", "postgres"],
+                                 "--no-privileges", "-h", "/tmp", "-U", "postgres", database],
                                 stdout=file, stderr=subprocess.DEVNULL, timeout=300)
         require(result.returncode == 0 and file.tell() > 0)
 
@@ -530,19 +587,31 @@ def new_key():
     return secrets.token_hex(32)
 
 
+PREFIX = "myteam-staging-"
+
+
+def run_label(folder):
+    token = folder.name.removeprefix(PREFIX) if folder.name.startswith(PREFIX) else secrets.token_hex(24)
+    return "myteam.restore.run=" + token
+
+
 def make_copy(source, folder):
-    label = "myteam.restore.run=" + secrets.token_hex(24)
     key = new_key()
     output = folder / "checked.dump"
-    with restore.container("myteam", restore.IMAGE, label) as first:
-        step("Source restore", restore.load_dump, first, source, "myteam")
+    with restore.container("myteam", restore.IMAGE, run_label(folder)) as db, ThreadPoolExecutor(1) as pool:
+        step("Create databases", sql, db, "CREATE DATABASE clean; CREATE DATABASE restored;")
+        build = pool.submit(step, "Build schema", migrate, (db, "clean"))
+        step("Source restore", restore.load_dump, db, source, "myteam")
         source.unlink()
-        step("Source schema check", inspect, first)
-        original = step("Source fingerprints", fingerprints, first, key)
-        transform(first, key)
-        expected = step("Output digest", receipt, first)
-        step("Dump", dump, first, output)
-    with restore.container("staging", restore.IMAGE, label) as second:
-        step("Output restore", restore.load_dump, second, output, "staging")
-        step("Final verification", verify, second, key, original, expected)
+        step("Source schema check", inspect, db)
+        original = step("Source fingerprints", fingerprints, db, key)
+        build.result()
+        transform(db, key)
+        expected = step("Output digest", receipt, (db, "clean"))
+        step("Dump", dump, db, output, "clean")
+        step("Output restore", restore.load_dump, db, output, "staging", "restored")
+        restored = (db, "restored")
+        audit = pool.submit(step, "Independent check", verify_copy.audit, sql, db, restored, key)
+        step("Final verification", verify, restored, key, original, expected)
+        refuse("Independent check", audit.result())
     return output, {name: data[0] for name, data in expected.items()}

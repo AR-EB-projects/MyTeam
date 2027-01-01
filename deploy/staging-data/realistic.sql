@@ -73,7 +73,8 @@ INSERT INTO training_plan_categories(club_id,name,name_key)
  SELECT club,'Загрявка','загрявка' FROM fixture;
 INSERT INTO training_images(id,club_id,bytes,sha256)
  SELECT image,club,bytes,encode(sha256(bytes),'hex')
- FROM fixture CROSS JOIN LATERAL (SELECT pg_temp.picture(document,decode('FIXTURE_JPEG','hex')) bytes) data;
+ FROM fixture CROSS JOIN LATERAL (SELECT pg_temp.picture(gen_random_uuid(),decode('FIXTURE_JPEG','hex')) bytes
+                                  WHERE n>0) data;
 INSERT INTO training_plan_documents(id,club_id,title,owner_id,origin_key,content,updated_at)
  SELECT document,club,'Демо','coach-group:'||coach,'private',
         jsonb_build_object('version',1,'session',jsonb_build_object('title','Демо'),
@@ -84,10 +85,50 @@ INSERT INTO training_plan_documents(id,club_id,title,owner_id,origin_key,content
 INSERT INTO training_document_images(document_id,club_id,image_id)
  SELECT document,club,image FROM fixture;
 INSERT INTO player_report_archives(id,club_id,coach_group_ids,custom_group_ids,report)
- SELECT a,club,ARRAY[coach],ARRAY[custom_id],jsonb_build_object('id',a,'fullName','Иван Иванов',
+ SELECT a,club,ARRAY[coach],ARRAY[custom_id],jsonb_build_object('id',a,'fullName','Иван Архивов',
         'isActive',false,'isDeleted',true,'teamGroup',2015,'paymentWorkflow','calendar_month',
         'reportActivity',jsonb_build_array(jsonb_build_object('from','2026-01','until','2026-03')),
         'paymentLogs',jsonb_build_array(jsonb_build_object('id',gen_random_uuid(),'amount','50.00','currency','EUR',
         'paidFor','2026-03-01T00:00:00.000Z','paidAt','2026-03-02T00:00:00.000Z')),'paymentWaivers','[]'::jsonb)
  FROM fixture CROSS JOIN LATERAL (SELECT gen_random_uuid() a WHERE n>0) archive;
+UPDATE players SET weight=359881234567, coach_note=(SELECT string_agg(md5(i::text),'')
+  FROM generate_series(1,125) i) WHERE id=(SELECT player FROM roster LIMIT 1);
+INSERT INTO player_notifications(id,"playerId",type,title,body)
+ SELECT gen_random_uuid(),player,'birthday','Демо','Демо' FROM roster;
+INSERT INTO sent_messages(sender_user_id,audience,body,club_ids,coach_group_ids,recipient_count)
+ SELECT 'env-admin','coaches','Демо',ARRAY[club],CASE WHEN n=1 THEN ARRAY[coach] ELSE '{}' END,1 FROM fixture;
+INSERT INTO club_training_plan_subscriptions(club_id) SELECT club FROM fixture;
+INSERT INTO club_subscriptions(club_id,mode,first_billing_month,updated_at)
+ SELECT club,'paid','2026-03',now() FROM fixture;
+INSERT INTO club_subscription_payments(id,club_id,paid_on,total,created_by)
+ SELECT gen_random_uuid(),club,'2026-03-01',99,'env-admin' FROM fixture;
+INSERT INTO club_subscription_payment_months(id,club_id,payment_id,month,amount)
+ SELECT gen_random_uuid(),club_id,id,'2026-03',50 FROM club_subscription_payments;
+INSERT INTO club_training_plan_changes(id,club_id,actor_id,action,details)
+ SELECT gen_random_uuid(),club,replace(coach::text,'-',''),'grant','{"kind":"free","enabled":true}' FROM fixture;
+INSERT INTO partner_discounts(name,code,updated_at) VALUES ('Demo','Demo',now());
+INSERT INTO partner_discount_usage(id,partner,action,date,player_id)
+ SELECT gen_random_uuid(),'Demo','view',current_date,player FROM roster LIMIT 1;
+INSERT INTO page_clicks(action) VALUES ('chatbot_cta_form'),('unrestricted');
+UPDATE training_sessions SET occurrence_key=upper(occurrence_key),
+ scope_key=replace(scope_key,id::text,upper(id::text));
+UPDATE training_plan_documents SET content=jsonb_set(content,'{sections,1}', '{"drawing":{"layout":{"background":{"src":"data:image/jpeg;base64,abc"}}}}',true);
+UPDATE cron_job_runs SET id=id+10000;
+INSERT INTO club_matches(club_id,category,event_type,match_date,match_time,opponent,location,updated_at)
+ SELECT club,'friendly','match','2026-03-02','12:00','Демо','Демо',now() FROM fixture;
+INSERT INTO club_match_registrations(id,match_id,player_id)
+ SELECT 987654321+i,m.id,player FROM roster r JOIN club_matches m ON m.club_id=r.club
+ WHERE n=1 AND i<=3;
+SELECT setval(pg_get_serial_sequence('cron_job_runs','id'),987654321);
+CREATE SCHEMA other;
+CREATE TABLE other.contact(secret text);
+INSERT INTO other.contact VALUES ('synthetic contact');
+COMMENT ON COLUMN players.full_name IS 'synthetic comment';
+ALTER TYPE player_status ADD VALUE 'extra_label';
+INSERT INTO sent_message_recipients(message_id,player_name)
+ SELECT m.id,a.report->>'fullName' FROM sent_messages m
+ JOIN player_report_archives a ON a.club_id=m.club_ids[1] WHERE m.audience='players';
+INSERT INTO players(id,club_id,full_name,updated_at)
+ SELECT gen_random_uuid(),club,'А Б',now() FROM fixture CROSS JOIN generate_series(1,2305) WHERE n=1;
+SELECT lo_from_bytea(0,decode('010203','hex'));
 COMMIT;

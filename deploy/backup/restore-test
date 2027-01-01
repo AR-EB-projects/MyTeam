@@ -30,7 +30,7 @@ MODELS = ("Club", "User", "Player", "TrainingSession", "Card", "PaymentLog")
 START = """for directory in /usr/lib/postgresql/*/bin; do PATH="$directory:$PATH"; done
 export PATH
 initdb -D /tmp/db -A trust -U postgres --no-locale -E UTF8 >/dev/null
-exec postgres -D /tmp/db -k /tmp -h ''"""
+exec timeout --kill-after=15s 30m postgres -D /tmp/db -k /tmp -h '' >/dev/null 2>&1"""
 READY = """until pg_isready -h /tmp -U postgres -q; do sleep 0.2; done"""
 
 
@@ -150,7 +150,7 @@ def container(kind, image, label):
     name = "myteam-test-" + secrets.token_hex(12)
     try:
         command(["podman", "run", "--pull=never", "--network", "none", "--detach",
-                 "--name", name, "--label", label, "--user", "postgres", "--read-only",
+                 "--name", name, "--label", label, "--user", "postgres", "--read-only", "--log-driver=none",
                  "--tmpfs", "/tmp:rw,mode=1777", "--entrypoint", "/bin/sh", image, "-ec", START],
                 error=f"Container start failed: {kind}")
         start_error = f"PostgreSQL start failed: {kind}"
@@ -163,12 +163,12 @@ def container(kind, image, label):
         cleanup(label)
 
 
-def load_dump(name, path, kind):
+def load_dump(name, path, kind, database="postgres"):
     with path.open("rb") as file:
         command(["podman", "exec", "-i", name, "/bin/sh", "-ec", "cat > /tmp/backup.dump"],
                 stdin=file, error=f"Copy failed: {kind}")
     command(["podman", "exec", name, "pg_restore", "--exit-on-error", "--no-owner",
-             "--no-privileges", "-h", "/tmp", "-U", "postgres", "-d", "postgres", "/tmp/backup.dump"],
+             "--no-privileges", "-h", "/tmp", "-U", "postgres", "-d", database, "/tmp/backup.dump"],
             error=f"Restore failed: {kind}")
 
 
@@ -271,7 +271,7 @@ def monthly(api, config, args, identity, folder, label, now):
         plain.unlink()
 
 
-def reconcile(record, base):
+def reconcile(record, base, prefix=PREFIX):
     try:
         data = read(record)
         folder = Path(data["folder"])
@@ -279,8 +279,8 @@ def reconcile(record, base):
     except (Error, OSError, ValueError, TypeError, KeyError) as error:
         raise Error(f"Cannot read restore record {record}") from error
     require(folder.is_absolute() and ".." not in folder.parts
-            and re.fullmatch(PREFIX + r"[0-9a-f]{48}", folder.name)
-            and label == "myteam.restore.run=" + folder.name.removeprefix(PREFIX),
+            and re.fullmatch(prefix + r"[0-9a-f]{48}", folder.name)
+            and label == "myteam.restore.run=" + folder.name.removeprefix(prefix),
             f"Invalid restore record {record}")
     try:
         info = folder.lstat()

@@ -17,26 +17,31 @@ CREATE FUNCTION pg_temp.ids(v uuid[]) RETURNS uuid[] LANGUAGE sql STABLE STRICT 
  SELECT ARRAY(SELECT pg_temp.id(x) FROM unnest(v) x)
 $$;
 CREATE FUNCTION pg_temp.actor_id(s text) RETURNS text LANGUAGE sql STABLE STRICT AS $$
- SELECT pg_temp.id(CASE WHEN s ~* '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
+ SELECT pg_temp.id(CASE WHEN s ~* '^([a-f0-9]{32}|[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12})$'
               THEN s::uuid ELSE md5(s)::uuid END)::text
 $$;
 CREATE FUNCTION pg_temp.actor(s text) RETURNS text LANGUAGE sql STABLE STRICT AS $$
  SELECT CASE WHEN s IN ('env-admin','migration') THEN s
-   WHEN s ~* '^coach-group:[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
+   WHEN s ~ '^coach-group:([a-fA-F0-9]{32}|[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$'
      THEN 'coach-group:'||pg_temp.actor_id(substr(s,13))
    ELSE pg_temp.actor_id(s) END
 $$;
 CREATE FUNCTION pg_temp.remap(s text) RETURNS text LANGUAGE plpgsql STABLE STRICT AS $$
 DECLARE v text;
 BEGIN
- FOR v IN SELECT (regexp_matches(s,'[a-f0-9-]{36}','g'))[1] LOOP
+ FOR v IN SELECT (regexp_matches(s,'[a-fA-F0-9-]{36}','g'))[1] LOOP
    s := replace(s,v,pg_temp.id(v::uuid)::text);
  END LOOP;
  RETURN s;
 END $$;
-CREATE FUNCTION pg_temp.birthday(d date, player uuid) RETURNS date LANGUAGE sql STABLE STRICT AS $$
- SELECT date_trunc('year',d)::date + ((d-date_trunc('year',d)::date + 1 +
-   pg_temp.number(player::text)::bigint % (days-1)) % days)::int
+CREATE FUNCTION pg_temp.draw(old float8, low int, high int) RETURNS int LANGUAGE sql VOLATILE AS $$
+ SELECT CASE WHEN old IS NULL THEN NULL ELSE n + (skip AND n >= old)::int END
+ FROM (SELECT low + (bits % (high-low+1-skip::int))::int n, skip
+       FROM (SELECT ('x'||encode(public.gen_random_bytes(4),'hex'))::bit(32)::bigint bits,
+                    old BETWEEN low AND high AND old=trunc(old) AS skip) draw) r
+$$;
+CREATE FUNCTION pg_temp.birthday(d date) RETURNS date LANGUAGE sql VOLATILE STRICT AS $$
+ SELECT date_trunc('year',d)::date + pg_temp.draw(d-date_trunc('year',d)::date,0,days-1)
  FROM (SELECT (date_trunc('year',d)+interval '1 year')::date-date_trunc('year',d)::date days) y
 $$;
 -- Reserve source names before assigning a unique name to each original identity.
@@ -53,7 +58,8 @@ DECLARE
 BEGIN
  IF current_setting('myteam.verify')='on' THEN
    IF (split_part(s,' ',1)=ANY(short_names) OR split_part(s,' ',1)=ANY(first_names))
-      AND EXISTS (SELECT FROM unnest(stems) a, unnest(endings) b WHERE a||b=split_part(s,' ',-1))
+      AND EXISTS (SELECT FROM unnest(stems) a, unnest(endings) b
+                  WHERE split_part(s,' ',-1) ~ ('^'||a||'[бвгджзклмнпрстфх]{0,8}'||b||'$'))
       AND (array_length(string_to_array(s,' '),1)=2 OR
            (array_length(string_to_array(s,' '),1)=3 AND split_part(s,' ',2)=ANY(middle_names))) THEN
      RETURN s;
@@ -63,7 +69,11 @@ BEGIN
  IF length(s)<12 THEN first_name := short_names[1+substr(n,1,3)::int%cardinality(short_names)];
  ELSE first_name := first_names[1+substr(n,1,3)::int%cardinality(first_names)]; END IF;
  last_name := stems[1+substr(n,4,3)::int%cardinality(stems)]||endings[1+substr(n,7,3)::int%cardinality(endings)];
- IF length(s)>18 THEN
+ IF attempt>0 THEN
+   last_name := stems[1+substr(n,4,3)::int%cardinality(stems)] ||
+        translate(left(pg_temp.code(person_id::text||':'||attempt),8),'0123456789abcdef','бвгджзклмнпрстфх') ||
+        endings[1+substr(n,7,3)::int%cardinality(endings)];
+ ELSIF length(s)>18 THEN
    RETURN first_name||' '||middle_names[1+substr(n,10,3)::int%cardinality(middle_names)]||' '||last_name;
  END IF;
  RETURN first_name||' '||last_name;
@@ -74,11 +84,13 @@ DECLARE
 BEGIN
  IF s IS NULL THEN RETURN NULL; END IF;
  IF current_setting('myteam.verify')='on' THEN RETURN pg_temp.candidate(s,NULL,0); END IF;
+ person_id := coalesce((SELECT original FROM pg_temp.aliases WHERE snapshot=person_id),person_id);
  SELECT name INTO result FROM pg_temp.names WHERE original=person_id;
  IF FOUND THEN RETURN result; END IF;
  FOR attempt IN 0..999 LOOP
    result := pg_temp.candidate(s,person_id,attempt);
-   IF NOT EXISTS (SELECT FROM pg_temp.reserved WHERE value=lower(result)) THEN
+   IF NOT EXISTS (SELECT FROM pg_temp.reserved WHERE value=ANY(
+            (string_to_array(lower(result COLLATE "C.utf8"),' '))[2:])) THEN
      INSERT INTO pg_temp.names VALUES(person_id,result) ON CONFLICT DO NOTHING;
      IF FOUND THEN RETURN result; END IF;
    END IF;
@@ -145,7 +157,7 @@ BEGIN
  result := jsonb_set(result,'{session,title}',to_jsonb(CASE WHEN current_setting('myteam.verify')='on'
    THEN rowdata->>'title' ELSE 'Документ '||pg_temp.code(rowdata->>'id') END));
  FOR section IN SELECT * FROM jsonb_array_elements(v->'sections') LOOP
-   IF section#>>'{drawing,layout,background,src}' IS NOT NULL THEN
+   IF section#>>'{drawing,layout,background,src}' ~ '^/api/admin/clubs/UUID_PATTERN/training-plans/images/UUID_PATTERN$' THEN
      image := split_part(section#>>'{drawing,layout,background,src}','/',8)::uuid;
      result := jsonb_set(result,ARRAY['sections',idx::text,'drawing'],jsonb_build_object(
       'sourceId', pg_temp.id((section#>>'{drawing,sourceId}')::uuid),
@@ -185,7 +197,7 @@ BEGIN
    'expectedTotal',((v->>'expectedTotal')::numeric(14,2))::text,
    'note',pg_temp.demo_text(v->>'note',rowdata->>'id'),
    'billingMode',pg_temp.checked(v->>'billingMode','monthly|yearly|lifetime'),
-   'kind',pg_temp.checked(v->>'kind','trial|contract'),
+   'kind',pg_temp.checked(v->>'kind','trial|contract|free'),
    'enabled',(v->>'enabled')::boolean,'cancelledAt',(v->>'cancelledAt')::timestamptz,
    'before',pg_temp.checked(v->>'before','monthly|yearly|lifetime|DATE_PATTERN'),
    'after',pg_temp.checked(v->>'after','DATE_PATTERN'),

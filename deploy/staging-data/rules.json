@@ -14,18 +14,18 @@
     "started_at": ["timestamptz(6)", "keep"]
   },
   "admin_notifications": {
-    "body": ["text", "text"],
-    "club_id": ["uuid", "id"],
-    "coach_group_id": ["uuid", "id"],
-    "id": ["text", "notification-id"],
-    "image_public_id": ["text", "null"],
-    "image_url": ["text", "null"],
-    "player_id": ["uuid", "id"],
-    "read_at": ["timestamp(3)", "keep"],
-    "sent_at": ["timestamp(3)", "keep"],
-    "title": ["text", "text"],
-    "type": ["text", "notification"],
-    "url": ["text", "null"]
+    "body": ["text", "empty"],
+    "club_id": ["uuid", "empty"],
+    "coach_group_id": ["uuid", "empty"],
+    "id": ["text", "empty"],
+    "image_public_id": ["text", "empty"],
+    "image_url": ["text", "empty"],
+    "player_id": ["uuid", "empty"],
+    "read_at": ["timestamp(3)", "empty"],
+    "sent_at": ["timestamp(3)", "empty"],
+    "title": ["text", "empty"],
+    "type": ["text", "empty"],
+    "url": ["text", "empty"]
   },
   "admin_push_subscriptions": {
     "auth": ["text", "empty"],
@@ -201,7 +201,7 @@
     "reason_text": ["text", "text"]
   },
   "club_match_registrations": {
-    "id": ["int8", "keep"],
+    "id": ["int8", "sequence"],
     "match_id": ["uuid", "id"],
     "player_id": ["uuid", "id"]
   },
@@ -424,7 +424,7 @@
     "created_at": ["timestamptz(6)", "keep"],
     "error_message": ["text", "null"],
     "failed_at": ["timestamptz(6)", "keep"],
-    "id": ["int8", "keep"],
+    "id": ["int8", "sequence"],
     "job_name": ["text", "job"],
     "run_month": ["int4", "keep"],
     "run_year": ["int4", "keep"]
@@ -545,7 +545,7 @@
     "description": ["text", "text"],
     "id": ["uuid", "id"],
     "logo_url": ["text", "image"],
-    "name": ["text", "label:Партньор"],
+    "name": ["text", "partner"],
     "phone_number": ["text", "phone"],
     "store_button_text": ["text", "text"],
     "store_url": ["text", "null"],
@@ -592,16 +592,16 @@
     "previous_amount": ["numeric(10,2)", "keep"]
   },
   "player_notifications": {
-    "body": ["text", "text"],
-    "id": ["text", "text-id"],
-    "image_public_id": ["text", "null"],
-    "image_url": ["text", "null"],
-    "playerId": ["uuid", "id"],
-    "readAt": ["timestamp(3)", "keep"],
-    "sentAt": ["timestamp(3)", "keep"],
-    "title": ["text", "text"],
-    "type": ["text", "notification"],
-    "url": ["text", "null"]
+    "body": ["text", "empty"],
+    "id": ["text", "empty"],
+    "image_public_id": ["text", "empty"],
+    "image_url": ["text", "empty"],
+    "playerId": ["uuid", "empty"],
+    "readAt": ["timestamp(3)", "empty"],
+    "sentAt": ["timestamp(3)", "empty"],
+    "title": ["text", "empty"],
+    "type": ["text", "empty"],
+    "url": ["text", "empty"]
   },
   "player_report_archives": {
     "club_id": ["uuid", "id"],
@@ -612,7 +612,7 @@
     "report": ["jsonb", "json:report"]
   },
   "players": {
-    "age": ["int4", "keep"],
+    "age": ["int4", "age"],
     "attendance_started_at": ["timestamptz(6)", "keep"],
     "avatar_url": ["text", "null"],
     "billing_coach_group_id": ["uuid", "id"],
@@ -638,7 +638,7 @@
     "status": ["player_status", "keep"],
     "team_group": ["int4", "keep"],
     "updated_at": ["timestamptz(6)", "keep"],
-    "weight": ["float8", "keep"]
+    "weight": ["float8", "weight"]
   },
   "push_subscriptions": {
     "auth": ["text", "empty"],

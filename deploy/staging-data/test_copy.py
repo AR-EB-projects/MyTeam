@@ -227,14 +227,116 @@ class Rules(unittest.TestCase):
                 copy.verify("db", "key", {"old"}, {"clubs": 1})
 
 
+class IndependentCheck(unittest.TestCase):
+    def test_normalized_values_and_nested_keys(self):
+        source = copy.verify_copy.Sources()
+        source.add("players.full_name", "ИВАН ДЕМАНОВ")
+        source.add("players.player_phone", "+359 88 123 4567")
+        source.add("clubs.id", "12345678-9abc-4def-abcd-0123456789ab")
+        for value in ("Иван", "Демо", "Клуб", "Отбор", "Иван Петров"):
+            self.assertFalse(source.leaks(value))
+        for value in ("Деманов", "Иван Деманов", "0881-234-567",
+                      {"inner": [{"ДЕМАНОВ": "Клуб"}]}, {"123456789ABC4DEFABCD0123456789AB": 1},
+                      ["12345678-9ABC-4DEF-ABCD-0123456789AB"]):
+            self.assertTrue(source.leaks(value))
+
+    def test_age_and_unrelated_birthday(self):
+        from datetime import date
+        age = copy.verify_copy.age_on
+        self.assertEqual(age(date(2012, 2, 29), date(2026, 2, 28)), 13)
+        self.assertEqual(age(date(2012, 2, 29), date(2026, 3, 1)), 14)
+        self.assertIsNone(age(date(2027, 1, 1), date(2026, 1, 1)))
+        self.assertIn("gen_random_bytes", copy.functions())
+        self.assertNotIn("player", copy.functions().split("FUNCTION pg_temp.birthday")[1].split("$$;")[0])
+
+    def test_json_and_domain_exemptions(self):
+        check = copy.verify_copy.json_valid
+        self.assertTrue(check("details", {}, {"kind": "free", "enabled": True}, "key"))
+        for value in ({"note": "Ivan"}, {"private": {"kind": "free"}}, {"kind": "custom"},
+                      {"amount": "359881234567"}, {"amount": {"comment": "private"}}):
+            self.assertFalse(check("details", {}, value, "key"))
+        self.assertFalse(copy.verify_copy.valid("page_clicks.action", "custom", "custom", {}, "key", None))
+
+    def test_numeric_domains_and_image_comment(self):
+        check = copy.verify_copy.valid
+        for path, value in (("players.team_group", 359881234), ("players.weight", 55),
+                            ("players.weight", 359881234567), ("players.jersey_number", "99")):
+            self.assertFalse(check(path, value, value, {}, "key", None))
+        self.assertTrue(check("players.weight", 359881234567, 55, {}, "key", None))
+        self.assertTrue(check("players.team_group", 2015, 2015, {}, "key", None))
+        self.assertFalse(check("iris_payments.training_credits", 1000, 1000, {}, "key", None))
+        self.assertFalse(check("training_sessions.training_duration_minutes", 1441, 1441, {}, "key", None))
+        self.assertFalse(copy.verify_copy.json_valid("report", {}, {"teamGroup": 359881234}, "key"))
+        comment = hashlib.sha256(b"key:original").hexdigest()
+        jpeg = "\\x" + copy.JPEG[:2].hex() + "fffe0022" + comment + copy.JPEG[2:].hex()
+        self.assertTrue(check("training_images.bytes", "", jpeg, {}, "key", None, "original"))
+        self.assertFalse(check("training_images.bytes", "", jpeg, {}, "key", None, "different"))
+
+    def test_audit_compares_counts_against_source(self):
+        audit = copy.verify_copy
+        schema = {"sent_messages": {"id": "uuid", "audience": "sent_message_audience",
+                                     "recipient_count": "int4", "club_ids": "_uuid", "coach_group_ids": "_uuid"}}
+        original = "12345678-9abc-4def-abcd-0123456789ab"
+        row = dict(id=original, audience="coaches", recipient_count=1, club_ids=[original], coach_group_ids=[])
+        mapped = audit.mapped("key", original)
+        new = dict(row, id=mapped, club_ids=[mapped])
+        before, after = {"sent_messages": [row]}, {"sent_messages": [new]}
+        self.assertFalse(audit.compare(schema, before, after, "key", None))
+        new["recipient_count"] = 0
+        self.assertEqual(audit.compare(schema, before, after, "key", None), {"sent_messages.recipient_count": 1})
+
+    def test_approved_rows_and_order(self):
+        exports, loads = zip(*copy.transfers())
+        self.assertTrue(all(" COPY " not in s and " FROM public." in s for s in exports))
+        for query in exports:
+            if "cron_job_runs" in query or "club_match_registrations" in query:
+                self.assertIn("ORDER BY t.id", query)
+            else:
+                self.assertIn("ORDER BY random()", query)
+        self.assertTrue(all(' ("' in s for s in loads))
+        for table in ("_prisma_migrations", "admin_notifications", "player_notifications", "users"):
+            self.assertNotIn(table, " ".join(exports))
+
+
 class Publication(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name)
         self.output = self.path / "out"
-        self.output.mkdir()
+        self.output.mkdir(mode=0o700)
+        cleanup = patch.object(copy.restore, "cleanup")
+        cleanup.start()
+        self.addCleanup(cleanup.stop)
         self.argv = ["--output", str(self.output)]
+
+    def test_refuse_checkout_and_public_folder(self):
+        self.output.chmod(0o700)
+        (self.path / ".git").touch()
+        with self.assertRaises(ValueError):
+            make.output_folder(self.output)
+        (self.path / ".git").unlink()
+        self.output.chmod(0o755)
+        with self.assertRaises(ValueError):
+            make.output_folder(self.output)
+
+    def test_recover_killed_copy(self):
+        record = self.path / "staging-run.json"
+        with patch.object(copy.restore, "runtime", return_value=self.path), \
+                patch.object(copy.restore, "cleanup", side_effect=OSError):
+            with self.assertRaises(OSError), make.workspace() as folder:
+                (folder / "source").touch()
+        self.assertTrue(record.exists())
+        with patch.object(copy.restore, "runtime", return_value=self.path), \
+                patch.object(copy.restore, "cleanup") as cleanup, make.workspace():
+            cleanup.assert_called_once_with(copy.run_label(folder))
+            self.assertFalse(folder.exists())
+
+    def test_no_named_partial_file(self):
+        checked = self.path / "checked"
+        checked.touch()
+        make.publish(checked, self.output / "test.dump",
+                     cleanup=lambda: self.assertEqual(list(self.output.iterdir()), []))
 
     def test_atomic_private_no_replace(self):
         checked = self.path / "checked"
@@ -268,7 +370,7 @@ class Publication(unittest.TestCase):
             self.assertEqual(make.run(self.argv + ["--check-only"]), 0)
             run.assert_called_once_with(fetch.return_value, fetch.call_args.args[0])
             publish.assert_not_called()
-            self.assertEqual(stdout.getvalue(), "Check passed\n")
+            self.assertEqual(stdout.getvalue(), "Pseudonymized copy checked\n")
             self.assertEqual(list(self.path.iterdir()), [self.output])
             self.assertEqual(list(self.output.iterdir()), [])
 
@@ -300,6 +402,8 @@ class Publication(unittest.TestCase):
             with self.subTest(stage=stage), contextlib.ExitStack() as stack:
                 stack.enter_context(patch.object(copy.restore, "runtime", return_value=self.path))
                 stack.enter_context(patch.object(copy.restore, "container", container))
+                stack.enter_context(patch.object(copy, "sql"))
+                stack.enter_context(patch.object(copy.verify_copy, "audit", return_value={}))
                 stack.enter_context(patch.object(make, "fetch", fetch))
                 for method in ("load_dump", "inspect", "fingerprints", "transform", "receipt", "dump", "verify"):
                     module = copy.restore if method == "load_dump" else copy

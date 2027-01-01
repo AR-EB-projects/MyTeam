@@ -2,17 +2,55 @@
 """Publish a checked staging copy from the latest daily backup."""
 import argparse
 import ctypes
+from contextlib import contextmanager
+import fcntl
 import hashlib
 from datetime import datetime, timezone
 import os
 from pathlib import Path
 import shutil
 import sys
-import tempfile
+import secrets
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from copydata import Refusal, make_copy, require, restore, step
+from copydata import Refusal, make_copy, require, restore, run_label, step, PREFIX
+
+DEFAULT = Path.home() / ".local/share/myteam-staging-data"
+
+
+def output_folder(path):
+    require(not path.is_symlink())
+    target = path.resolve()
+    require(not any((p / ".git").exists() or (p / ".git").is_symlink()
+                    for p in (target, *target.parents)))
+    if path == DEFAULT:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    require(path.is_dir() and path.stat().st_uid == os.getuid() and path.stat().st_mode & 0o777 == 0o700)
+    return target
+
+
+@contextmanager
+def workspace():
+    base = restore.runtime()
+    record = base / "staging-run.json"
+    lock = os.open(base, os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with restore.signals(restore.signal.SIG_IGN):
+            if record.exists() or record.is_symlink():
+                restore.reconcile(record, base, PREFIX)
+            folder = base / (PREFIX + secrets.token_hex(24))
+            restore.save(record, {"folder": str(folder), "label": run_label(folder)}, exclusive=True)
+        try:
+            folder.mkdir(mode=0o700)
+            yield folder
+        finally:
+            with restore.signals(restore.signal.SIG_IGN):
+                if record.exists():
+                    restore.reconcile(record, base, PREFIX)
+    finally:
+        os.close(lock)
 
 
 def fetch(folder, identity, now):
@@ -25,25 +63,20 @@ def fetch(folder, identity, now):
 
 
 def publish(checked, destination, cleanup=None):
-    # A same-directory rename with RENAME_NOREPLACE prevents a concurrent overwrite.
-    fd, temporary = tempfile.mkstemp(dir=destination.parent, prefix=".staging-data-")
-    try:
-        with os.fdopen(fd, "wb") as file, checked.open("rb") as source:
-            os.fchmod(fd, 0o600)
-            digest = hashlib.file_digest(source, "sha256").hexdigest()
-            size = source.tell()
-            source.seek(0)
-            file.write(f"MYTEAM-STAGING-DATA v1\n{digest}\n{size}\n".encode())
-            shutil.copyfileobj(source, file)
-            file.flush()
-            os.fsync(fd)
+    # The kernel discards an unlinked file even if the process is killed.
+    fd = os.open(destination.parent, os.O_TMPFILE | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "wb") as file, checked.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+        size = source.tell()
+        source.seek(0)
+        file.write(f"MYTEAM-STAGING-DATA v1\n{digest}\n{size}\n".encode())
+        shutil.copyfileobj(source, file)
+        file.flush()
+        os.fsync(fd)
         if cleanup:
             cleanup()
-        rename = ctypes.CDLL(None, use_errno=True).renameat2
-        require(rename(-100, os.fsencode(temporary), -100, os.fsencode(destination), 1) == 0)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
+        link = ctypes.CDLL(None, use_errno=True).linkat
+        require(link(-100, os.fsencode(f"/proc/self/fd/{fd}"), -100, os.fsencode(destination), 0x400) == 0)
 
 
 class Parser(argparse.ArgumentParser):
@@ -54,7 +87,7 @@ class Parser(argparse.ArgumentParser):
 def run(argv):
     parser = Parser(allow_abbrev=False)
     parser.add_argument("--identity", type=Path)
-    parser.add_argument("--output", type=Path, default=Path.cwd())
+    parser.add_argument("--output", type=Path, default=DEFAULT)
     parser.add_argument("--check-only", action="store_true")
     stage = "Arguments"
     try:
@@ -63,22 +96,22 @@ def run(argv):
         now = datetime.now(timezone.utc)
         path = args.output / now.strftime("staging-data_%Y%m%dT%H%M%SZ.dump")
         if not args.check_only:
-            require(args.output.is_dir() and not args.output.is_symlink())
+            path = output_folder(args.output) / path.name
             require(not path.exists() and not path.is_symlink())
         with restore.signals(restore.interrupt):
             stage = "Temporary storage"
-            temp = tempfile.TemporaryDirectory(dir=restore.runtime(), prefix="myteam-staging-")
-            with temp as work:
-                source = step("Fetch and decrypt", fetch, Path(work), args.identity, now)
-                checked, counts = step("Copy", make_copy, source, Path(work))
+            with workspace() as work:
+                source = step("Fetch and decrypt", fetch, work, args.identity, now)
+                checked, counts = step("Copy", make_copy, source, work)
                 stage = "Publication"
                 with restore.signals(restore.signal.SIG_IGN):
                     if not args.check_only:
-                        publish(checked, path, temp.cleanup)
+                        publish(checked, path, lambda: restore.reconcile(
+                            work.parent / "staging-run.json", work.parent, PREFIX))
                     try:
                         for table, count in counts.items():
                             print(table, count)
-                        print("Check passed" if args.check_only else path, flush=True)
+                        print("Pseudonymized copy checked" if args.check_only else f"Pseudonymized copy {path}", flush=True)
                     except BaseException:
                         if not args.check_only:
                             path.unlink()

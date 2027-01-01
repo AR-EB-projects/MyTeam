@@ -45,7 +45,7 @@ Only one run of this workflow can deploy at a time. Do not start a manual stagin
 
 ## Owner procedure
 
-Get separate owner approval for each step. Work from trusted `deploy/vps` files unless instructed otherwise. Stop on unexpected output or a failed check. Keep the owner SSH session open. Never copy production secrets or raw data to staging. Use synthetic data or only the checked output of `deploy/staging-data/make-copy`. Follow the [owner data procedure](staging-data.md).
+Get separate owner approval for each step. Work from trusted `deploy/vps` files unless instructed otherwise. Stop on unexpected output or a failed check. Keep the owner SSH session open. Never copy production secrets or raw data to staging. Use synthetic data or only the checked pseudonymized output of `deploy/staging-data/make-copy`. Follow the [owner data procedure](staging-data.md).
 
 After each change to SSH, Nginx, PostgreSQL or systemd, check production health, PM2 process ID and start time, and database connection count against step 1. After each Nginx reload, also compare the unknown-host responses and certificates. Save protected copies before you change existing files.
 

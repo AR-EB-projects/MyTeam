@@ -18,10 +18,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import copydata as copy
 
-MIGRATION_TABLE = """CREATE TABLE _prisma_migrations(
- id varchar(36) PRIMARY KEY, checksum varchar(64) NOT NULL, finished_at timestamptz,
- migration_name varchar(255) NOT NULL, logs text, rolled_back_at timestamptz,
- started_at timestamptz NOT NULL DEFAULT now(), applied_steps_count int NOT NULL DEFAULT 0);"""
+
 REFERENCES = {
     "A": "coach_groups", "B": "players", "player_id": "players", "playerId": "players",
     "club_id": "clubs", "finance_club_id": "clubs", "coach_group_id": "coach_groups",
@@ -43,16 +40,6 @@ VALUES = {
     "event": "match", "mode": "paid", "grant": "paid", "finance": "revenue", "reason": "other",
 }
 PHONE = "+359000111222"
-
-
-def migrate(container):
-    statements = [MIGRATION_TABLE]
-    for name, checksum in copy.migrations().items():
-        statements.append((copy.MIGRATIONS / name / "migration.sql").read_text())
-        statements.append(f"""INSERT INTO _prisma_migrations(id,checksum,finished_at,migration_name,applied_steps_count)
-                            VALUES(gen_random_uuid(),'{checksum}',now(),'{name}',1);""")
-    copy.sql(container, "\n".join(statements))
-    copy.inspect(container)
 
 
 def reference(table, column):
@@ -158,6 +145,8 @@ def plant(container):
                 fields[name] = "'2026-03-02'"
             elif ty == "int4":
                 fields[name] = "1"
+            elif ty == "int8":
+                fields[name] = "987654321"
             elif ty == "bool":
                 fields[name] = "false"
             elif ty == "sent_message_audience":
@@ -311,10 +300,8 @@ def load_test(container, output, raw):
 
 
 def role_test(container, output, ids, markers):
-    role = (copy.ROOT / "deploy/vps/staging.sql").read_text().replace("\\password myteam_staging", "")
-    copy.sql(container, role)
     cmd = ["podman", "exec", "-i", container]
-    connect = ["-h", "/tmp", "-U", "myteam_staging", "-d", "myteam_staging"]
+    connect = ["-h", "/tmp", "-U", "myteam_staging", "-d", "probe"]
     with output.open("rb") as file:
         script = copy.restore.command(cmd + ["pg_restore", "--no-owner", "--no-privileges", "-f", "-"],
                                       stdin=file, capture=True)
@@ -341,13 +328,13 @@ def realistic(db, key):
         {copy.functions()} {fixture}
         SELECT count(*) FROM roster r JOIN players p ON p.id=r.player
         WHERE n=1 AND i IN (1,2) AND p.full_name=pg_temp.candidate(p.full_name,p.id,0)""")
-    copy.require(result.strip() == "2")
+    copy.require(result.splitlines()[-1] == "2")
 
 
 def check_realistic(db):
     checks = {
         "optional times": ("SELECT count(*) FROM clubs WHERE training_time IS NULL", "2"),
-        "distinct names": ("SELECT count(*), count(DISTINCT full_name), count(DISTINCT club_id) FROM players", "300|300|3"),
+        "distinct names": ("SELECT count(*), count(DISTINCT full_name), count(DISTINCT club_id) FROM players", "2605|2605|3"),
         "payment recorders": ("""SELECT count(DISTINCT recorded_by),count(*) FROM payment_logs
             WHERE recorded_by IN ('admin','member','irispay')""", "3|300"),
         "club and team scopes": ("""SELECT count(*) FROM training_sessions
@@ -357,10 +344,27 @@ def check_realistic(db):
         "coach actors": ("""SELECT count(*) FROM training_notes WHERE created_by_user_id LIKE 'coach-group:%'""", "6"),
         "waiver roles": ("SELECT count(DISTINCT created_by) FROM payment_waivers WHERE created_by IN ('admin','coach')", "2"),
         "legacy job": ("SELECT count(*) FROM cron_job_runs WHERE job_name='monthly_status_rollover'", "1"),
-        "birthday IDs": ("""SELECT count(*) FROM admin_notifications
-            WHERE id='weekly-birthdays:'||coach_group_id||':2026-03-02'
-            OR id='daily-birthdays:club:'||club_id||':2026-03-02'""", "6"),
-        "deleted recipients": ("SELECT count(*) FROM sent_message_recipients WHERE player_id IS NULL AND player_name <> ''", "3"),
+        "birthday histories": ("SELECT count(*) FROM admin_notifications", "0"),
+        "player histories": ("SELECT count(*) FROM player_notifications", "0"),
+        "deleted recipients": ("SELECT count(*) FROM sent_message_recipients WHERE player_id IS NULL AND player_name <> ''", "6"),
+        "archived recipients": ("""SELECT count(*) FROM sent_message_recipients r JOIN sent_messages m ON m.id=r.message_id
+          JOIN player_report_archives a ON a.club_id=m.club_ids[1] AND a.report->>'fullName'=r.player_name
+          WHERE r.player_id IS NULL""", "3"),
+        "coaches": ("SELECT count(*) FROM sent_messages WHERE audience='coaches' AND recipient_count=1", "3"),
+        "free grants": ("SELECT count(*) FROM club_training_plan_changes WHERE details->>'kind'='free'", "3"),
+        "partners": ("SELECT count(*) FROM partner_discounts d JOIN partner_discount_usage u ON d.name=u.partner", "1"),
+        "actions": ("SELECT count(*) FROM page_clicks WHERE action IN ('chatbot_cta_form','unknown')", "2"),
+        "birthday entropy": ("SELECT count(DISTINCT birth_date)>100 FROM players", "t"),
+        "weight": ("SELECT count(*) FROM players WHERE weight BETWEEN 20 AND 90", "1"),
+        "clean metadata": ("""SELECT to_regclass('other.contact') IS NULL AND
+          col_description('players'::regclass,(SELECT attnum FROM pg_attribute WHERE attrelid='players'::regclass
+            AND attname='full_name')) IS NULL AND NOT EXISTS (SELECT FROM pg_largeobject_metadata)
+          AND NOT EXISTS (SELECT FROM pg_enum WHERE enumlabel='extra_label')""", "t"),
+        "queue": ("SELECT min(id),max(id),count(*) FROM cron_job_runs", "1|4|4"),
+        "next queue id": ("SELECT nextval(pg_get_serial_sequence('cron_job_runs','id'))", "5"),
+        "registration queue": ("SELECT min(id),max(id),count(*) FROM club_match_registrations", "1|3|3"),
+        "historical difference": ("""SELECT count(*) FROM club_subscription_payments p
+          JOIN club_subscription_payment_months m ON p.id=m.payment_id WHERE p.total-m.amount=49""", "3"),
     }
     results = copy.sql(db, ";\n".join(query for query, _ in checks.values()) + ";").splitlines()
     copy.require(len(results) == len(checks))
@@ -379,14 +383,18 @@ def exercise(kind):
             "-h ''", "-h 127.0.0.1")
     with tempfile.TemporaryDirectory(dir=copy.restore.runtime()) as path:
         folder = Path(path)
-        with copy.restore.container("synthetic", copy.restore.IMAGE, label) as db, ThreadPoolExecutor(1) as tools:
+        with copy.restore.container("synthetic", copy.restore.IMAGE, label) as db, ThreadPoolExecutor(2) as tools:
             if kind == "markers":
                 copy.restore.START = start_db
                 installed = tools.submit(install_tools, db)
-            migrate(db)
+                role = (copy.ROOT / "deploy/vps/staging.sql").read_text().replace("\\password myteam_staging", "")
+                copy.sql(db, role + "\nCREATE DATABASE probe OWNER myteam_staging;")
+            copy.migrate(db)
             key = copy.new_key()
-            if kind == "realistic":
+            if kind in ("realistic", "large"):
                 realistic(db, key)
+                if kind == "large":
+                    copy.sql(db, "INSERT INTO page_clicks(action) SELECT 'page_visit' FROM generate_series(1,106000)")
             else:
                 ids, markers, repair = plant(db)
                 try:
@@ -405,23 +413,36 @@ def exercise(kind):
                 raw = source.read_bytes()
             print(kind, "synthetic database", round(time.monotonic()-start, 1), flush=True)
             verify = copy.verify
+            audit = copy.verify_copy.audit
+
+            def checked_audit(*args):
+                return audit(*args, probe=kind == "markers")
 
             def checked_copy(container, *args):
                 verify(container, *args)
-                if kind == "realistic":
+                if kind in ("realistic", "large"):
                     check_realistic(container)
 
-            with patch.object(copy, "new_key", return_value=key), patch.object(copy, "verify", checked_copy):
+            with patch.object(copy, "new_key", return_value=key), patch.object(copy, "verify", checked_copy), \
+                    patch.object(copy.verify_copy, "audit", checked_audit):
                 output, counts = copy.make_copy(source, folder)
             print(kind, "checked copy", len(counts), "tables", round(time.monotonic()-start, 1), flush=True)
+            if kind == "large":
+                copy.require(counts["page_clicks"] == 106002)
+                print("Restored rows", sum(counts.values()), flush=True)
             if kind == "markers":
                 installed.result()
-                role_test(db, output, ids, markers)
+                role = tools.submit(role_test, db, output, ids, markers)
                 load_test(db, output, raw)
+                role.result()
             print(kind, "checks", round(time.monotonic()-start, 1), flush=True)
 
 
 def main():
+    if sys.argv[1:] == ["--large"]:
+        exercise("large")
+        return
+    copy.require(not sys.argv[1:])
     start = time.monotonic()
     with ProcessPoolExecutor(max_workers=2) as pool:
         list(pool.map(exercise, ("markers", "realistic")))

@@ -1,14 +1,19 @@
-# Load a checked copy into staging
+# Load a pseudonymized copy into staging
 
-Only the owner can load a copy. Get separate approval for the copy, the load and the seed. Pause deployments. Limit access to staging. Keep the file and staging private. Dates, amounts and attendance can identify small groups.
+Only the owner can load a copy. Get separate approval for the copy, the load and the seed. Pause deployments. Limit access to staging. Keep the file and staging private.
+
+The pseudonymized copy still contains personal data. Someone with access to production can match exact times, amounts, birth years, attendance, absence reasons, group sizes and the order of registrations. Keep the staging password private and delete the files after use.
+
+The tool builds a new database from the repository migrations. It replaces names, IDs, birthdays, weights and jersey numbers. It removes notification history. The seed creates new accounts. They may lack access to messages filtered by the original sender.
+
+The copy needs a Linux file system that supports anonymous temporary files. The restore container runs for up to 30 minutes. If a run stops abruptly, start the tool again with the same user and runtime directory. It checks its run record and cleans up the earlier container and files before fetching another backup.
 
 1. Check the [staging installation](staging.md). Require a healthy current release with the updated seed. Check free space on the server for the file, the SQL, the database and the transaction log.
-2. On the owner computer, use the reviewed copy tool with the production migrations. Use the reader setup for `deploy/backup/restore-test`. Use a private folder on encrypted storage. From the repository root, run:
+2. On the owner computer, use the reviewed copy tool with the production migrations. Use the reader setup for `deploy/backup/restore-test`. The default folder is `~/.local/share/myteam-staging-data`. Use encrypted storage. For a different folder, use `--output` with an existing folder you own, mode 0700, outside Git. From the repository root, run:
 
    ```sh
    umask 077
-   mkdir -m 0700 "$HOME/staging-copy"
-   deploy/staging-data/make-copy --output "$HOME/staging-copy"
+   deploy/staging-data/make-copy
    ```
 
    Use only the new `staging-data_TIME.dump` after all checks pass. The first three lines give the format, the SHA-256 and the byte count of the dump. The hash checks integrity. Trust the source of the file. Never add a header to a raw dump.
@@ -16,7 +21,7 @@ Only the owner can load a copy. Get separate approval for the copy, the load and
 
    ```sh
    ssh OWNER 'umask 077 && mkdir -m 0700 staging-copy'
-   scp "$HOME/staging-copy/staging-data_TIME.dump" OWNER:staging-copy/
+   scp "$HOME/.local/share/myteam-staging-data/staging-data_TIME.dump" OWNER:staging-copy/
    ```
 
 4. In the owner session on the server, run:
