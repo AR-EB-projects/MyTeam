@@ -25,6 +25,9 @@ DISK_RESERVE = 10 * 1024**3
 DATA_LIMIT = 3 * 1024**3
 DATA_UID = 0
 LOAD_UNIT = "myteam-staging-load.service"
+CLEAN_UNIT = "myteam-staging-clean.service"
+LOAD_STAGES = {"21": "configuration", "22": "file integrity", "23": "archive decoding",
+               "24": "migration manifest", "25": "database restore and checks"}
 INODE_RESERVE = 100_000
 BUILD_VALUES = {
     "APP_ENV": "staging", "APP_BASE_URL": "https://myteam7.com",
@@ -251,9 +254,9 @@ def sync_directory(path):
         os.close(descriptor)
 
 
-def command(*args, capture=False, timeout=660):
+def command(*args, capture=False, timeout=660, pass_fds=()):
     # Fixed executable paths and no caller-supplied environment reach root commands.
-    return subprocess.run(args, check=True, timeout=timeout, text=True,
+    return subprocess.run(args, check=True, timeout=timeout, text=True, pass_fds=pass_fds,
                           stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LANG": "C"}).stdout
 
@@ -273,6 +276,8 @@ class Releases:
         self.cache = base / "shared/cache"
         self.success = base / "healthy"
         self.flag = base / "maintenance"
+        self.loaded = base / "loaded-data"
+        self._lock = None
         self.trial_path = trial_path
         self.cache_owner = cache_owner
         self.config = config or base / "shared/.env"
@@ -284,6 +289,7 @@ class Releases:
         while True:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+                self._lock = lock
                 return lock
             except BlockingIOError:
                 remaining = deadline - time.monotonic()
@@ -473,7 +479,12 @@ class Releases:
         return False
 
     def systemctl(self, action, unit=SERVICE):
-        self.run("/usr/bin/systemctl", action, unit)
+        # A pending start/stop can take effect even after the manager dies.
+        # Only the synchronous child shares the flock, never the watcher.
+        if self._lock is not None and not self._lock.closed:
+            self.run("/usr/bin/systemctl", action, unit, pass_fds=(self._lock.fileno(),))
+        else:
+            self.run("/usr/bin/systemctl", action, unit)
 
     def stop_trial(self):
         self.trial_path.unlink(missing_ok=True)
@@ -528,7 +539,7 @@ class Releases:
                 self.remove_release(item.name)
 
     def check_jobs(self, candidate):
-        units = ["myteam-staging-seed.service", LOAD_UNIT]
+        units = ["myteam-staging-seed.service", LOAD_UNIT, CLEAN_UNIT]
         if candidate:
             units.append(f"myteam-staging-migrate@{candidate}.service")
         for unit in units:
@@ -676,21 +687,30 @@ class Releases:
             state = self.begin(current)
             state["operation"] = "load-data"
             self.set_maintenance(state)
+            if not self.loaded.exists():
+                os.close(os.open(self.loaded, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            sync_directory(self.base)
             self.stop_trial()
-            failed = False
+            failed = None
             try:
                 self.systemctl("start", LOAD_UNIT)
             except subprocess.SubprocessError:
+                failed = "service start"
+                try:
+                    code = self.run("/usr/bin/systemctl", "show", "--property=ExecMainStatus",
+                                    "--value", LOAD_UNIT, capture=True, timeout=5).strip()
+                    failed = LOAD_STAGES.get(code, failed)
+                except subprocess.SubprocessError:
+                    pass
                 self.systemctl("stop", LOAD_UNIT)
                 self.check_jobs(current)
-                failed = True
         finally:
             private.unlink(missing_ok=True)
         # A lost reply can hide a commit. Reconcile either database before serving it.
         self.migrate(current)
         self.finish_data(current, "load-data")
         if failed:
-            raise Refusal("Load failed. Staging restarted. Check the data before retrying.")
+            raise Refusal(f"Load failed during {failed}. Staging restarted. Check the data before retrying.")
         print(f"Staging active after load-data: {current}.")
 
     def seed(self):
@@ -703,6 +723,10 @@ class Releases:
         state["operation"] = "seed"
         self.set_maintenance(state)
         self.stop_trial()
+        if self.loaded.exists():
+            self.systemctl("start", CLEAN_UNIT)
+            self.loaded.unlink()
+            sync_directory(self.base)
         self.systemctl("start", "myteam-staging-seed.service")
         self.finish_data(current, "seed")
         print(f"Staging active after seed: {current}.")
@@ -751,6 +775,7 @@ def dispatch(manager, args):
             print(f"Staging current: {manager.pointer('current') or 'none'}; previous: {manager.pointer('previous') or 'none'}.")
             state = manager.maintenance()
             print(f"Maintenance active: {'yes' if state else 'no'}.")
+            print(f"Loaded data: {'yes' if manager.loaded.exists() else 'no'}.")
             if state:
                 print(f"Maintenance release: {state['candidate'] or 'none'}.")
                 print(f"Maintenance operation: {state['operation']}.")

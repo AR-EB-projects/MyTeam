@@ -168,6 +168,27 @@ class Rules(unittest.TestCase):
         self.assertIn("pg_temp.reserved", copy.functions())
         self.assertIn("pg_temp.person(full_name,id)", (copy.HERE / "copydata.py").read_text())
 
+    def test_name_grammars_agree(self):
+        sql = (copy.HERE / "transform.sql").read_text()
+        loader = (copy.HERE.parent / "vps/myteam-staging-load").read_text()
+        groups = [re.findall("'([^']+)'", re.search(rf"{key} text\[\] := ARRAY\[(.*?)\]", sql)[1])
+                  for key in ("short_names", "first_names", "middle_names", "stems", "endings")]
+        expected = [groups[0] + groups[1], *groups[2:]]
+        for pattern in (copy.verify_copy.FORMATS["name"], loader.split("player_format text :=")[1].split(";", 1)[0]):
+            self.assertEqual([x.split("|") for x in re.findall(r"\(([А-Яа-я|]+)\)", pattern)], expected)
+            self.assertIn("[бвгджзклмнпрстфх]{0,8}", pattern)
+            self.assertIn("[бвгджзклмнпрстфх]{8}", pattern)
+        self.assertIn("8),'0123456789abcdef','бвгджзклмнпрстфх'", sql)
+
+    def test_owner_deletes_the_transferred_file(self):
+        guide = (copy.ROOT / "docs/staging-data.md").read_text()
+        local = guide.index('local_dump="$HOME/.local/share/myteam-staging-data/staging-data_TIME.dump"')
+        transfer = guide.index('scp "$local_dump"')
+        self.assertLess(local, transfer)
+        self.assertGreater(guide.index('rm -- "$local_dump"'), transfer)
+        self.assertIn('rm -- "$file"', guide)
+        self.assertIn("sudo rm -- /root/staging-data_TIME.dump", guide)
+
     def test_logins(self):
         accounts = dict(copy.logins())
         self.assertEqual(set(accounts), {"admin", "coach"})
@@ -240,6 +261,55 @@ class IndependentCheck(unittest.TestCase):
                       ["12345678-9ABC-4DEF-ABCD-0123456789AB"]):
             self.assertTrue(source.leaks(value))
 
+    def test_closed_labels_and_free_names(self):
+        source = copy.verify_copy.Sources()
+        for name in ("Играч 1", "Тест Демо", "Играч Клуб", "Test Admin", "Иван П.", "Никола Иван", "Петър Отбор"):
+            source.add("players.full_name", name)
+        for value in ("Демо 123456789abc", "Клуб 123456789abc", "admin", "Демо отбор 123456789abc"):
+            self.assertFalse(source.leaks(value, words=False))
+            self.assertTrue(source.leaks(value))
+        self.assertTrue(source.leaks("Иван Фиктанов"))
+
+    def test_phone_in_amounts(self):
+        source = copy.verify_copy.Sources()
+        source.add("players.parent_phone", "+359 888 123 456")
+        for value in (888123456, "888123456.00", {"amount": "8881234.56"}, {"total": "0888123456.00"}):
+            self.assertTrue(source.numeric_leak(value))
+        self.assertFalse(source.numeric_leak({"amount": "99.00"}))
+        verify = copy.verify_copy
+        schema = {"players": {"id": "uuid", "parent_phone": "text", "payment_amount": "numeric"}}
+        old = {"id": "12345678-9abc-4def-abcd-0123456789ab", "parent_phone": "+359 888 123 456",
+               "payment_amount": 8881234.56}
+        new = dict(old, id=verify.mapped("key", old["id"]), parent_phone="000123456789")
+        self.assertEqual(verify.compare(schema, {"players": [old]}, {"players": [new]}, "key", None),
+                         {"players.payment_amount": 1})
+
+    def test_numeric_limits_and_valid_empty_values(self):
+        check = copy.verify_copy.valid
+        times = {"2026-03-02": "", "2026-03-03": "23:59", "unknown": "private"}
+        self.assertTrue(check("coach_groups.training_date_times", times, {"2026-03-03": "23:59"}, {}, "key", None))
+        self.assertFalse(check("coach_groups.training_date_times", times, {}, {}, "key", None))
+        for path, old, new in (("team_discount_configs.team_group", 0, 0),
+                               ("club_matches.team_groups", [0, 2015], [0, 2015]),
+                               ("partner_discounts.theme_color", "", None),
+                               ("club_matches.max_spots", 888123456, 200),
+                               ("club_matches.home_score", 888123456, 999),
+                               ("players.remaining_training_credits", 888123456, 999999)):
+            self.assertTrue(check(path, old, new, {}, "key", None), path)
+            if old != new:
+                self.assertFalse(check(path, old, old, {}, "key", None), path)
+        for table, columns in copy.RULES.items():
+            for column, (ty, rule) in columns.items():
+                if ty in ("int4", "_int4") and rule == "keep" and table != "_prisma_migrations":
+                    expr = copy.expression(table, column, ty, rule)
+                    self.assertRegex(expr, "least|row_number", table + "." + column)
+
+    def test_discount_order_per_club_and_team(self):
+        verify = copy.verify_copy
+        rows = [dict(id=str(i), club_id=club, team_group=team, order=order)
+                for i, (club, team, order) in enumerate([(1, 0, 888123456), (1, 0, -1), (2, 0, 7), (1, 2015, 9)])]
+        self.assertEqual(verify.discount_positions(rows), {"0": 1, "1": 0, "2": 0, "3": 0})
+
     def test_age_and_unrelated_birthday(self):
         from datetime import date
         age = copy.verify_copy.age_on
@@ -251,6 +321,8 @@ class IndependentCheck(unittest.TestCase):
 
     def test_json_and_domain_exemptions(self):
         check = copy.verify_copy.json_valid
+        self.assertTrue(check("document", {}, {"version": 1, "layout": {"version": 2}}, "key"))
+        self.assertFalse(check("layout", {}, {"version": 2, "background": {"width": 888123456}}, "key"))
         self.assertTrue(check("details", {}, {"kind": "free", "enabled": True}, "key"))
         for value in ({"note": "Ivan"}, {"private": {"kind": "free"}}, {"kind": "custom"},
                       {"amount": "359881234567"}, {"amount": {"comment": "private"}}):

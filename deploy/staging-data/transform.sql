@@ -1,4 +1,7 @@
 -- All functions and lookup tables live only in this psql session.
+CREATE FUNCTION pg_temp.bounded(v int, lo int, hi int) RETURNS int LANGUAGE sql IMMUTABLE STRICT AS $$
+ SELECT greatest(lo,least(hi,v))
+$$;
 CREATE FUNCTION pg_temp.token(s text) RETURNS bytea LANGUAGE sql STABLE STRICT AS $$
  SELECT sha256(convert_to(current_setting('myteam.key') || ':' || s, 'UTF8'))
 $$;
@@ -57,7 +60,8 @@ DECLARE
  last_name text;
 BEGIN
  IF current_setting('myteam.verify')='on' THEN
-   IF (split_part(s,' ',1)=ANY(short_names) OR split_part(s,' ',1)=ANY(first_names))
+   IF (split_part(s,' ',1)=ANY(short_names) OR split_part(s,' ',1)=ANY(first_names)
+       OR split_part(s,' ',1) ~ '^Проб[бвгджзклмнпрстфх]{8}$')
       AND EXISTS (SELECT FROM unnest(stems) a, unnest(endings) b
                   WHERE split_part(s,' ',-1) ~ ('^'||a||'[бвгджзклмнпрстфх]{0,8}'||b||'$'))
       AND (array_length(string_to_array(s,' '),1)=2 OR
@@ -68,6 +72,11 @@ BEGIN
  END IF;
  IF length(s)<12 THEN first_name := short_names[1+substr(n,1,3)::int%cardinality(short_names)];
  ELSE first_name := first_names[1+substr(n,1,3)::int%cardinality(first_names)]; END IF;
+ -- Even a roster reserving every ordinary first name must have a way out.
+ IF attempt>=16 THEN
+   first_name := 'Проб'||translate(left(pg_temp.code(person_id::text||':first:'||attempt),8),
+                                  '0123456789abcdef','бвгджзклмнпрстфх');
+ END IF;
  last_name := stems[1+substr(n,4,3)::int%cardinality(stems)]||endings[1+substr(n,7,3)::int%cardinality(endings)];
  IF attempt>0 THEN
    last_name := stems[1+substr(n,4,3)::int%cardinality(stems)] ||
@@ -90,7 +99,7 @@ BEGIN
  FOR attempt IN 0..999 LOOP
    result := pg_temp.candidate(s,person_id,attempt);
    IF NOT EXISTS (SELECT FROM pg_temp.reserved WHERE value=ANY(
-            (string_to_array(lower(result COLLATE "C.utf8"),' '))[2:])) THEN
+            string_to_array(lower(result COLLATE "C.utf8"),' '))) THEN
      INSERT INTO pg_temp.names VALUES(person_id,result) ON CONFLICT DO NOTHING;
      IF FOUND THEN RETURN result; END IF;
    END IF;
@@ -129,7 +138,8 @@ CREATE FUNCTION pg_temp.activity(v jsonb) RETURNS jsonb LANGUAGE sql STABLE STRI
 $$;
 CREATE FUNCTION pg_temp.report(v jsonb, rowdata jsonb) RETURNS jsonb LANGUAGE sql VOLATILE STRICT AS $$
  SELECT jsonb_build_object('id', pg_temp.id((rowdata->>'id')::uuid),
-   'fullName',pg_temp.person(v->>'fullName',(rowdata->>'id')::uuid), 'teamGroup',(v->>'teamGroup')::int,
+   'fullName',pg_temp.person(v->>'fullName',(rowdata->>'id')::uuid),
+   'teamGroup',pg_temp.bounded((v->>'teamGroup')::int,1,9999),
    'isActive',false,'isDeleted',true,'reportActivity',pg_temp.activity(v->'reportActivity'),
    'paymentAmount',NULL,'firstBillingMonth',(v->>'firstBillingMonth')::timestamptz,
    'paymentWorkflow',(v->>'paymentWorkflow')::public.payment_workflow,
@@ -173,13 +183,14 @@ BEGIN
  CASE kind
  WHEN 'times' THEN RETURN (SELECT coalesce(jsonb_object_agg(pg_temp.checked(d,'DATE_PATTERN'),
    pg_temp.checked(t,'TIME_PATTERN')),'{}') FROM jsonb_each_text(v) e(d,t)
-   WHERE d ~ '^DATE_PATTERN$');
+   WHERE d ~ '^DATE_PATTERN$' AND btrim(t)<>'');
  WHEN 'fields' THEN RETURN (SELECT coalesce(jsonb_object_agg(pg_temp.checked(d,'DATE_PATTERN'),
    pg_temp.field_selection(f)),'{}') FROM jsonb_each(v) e(d,f)
    WHERE d ~ '^DATE_PATTERN$');
  WHEN 'recurrences' THEN RETURN (SELECT coalesce(jsonb_agg(pg_temp.field_selection(x) ||
    jsonb_build_object('id',pg_temp.id((x->>'id')::uuid),'trainingTime',pg_temp.checked(x->>'trainingTime','TIME_PATTERN'),
-   'trainingDurationMinutes',(x->>'trainingDurationMinutes')::int,'weekday',(x->>'weekday')::int,
+   'trainingDurationMinutes',pg_temp.bounded((x->>'trainingDurationMinutes')::int,1,1440),
+   'weekday',pg_temp.bounded((x->>'weekday')::int,1,7),
    'excludedDates',pg_temp.dates(coalesce(x->'excludedDates','[]'),'DATE_PATTERN'))),'[]')
    FROM jsonb_array_elements(v) x);
  WHEN 'activity' THEN RETURN pg_temp.activity(v);

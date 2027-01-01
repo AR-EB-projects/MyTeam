@@ -10,7 +10,7 @@ Staging at `https://staging.myteam7.com` uses its own user, database and service
 | `shared/.env`, `shared/cache/<id>` | Root-only configuration, service-owned image cache |
 | `/etc/myteam/production-secret-hashes` | Root-only production value hashes |
 | `myteam-staging.service` | Next.js on 127.0.0.1:3003 |
-| `myteam-staging-migrate@<id>.service`, `myteam-staging-seed.service`, `myteam-staging-load.service` | Restricted migration, seed and data load operations |
+| `myteam-staging-migrate@<id>.service`, `myteam-staging-seed.service`, `myteam-staging-load.service`, `myteam-staging-clean.service` | Restricted migration, seed, data load and cleanup operations |
 
 Each unit is limited to 768 MiB and 256 tasks. The slice is limited to 1 GiB and 384 tasks. Task use depends on CPU cores. CPU weight 25 is relative to the default of 100. Systemd permits loopback traffic, private temporary files and cache writes. It hides production paths and home directories. Node JIT needs executable memory.
 
@@ -222,8 +222,8 @@ Expect `Staging configuration accepted.`. Undo by restoring protected copies or 
 ### 8. Install systemd units
 
 ```sh
-sudo install -o root -g root -m 0644 myteam-staging.service myteam-staging-migrate@.service myteam-staging-seed.service myteam-staging-load.service myteam-staging.slice /etc/systemd/system/ &&
-sudo systemd-analyze verify /etc/systemd/system/myteam-staging.service /etc/systemd/system/myteam-staging-migrate@.service /etc/systemd/system/myteam-staging-seed.service /etc/systemd/system/myteam-staging-load.service /etc/systemd/system/myteam-staging.slice
+sudo install -o root -g root -m 0644 myteam-staging.service myteam-staging-migrate@.service myteam-staging-seed.service myteam-staging-load.service myteam-staging-clean.service myteam-staging.slice /etc/systemd/system/ &&
+sudo systemd-analyze verify /etc/systemd/system/myteam-staging.service /etc/systemd/system/myteam-staging-migrate@.service /etc/systemd/system/myteam-staging-seed.service /etc/systemd/system/myteam-staging-load.service /etc/systemd/system/myteam-staging-clean.service /etc/systemd/system/myteam-staging.slice
 ```
 
 Continue only if verification succeeds.
@@ -253,8 +253,8 @@ Pause deployments. Check `myteam-release status` as root. Wait for all jobs to f
 
 ```sh
 sudo install -o root -g root -m 0755 myteam-staging-load /usr/local/sbin/ &&
-sudo install -o root -g root -m 0644 myteam-staging-load.service /etc/systemd/system/ &&
-sudo systemd-analyze verify /etc/systemd/system/myteam-staging-load.service &&
+sudo install -o root -g root -m 0644 myteam-staging-load.service myteam-staging-clean.service /etc/systemd/system/ &&
+sudo systemd-analyze verify /etc/systemd/system/myteam-staging-load.service /etc/systemd/system/myteam-staging-clean.service &&
 sudo systemctl daemon-reload &&
 sudo install -o root -g root -m 0755 myteam-release /usr/local/sbin/ &&
 sudo /usr/local/sbin/myteam-release check &&

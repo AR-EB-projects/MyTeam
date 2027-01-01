@@ -144,7 +144,7 @@ def plant(container):
             elif ty.startswith("timestamp"):
                 fields[name] = "'2026-03-02'"
             elif ty == "int4":
-                fields[name] = "1"
+                fields[name] = "888123456" if table == "team_discount_configs" and column == "order" else "1"
             elif ty == "int8":
                 fields[name] = "987654321"
             elif ty == "bool":
@@ -215,7 +215,7 @@ def plant(container):
             probe.append(f"UPDATE {copy.ident(table)} SET {','.join(assignments)} "
                          f"WHERE ctid=(SELECT ctid FROM {copy.ident(table)} LIMIT 1);")
     copy.sql(container, "\n".join(probe + restricted + ["ROLLBACK;"]))
-    markers.update(copy.sql(container, "SELECT id FROM _prisma_migrations").splitlines())
+    markers.update(copy.sql(container, "SELECT id FROM _prisma_migrations").removesuffix("\n").split("\n"))
     return ids, markers, repair
 
 
@@ -254,11 +254,13 @@ def load_test(container, output, raw):
     cmd = ["podman", "exec", "-i", "-w", "/tmp", "--env", "APP_ENV", "--env", "DATABASE_URL",
            "--env", "DIRECT_URL", container]
 
-    def run(args, data=b"", success=True, **overrides):
+    def run(args, data=b"", success=True, status=None, **overrides):
         options = ["--env", "PGPASSWORD"] if "PGPASSWORD" in overrides else []
         result = subprocess.run(cmd[:-1] + options + [container] + args, input=data, capture_output=True,
                                 env={**env, **overrides}, timeout=90)
         copy.require((result.returncode == 0) == success)
+        if status is not None and (result.returncode != status or result.stderr or result.stdout):
+            raise copy.Refusal(f"Expected silent load failure at stage {status}, got exit {result.returncode}")
         return result.stdout.strip()
 
     def query(sql):
@@ -270,11 +272,11 @@ def load_test(container, output, raw):
 
     checked = envelope(output.read_bytes())
     query("CREATE TABLE sentinel(n int); INSERT INTO sentinel VALUES (7);")
-    load(raw)
+    load(raw, status=22)
     load(envelope(raw))
-    load(checked[:-1])
-    load(envelope(output.read_bytes()[:-100]))
-    load(checked, APP_ENV="production")
+    load(checked[:-1], status=22)
+    load(envelope(output.read_bytes()[:-100]), status=23)
+    load(checked, APP_ENV="production", status=21)
     load(checked, DATABASE_URL=address.replace(secret, secrets.token_hex(24)) + "&connection_limit=4")
     wrong = address.replace(secret, secrets.token_hex(24))
     load(checked, DIRECT_URL=wrong, DATABASE_URL=wrong + "&connection_limit=4")
@@ -284,14 +286,29 @@ def load_test(container, output, raw):
     copy.require(query("SELECT count(*) FROM partner_discounts WHERE theme_color IS NOT NULL") == b"0")
     before = query("SELECT id FROM players ORDER BY id")
     copy.require(before)
+    def dump():
+        return run(["pg_dump", "-Fc", "-h", "127.0.0.1", "-U", "myteam_staging",
+                    "myteam_staging"], PGPASSWORD=secret)
+
+    for table in ("players", "clubs"):
+        query("TRUNCATE " + table + " CASCADE")
+        load(envelope(dump()), status=25)
+        copy.require(query("SELECT count(*) FROM " + table) == b"0")
+        load(checked, True)
+    query("UPDATE partner_discounts SET code='raw'")
+    load(envelope(dump()), status=25)
+    copy.require(query("SELECT code FROM partner_discounts") == b"raw")
+    query("UPDATE partner_discounts SET code='DEMO123456789abc'")
     query("UPDATE _prisma_migrations SET migration_name='future' WHERE id=(SELECT min(id) FROM _prisma_migrations)")
-    newer = run(["pg_dump", "-Fc", "-h", "127.0.0.1", "-U", "myteam_staging", "myteam_staging"],
-                PGPASSWORD=secret)
-    load(envelope(newer))
+    load(envelope(dump()), status=25)
     copy.require(query("SELECT id FROM players ORDER BY id") == before)
     copy.require(query("SELECT count(*) FROM _prisma_migrations WHERE migration_name='future'") == b"1")
     load(checked, True)
     copy.require(query("SELECT id FROM players ORDER BY id") == before)
+    run(["/bin/bash", "deploy/vps/myteam-staging-load", "clean"])
+    copy.require(query("SELECT count(*) FROM _prisma_migrations") != b"0")
+    copy.require(query("SELECT count(*) FROM page_clicks") == b"0")
+    copy.require(query("SELECT count(*) FROM partner_discounts") == b"0")
     run(["/bin/bash", "-c", "LD_LIBRARY_PATH=/tmp exec ./node scripts/seed-synthetic.mjs"])
     copy.require(query("SELECT count(*) FROM players") == b"3")
     copy.require(query("SELECT count(*) FROM page_clicks") == b"0")
@@ -328,12 +345,23 @@ def realistic(db, key):
         {copy.functions()} {fixture}
         SELECT count(*) FROM roster r JOIN players p ON p.id=r.player
         WHERE n=1 AND i IN (1,2) AND p.full_name=pg_temp.candidate(p.full_name,p.id,0)""")
-    copy.require(result.splitlines()[-1] == "2")
+    copy.require(result.removesuffix("\n").split("\n")[-1] == "2")
 
 
 def check_realistic(db):
     checks = {
         "optional times": ("SELECT count(*) FROM clubs WHERE training_time IS NULL", "2"),
+        "untimed sessions": ("""SELECT count(*) FROM coach_groups
+            WHERE training_date_times='{"2026-03-03":"23:59"}'""", "3"),
+        "empty color": ("SELECT count(*) FROM partner_discounts WHERE theme_color IS NULL", "1"),
+        "whole club order": ("""SELECT count(*) FROM team_discount_configs d
+            JOIN partner_discounts p ON p.id=d.discount_id WHERE d.team_group=0
+            AND d."order"=CASE WHEN p.theme_color IS NULL THEN 1 ELSE 0 END""", "6"),
+        "match limits": ("""SELECT count(*) FROM club_matches WHERE team_groups=ARRAY[0,2015]
+            AND home_score=0 AND away_score=999 AND max_spots=200 AND duration_minutes=1440""", "3"),
+        "bounded sort": ("SELECT count(*) FROM club_finance_categories WHERE sort_order=999999", "3"),
+        "bounded credits": ("SELECT count(*) FROM players WHERE team_group=9999 AND remaining_training_credits=999999", "3"),
+        "reserved names": ("""SELECT count(*) FROM players WHERE full_name ~* '(^| )(Иван|Демо|Клуб|Отбор)( |$)'""", "0"),
         "distinct names": ("SELECT count(*), count(DISTINCT full_name), count(DISTINCT club_id) FROM players", "2605|2605|3"),
         "payment recorders": ("""SELECT count(DISTINCT recorded_by),count(*) FROM payment_logs
             WHERE recorded_by IN ('admin','member','irispay')""", "3|300"),
@@ -355,7 +383,7 @@ def check_realistic(db):
         "partners": ("SELECT count(*) FROM partner_discounts d JOIN partner_discount_usage u ON d.name=u.partner", "1"),
         "actions": ("SELECT count(*) FROM page_clicks WHERE action IN ('chatbot_cta_form','unknown')", "2"),
         "birthday entropy": ("SELECT count(DISTINCT birth_date)>100 FROM players", "t"),
-        "weight": ("SELECT count(*) FROM players WHERE weight BETWEEN 20 AND 90", "1"),
+        "weight": ("SELECT count(*) FROM players WHERE weight BETWEEN 20 AND 90", "4"),
         "clean metadata": ("""SELECT to_regclass('other.contact') IS NULL AND
           col_description('players'::regclass,(SELECT attnum FROM pg_attribute WHERE attrelid='players'::regclass
             AND attname='full_name')) IS NULL AND NOT EXISTS (SELECT FROM pg_largeobject_metadata)
@@ -366,7 +394,7 @@ def check_realistic(db):
         "historical difference": ("""SELECT count(*) FROM club_subscription_payments p
           JOIN club_subscription_payment_months m ON p.id=m.payment_id WHERE p.total-m.amount=49""", "3"),
     }
-    results = copy.sql(db, ";\n".join(query for query, _ in checks.values()) + ";").splitlines()
+    results = copy.sql(db, ";\n".join(query for query, _ in checks.values()) + ";").removesuffix("\n").split("\n")
     copy.require(len(results) == len(checks))
     for (label, (_, expected)), actual in zip(checks.items(), results):
         if actual != expected:

@@ -1,6 +1,7 @@
 """Independent audit of restored rows. Never log a value from either database."""
 from collections import Counter
 from datetime import date
+from decimal import Decimal
 import hashlib
 import json
 import re
@@ -284,7 +285,15 @@ FORMATS = {
     "owner": f"env-admin|(coach-group:)?{IDENTIFIER}",
     "actor": f"migration|env-admin|(coach-group:)?{IDENTIFIER}",
     "phone": "000[0-9]{9}", "jersey": "[0-9]{1,2}", "card": "TEST[A-F0-9]{12}",
-    "code": "DEMO[a-f0-9]{12}", "digest": "[a-f0-9]{64}", "name": "[А-Я][а-я]+( [А-Я][а-я]+){1,2}",
+    "code": "DEMO[a-f0-9]{12}", "digest": "[a-f0-9]{64}",
+    "name": (
+        "(?:(Ива|Лия|Иво|Ана|Яна|Ема|Мия|Ева|Дея|Ясен|Жана|Лора|Вера|Мила|Рая|Крис|"
+        "Петър|Мария|Иван|Стефан|Никола|Даниела|Борислав|Екатерина|Радостин|Теодора|Димитър|"
+        "Александра|Кристина|Васил|Михаил|Антония|Виктор|Симона|Росица|Калоян|Георги|Антон|Валентин|Елена)"
+        "|Проб[бвгджзклмнпрстфх]{8}) "
+        "((Фиктин|Пробинов|Деминов|Мниминов|Макетинов|Сценариев|Тестинов|Измислиев) )?"
+        "(Фикт|Проб|Дем|Мним|Макет|Измисл|Тест|Сценар|Приказ|Игров|Сънов|Образ)"
+        "[бвгджзклмнпрстфх]{0,8}(анов|ев|инов|унов|илов|янов|иновски|овски|арев|енов|исов|иров)"),
     "partner": "Партньор", "text": "Демо", "location": "Демо игрище", "opponent": "Демо отбор",
     "name-key": "раздел", "group-name": "Група",
 }
@@ -322,6 +331,9 @@ def phones(s):
         yield digits
         if digits.startswith("359"):
             yield "0" + digits[3:]
+            yield digits[3:]
+        elif digits.startswith("0"):
+            yield digits[1:]
 
 
 class Sources:
@@ -351,11 +363,23 @@ class Sources:
                 self.phones.update(phones(s))
             self.ids.update(x.replace("-", "").lower() for x in UUID.findall(s))
 
-    def leaks(self, value):
+    def numeric_leak(self, value):
+        if isinstance(value, dict):
+            return any(self.numeric_leak(v) for v in value.values())
+        if isinstance(value, list):
+            return any(self.numeric_leak(v) for v in value)
+        if not isinstance(value, (Decimal, int, float, str)) or not re.fullmatch(r"-?\d+(?:\.\d+)?", str(value)):
+            return False
+        digits = str(value).lstrip("-")
+        return any(s in self.phones for s in (digits.replace(".", ""), digits.split(".")[0]))
+
+    def leaks(self, value, words=True):
         for s in strings(value):
             s = normalized(s)
             if any(x.replace("-", "") in self.ids for x in UUID.findall(s)):
                 return True
+            if not words:
+                continue
             if self.phones and any(x in self.phones for x in phones(s)):
                 return True
             words = re.findall(r"[^\W_]+", s)
@@ -401,6 +425,31 @@ def placeholder(kind, value):
     return hashlib.sha256(data).hexdigest() == PLACEHOLDERS[kind]
 
 
+def bounded_counter(path, old):
+    field = path.split(".")[1]
+    limits = {
+        "training_weekdays": (1, 7), "training_window_days": (0, 366), "max_spots": (1, 200),
+        "home_score": (0, 999), "away_score": (0, 999), "training_credits": (1, 999),
+        "default_online_training_credits": (0, 999), "remaining_training_credits": (0, 999999),
+        "run_year": (1, 9999), "run_month": (1, 12), "version": (0, 999999),
+        "revision": (1, 999999), "recipient_count": (0, 999999),
+        "sort_order": (0, 999999), "expense_sort_order": (0, 999999), "revenue_sort_order": (0, 999999),
+        "duration_minutes": (1, 1440), "training_duration_minutes": (1, 1440),
+        "team_group": (1, 9999), "team_groups": (1, 9999),
+    }
+    if path in ("team_discount_configs.team_group", "club_matches.team_groups",
+                "club_training_group_schedules.team_group", "limited_training_events.team_group",
+                "training_sessions.team_group"):
+        low, high = 0, 9999
+    elif path.startswith("clubs.") and field.endswith(("_day", "_hour", "_minute")):
+        low, high = {"day": (1, 28), "hour": (0, 23), "minute": (0, 59)}[field.split("_")[-1]]
+    else:
+        low, high = limits[field]
+    if isinstance(old, list):
+        return [min(high, max(low, n)) for n in old]
+    return min(high, max(low, old))
+
+
 def valid(path, old, new, row, key, today, source_id=None):
     kind = COLUMNS.get(path)
     if kind == "age":
@@ -408,7 +457,7 @@ def valid(path, old, new, row, key, today, source_id=None):
         return new == age_on(date.fromisoformat(birth) if birth else None, today)
     if kind == "time" and old == "" and path.endswith(".training_time"):
         return new is None
-    if path == "partner_discounts.theme_color" and old and not re.fullmatch(FORMATS["color"], old):
+    if path == "partner_discounts.theme_color" and old is not None and not re.fullmatch(FORMATS["color"], old):
         return new is None
     if kind is None:
         return new is None
@@ -422,14 +471,9 @@ def valid(path, old, new, row, key, today, source_id=None):
         return re.fullmatch(FORMATS[kind], new) and int(new) != (int(old) if re.fullmatch("[0-9]{1,2}", old.strip()) else -1)
     if kind == "terms":
         return new == []
-    if kind == "counter" and path.endswith((".team_group", ".team_groups")):
-        groups = new if isinstance(new, list) else [new]
-        return new == old and all(1 <= group <= 9999 for group in groups)
-    if kind == "counter" and path.endswith(".training_duration_minutes"):
-        return new == old and 1 <= new <= 1440
-    if path == "iris_payments.training_credits":
-        return new == old and 1 <= new <= 999
-    if kind in ("amount", "counter"):
+    if kind == "counter":
+        return path != "team_discount_configs.order" and new == bounded_counter(path, old)
+    if kind == "amount":
         return new == old
     if kind == "sequence":
         return new == row["id"]
@@ -449,6 +493,10 @@ def valid(path, old, new, row, key, today, source_id=None):
         return new == hashlib.sha256(bytes.fromhex(row["bytes"][2:])).hexdigest()
     if kind in PLACEHOLDERS:
         return placeholder(kind, new)
+    if kind == "json:times":
+        populated = {day: time for day, time in old.items()
+                     if re.fullmatch(DAY, day) and time and time.strip()}
+        return new == populated and json_valid("times", old, new, key)
     if kind.startswith("json:"):
         return json_valid(kind[5:], old, new, key)
     if kind.startswith("label:"):
@@ -512,10 +560,10 @@ def json_valid(kind, old, new, key):
     source_ids = {mapped(key, v) for s in strings(old) for v in UUID.findall(s)}
     keys = set(JSON_KEYS[kind].split())
 
-    def check(value, field=""):
+    def check(value, field="", parent=""):
         if isinstance(value, dict):
             return all((k in keys or kind in ("fields", "times") and re.fullmatch(DAY, k))
-                       and check(v, k) for k, v in value.items())
+                       and check(v, k, field) for k, v in value.items())
         if isinstance(value, list):
             return (field != "objects" or not value) and all(check(x, field) for x in value)
         if value is None:
@@ -523,11 +571,13 @@ def json_valid(kind, old, new, key):
         if type(value) is bool:
             return field in ("isActive", "isDeleted", "billingStart", "enabled")
         if type(value) is int:
-            bounds = {"teamGroup": (1, 9999), "weekday": (0, 7), "trainingDurationMinutes": (1, 1440)}
+            bounds = {"teamGroup": (1, 9999), "weekday": (1, 7), "trainingDurationMinutes": (1, 1440)}
             if field in bounds:
                 low, high = bounds[field]
                 return low <= value <= high
-            return field in ("version", "x", "y", "width", "height", "rotation")
+            if field == "version":
+                return value == (1 if kind == "document" and not parent else 2)
+            return value == {"x": 50, "y": 50, "width": 80, "height": 80, "rotation": 0}.get(field)
         if not isinstance(value, str):
             return False
         if kind == "paid":
@@ -553,12 +603,12 @@ def read(sql, db):
             CASE WHEN relname IN ('cron_job_runs','club_match_registrations') THEN ' ORDER BY id' ELSE '' END)
         FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r'
         \\gexec
-        SELECT (now() AT TIME ZONE 'Europe/Sofia')::date;""").splitlines()
+        SELECT (now() AT TIME ZONE 'Europe/Sofia')::date;""").removesuffix("\n").split("\n")
     types = {}
     rows = {}
     today = date.fromisoformat(data.pop())
     for line in data:
-        item = json.loads(line)
+        item = json.loads(line, parse_float=Decimal)
         if len(item) == 3:
             table, field, ty = item
             types.setdefault(table, {})[field] = ty
@@ -585,6 +635,16 @@ def identity(table, row, key=None):
     return tuple(parts)
 
 
+def discount_positions(rows):
+    positions = {}
+    counts = Counter()
+    for row in sorted(rows, key=lambda row: (row["order"], row["id"])):
+        group = row["club_id"], row["team_group"]
+        positions[row["id"]] = counts[group]
+        counts[group] += 1
+    return positions
+
+
 def compare(schema, before, after, key, today, probe=False):
     errors = Counter()
     sources = Sources()
@@ -609,9 +669,11 @@ def compare(schema, before, after, key, today, probe=False):
             elif any(r["logs"] is not None for r in after[table]):
                 errors["_prisma_migrations.logs"] += 1
             for row in after[table]:
-                if sources.leaks({k: v for k, v in row.items() if k != "checksum"}):
+                if sources.leaks({k: v for k, v in row.items() if k != "checksum"}, words=False):
                     errors[table] += 1
             continue
+        if table == "team_discount_configs":
+            positions = discount_positions(before[table])
         output = {identity(table, row): row for row in after[table]}
         if len(output) != len(after[table]) or len(output) != len(before[table]):
             errors[table] += 1
@@ -635,8 +697,19 @@ def compare(schema, before, after, key, today, probe=False):
                     if ty in ("bool", "timestamp", "timestamptz", "player_status", "billing_status",
                               "payment_workflow", "iris_payment_status", "sent_message_audience"):
                         return value == candidate
-                    return (valid(path, value, candidate, new, key, today, old.get("id"))
-                            and (ty == "bytea" or path == "training_images.sha256" or not sources.leaks(candidate)))
+                    kind = COLUMNS.get(path)
+                    if path == "team_discount_configs.order":
+                        return candidate == positions[old["id"]] and not sources.numeric_leak(candidate)
+                    if not valid(path, value, candidate, new, key, today, old.get("id")):
+                        return False
+                    if kind in ("amount", "counter", "json:report", "json:request", "json:details"):
+                        if sources.numeric_leak(candidate):
+                            return False
+                    if kind == "json:report" and candidate is not None:
+                        return not sources.leaks(candidate.get("fullName"))
+                    if kind == "name":
+                        return not sources.leaks(candidate)
+                    return ty == "bytea" or path == "training_images.sha256" or not sources.leaks(candidate, words=False)
 
                 if not accepted(result):
                     errors[path] += 1
@@ -661,7 +734,8 @@ def compare(schema, before, after, key, today, probe=False):
                     continue
                 if ty == "date" and kind != "birthdate":
                     continue
-                if kind in retained and path not in ("page_clicks.action", "partner_discounts.theme_color"):
+                if kind in retained and path not in ("page_clicks.action", "partner_discounts.theme_color",
+                                                     "team_discount_configs.order"):
                     continue
                 if path not in tested:
                     errors[path + " missing probe"] += 1

@@ -107,6 +107,7 @@ class ReleaseTests(unittest.TestCase):
     def run_command(self, *args, **kwargs):
         self.calls.append(args)
         if args[0].endswith("systemd-run"):
+            self.assertFalse(kwargs.get("pass_fds"))
             self.assertEqual(args[1:4], ("--collect", "--no-block", "--property=Type=exec"))
             self.assertRegex(args[4], r"^--unit=myteam-staging-watch-[0-9]+\.service$")
             self.assertEqual(args[5:], ("/usr/local/sbin/myteam-release", "watch"))
@@ -125,6 +126,8 @@ class ReleaseTests(unittest.TestCase):
         if args[0].endswith("systemctl"):
             action, unit = args[1], args[-1]
             if action == "show":
+                if "--property=ExecMainStatus" in args:
+                    return "23\n"
                 if "--property=ActiveState" in args:
                     if unit.startswith("myteam-staging-watch-"):
                         return "active\n" if self.watcher and self.watcher.poll() is None else "failed\n"
@@ -541,12 +544,42 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(self.manager.maintenance())
         self.assertFalse((self.base / "uploads/.load-data").exists())
         self.fail_load = True
-        with self.assertRaisesRegex(release.Refusal, "Load failed"):
+        with self.assertRaisesRegex(release.Refusal, "Load failed.*archive"):
             self.load(self.data_file())
         self.assertEqual(self.running, A)
         self.assertFalse(self.manager.maintenance())
         self.assertFalse((self.base / "uploads/.load-data").exists())
         self.assertFalse(self.manager.barrier(A))
+
+    def test_seed_after_rollback_uses_installed_cleanup(self):
+        for version in (A, B):
+            self.upload(version)
+            self.manager.deploy(version)
+        self.load(self.data_file())
+        marker = self.base / "loaded-data"
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+        self.manager.rollback(A)
+        self.assertEqual(self.manager.pointer("current"), A)
+        with patch("builtins.print") as output:
+            release.dispatch(self.manager, ["status"])
+        output.assert_any_call("Loaded data: yes.")
+
+        def fail_cleanup(*args, **kwargs):
+            if args[1:] == ("start", "myteam-staging-clean.service"):
+                raise subprocess.CalledProcessError(1, args)
+            return self.run_command(*args, **kwargs)
+
+        with patch.object(self.manager, "run", fail_cleanup):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.manager.seed()
+        self.assertTrue(marker.exists())
+        self.assertFalse(self.seeded)
+        self.assertTrue(self.manager.maintenance())
+        self.manager.seed()
+        self.assertFalse(marker.exists())
+        self.assertTrue(self.seeded)
+        self.assertLess(self.calls.index(("/usr/bin/systemctl", "start", "myteam-staging-clean.service")),
+                        self.calls.index(("/usr/bin/systemctl", "start", "myteam-staging-seed.service")))
 
     def test_load_contracts_and_failed_copy(self):
         self.upload(A, marker=True)
@@ -658,6 +691,60 @@ class ReleaseTests(unittest.TestCase):
             self.assertFalse(self.manager.trial_path.exists())
             self.manager.seed()
             self.assertEqual(self.running, A)
+
+    def test_paused_stop_outlives_killed_manager(self):
+        self.upload(A)
+        self.manager.deploy(A)
+        path = self.data_file()
+        running = self.base / "running"
+        running.touch()
+        script = """
+import sys, time
+from pathlib import Path
+base = Path(sys.argv[1])
+(base / "paused").touch()
+while not (base / "resume").exists():
+    time.sleep(0.01)
+(base / "running").unlink()
+(base / "stopped").touch()
+"""
+        def paused(*args, **kwargs):
+            if args[1:] == ("stop", release.SERVICE):
+                return release.command(sys.executable, "-c", script, str(self.base), **kwargs)
+            return self.run_command(*args, **kwargs)
+
+        pid = os.fork()
+        if pid == 0:
+            try:
+                self.manager.run = paused
+                with self.manager.locked():
+                    self.load(path)
+            finally:
+                os._exit(1)
+        watcher = None
+        try:
+            self.wait_for_path("paused")
+            os.kill(pid, 9)
+            os.waitpid(pid, 0)
+            watcher = subprocess.Popen([sys.executable, "-c",
+                "from test_release import run_watch; import sys; run_watch(sys.argv[1])", str(self.base)],
+                cwd=HERE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.wait_for_path("watch-ready")
+            with self.assertRaises(subprocess.TimeoutExpired):
+                watcher.wait(timeout=0.1)
+            with self.assertRaises(release.Refusal):
+                self.manager.locked()
+            self.assertTrue(running.exists())
+        finally:
+            (self.base / "resume").touch()
+            if watcher is not None:
+                self.assertEqual(watcher.wait(timeout=5), 0)
+        self.wait_for_path("stopped")
+        self.assertTrue((self.base / "loaded-data").exists())
+        self.assertTrue((self.base / "watch-done").exists())
+        self.manager.deploy(A)
+        self.assertEqual(self.running, A)
+        self.assertFalse(self.manager.maintenance())
 
     def test_load_unit_restrictions(self):
         seed = (HERE / "myteam-staging-seed.service").read_text().splitlines()

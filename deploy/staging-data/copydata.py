@@ -154,7 +154,7 @@ def inspect(container):
         SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NULL OR rolled_back_at IS NOT NULL;
         {COLUMNS};
         SELECT count(*) FROM pg_constraint WHERE NOT convalidated AND connamespace='public'::regnamespace;""")
-    history, unfinished, columns, unvalidated = result.splitlines()
+    history, unfinished, columns, unvalidated = result.removesuffix("\n").split("\n")
     applied = json.loads(history)
     expected = migrations()
     if not applied or len(applied) != len(expected) or dict(applied) != expected or unfinished != "0":
@@ -202,12 +202,43 @@ def regex(value, regex):
     return f"{value} ~ {quote('^(' + regex + ')$')}"
 
 
+# Writer limits and staging caps for counters with no application ceiling.
+COUNTERS = {
+    "team_group": (1, 9999), "team_groups": (1, 9999),
+    "training_duration_minutes": (1, 1440), "duration_minutes": (1, 1440),
+    "training_weekdays": (1, 7), "training_window_days": (0, 366),
+    "max_spots": (1, 200), "home_score": (0, 999), "away_score": (0, 999),
+    "training_credits": (1, 999), "default_online_training_credits": (0, 999),
+    "remaining_training_credits": (0, 999999), "recipient_count": (0, 999999),
+    "revision": (1, 999999), "version": (0, 999999), "run_month": (1, 12), "run_year": (1, 9999),
+    "sort_order": (0, 999999), "expense_sort_order": (0, 999999), "revenue_sort_order": (0, 999999),
+    "day": (1, 28), "hour": (0, 23), "minute": (0, 59),
+}
+
+
+def counter_expression(table, column, ty):
+    c = ident(column)
+    if table == "team_discount_configs" and column == "order":
+        return '(row_number() OVER (PARTITION BY club_id,team_group ORDER BY "order",id) - 1)::int'
+    low, high = COUNTERS[column.rsplit("_", 1)[-1] if table == "clubs" and column.endswith(
+        ("_day", "_hour", "_minute")) else column]
+    if (table, column) in (("club_matches", "team_groups"), ("team_discount_configs", "team_group"),
+                           ("club_training_group_schedules", "team_group"), ("limited_training_events", "team_group"),
+                           ("training_sessions", "team_group")):
+        low = 0
+    if ty == "_int4":
+        return f"ARRAY(SELECT greatest({low},least({high},x)) FROM unnest({c}) x)"
+    return f"CASE WHEN {c} IS NOT NULL THEN greatest({low},least({high},{c})) END"
+
+
 def expression(table, column, ty, rule):
     c = ident(column)
     if (table, column) in OPEN_INPUT:
         require(ty == "text" and rule in ("action", "color"))
         return f"CASE WHEN {regex(c, pattern(table, rule))} THEN {c} ELSE {OPEN_INPUT[table, column]} END"
     if rule == "keep":
+        if ty in ("int4", "_int4") and table != "_prisma_migrations":
+            return counter_expression(table, column, ty)
         require(ty.split("(")[0] in {
             "bool", "int4", "int8", "_int4", "float8", "date", "numeric", "timestamp",
             "timestamptz", "billing_status", "payment_workflow", "player_status",
@@ -459,8 +490,10 @@ def name_tables():
     return f"""CREATE TEMP TABLE names(original uuid PRIMARY KEY, name text UNIQUE);
     CREATE TEMP TABLE reserved AS SELECT DISTINCT lower(word COLLATE "C.utf8") AS value
     FROM ({' UNION ALL '.join(reserved)}) r(value),
-      regexp_split_to_table(normalize(value,NFKC), '[[:space:][:punct:]]+') word
-    WHERE length(word) BETWEEN 1 AND 64;
+      regexp_split_to_table(normalize(value,NFKC) COLLATE "C.utf8", '[^[:alnum:]]+')
+        WITH ORDINALITY AS parts(word,position)
+    WHERE length(word) BETWEEN 1 AND 64 AND position >
+        CASE WHEN normalize(value,NFKC) COLLATE "C.utf8" ~ '^[[:alnum:]]' THEN 1 ELSE 2 END;
     CREATE INDEX ON reserved(value);
     -- Only reuse an archived name for a unique match within the snapshot's club.
     CREATE TEMP TABLE aliases AS
@@ -539,7 +572,7 @@ def fingerprints(container, key, original=None):
     script = f"""BEGIN; SET LOCAL jit = off; SET LOCAL myteam.key = '{key}'; {functions()}
     {' UNION ALL '.join(queries)};
     ROLLBACK;"""
-    rows = sql(container, script).splitlines()
+    rows = sql(container, script).removesuffix("\n").split("\n")
     if original is None:
         return {row.split("|")[2] for row in rows}
     matches = {}

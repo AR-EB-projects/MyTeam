@@ -8,8 +8,11 @@ CREATE TEMP TABLE fixture AS
 INSERT INTO clubs(id,name,training_time,training_dates,player_fields)
  SELECT club,'Клуб '||n,CASE WHEN n=1 THEN NULL WHEN n=2 THEN '' ELSE '18:30' END,
         ARRAY['2026-03-02'],ARRAY['rank','jerseyNumber'] FROM fixture;
-INSERT INTO coach_groups(id,club_id,name,updated_at)
- SELECT coach,club,'Отбор '||n,now() FROM fixture;
+UPDATE clubs SET reminder_day=28, reminder_hour=23, reminder_minute=59,
+  overdue_day=1, overdue_hour=0, overdue_minute=0, training_weekdays=ARRAY[1,7],
+  training_duration_minutes=1440, default_online_training_credits=999;
+INSERT INTO coach_groups(id,club_id,name,updated_at,training_date_times)
+ SELECT coach,club,'Отбор '||n,now(),'{"2026-03-02":"","2026-03-03":"23:59"}' FROM fixture;
 INSERT INTO admin_notifications(id,club_id,coach_group_id,type,title,body)
  SELECT 'weekly-birthdays:'||coach||':2026-03-02',club,coach,'weekly_birthdays','Демо','Демо' FROM fixture
  UNION ALL SELECT 'daily-birthdays:club:'||club||':2026-03-02',club,NULL,'daily_birthdays','Демо','Демо' FROM fixture;
@@ -25,9 +28,11 @@ INSERT INTO players(id,club_id,full_name,jersey_number,team_group,coach_note,par
         CASE WHEN length(pg_temp.candidate('Иван Иванов',player,0))<12 THEN pg_temp.candidate('Иван Иванов',player,0)
              WHEN length(pg_temp.candidate('Мария Петрова',player,0)) BETWEEN 12 AND 18 THEN pg_temp.candidate('Мария Петрова',player,0)
              ELSE pg_temp.candidate('Иван Александров Иванов',player,0) END
+                         WHEN i BETWEEN 6 AND 12 THEN
+           (ARRAY['Играч 1','Тест Демо','Играч Клуб','Test Admin','Иван П.','Никола Иван','Петър Отбор'])[i-5]
                          WHEN i<=5 THEN 'Иван Иванов' ELSE 'Мария Петрова' END,
-        (1+(i-1)%99)::text,2015,CASE WHEN i=1 THEN NULL WHEN i=2 THEN '' ELSE 'Демо' END,
-        CASE WHEN i=1 THEN '' ELSE '+359000111222' END,NULL,'2015-02-01',now(),
+        (1+(i-1)%99)::text,2015,CASE WHEN i=1 THEN NULL WHEN i=2 THEN '' ELSE U&'А\2028Б\2029В' END,
+        CASE WHEN i=1 THEN '' ELSE '+359 888 123 456' END,NULL,'2015-02-01',now(),
         '[{"from":"2026-03","until":null,"billingStart":true}]' FROM roster;
 INSERT INTO cards(id,"cardCode","playerId","isActive","createdAt")
  SELECT gen_random_uuid()::text,'SAMPLE'||n||'-'||i,player,true,now() FROM roster;
@@ -40,6 +45,7 @@ INSERT INTO cron_job_runs(job_name,run_year,run_month)
  UNION ALL SELECT 'monthly_status_rollover',2026,2;
 INSERT INTO club_finance_categories(club_id,name,color)
  SELECT club,'Такса','#123456' FROM fixture;
+UPDATE club_finance_categories SET sort_order=888123456, expense_sort_order=-1, revenue_sort_order=0;
 INSERT INTO club_finance_entries(club_id,category_id,kind,amount,payment_reference,player_name,description)
  SELECT p.club_id,c.id,'revenue',l.amount,l.id,p.full_name,'Демо'
  FROM payment_logs l JOIN players p ON p.id=l.player_id JOIN club_finance_categories c ON c.club_id=p.club_id;
@@ -93,6 +99,8 @@ INSERT INTO player_report_archives(id,club_id,coach_group_ids,custom_group_ids,r
  FROM fixture CROSS JOIN LATERAL (SELECT gen_random_uuid() a WHERE n>0) archive;
 UPDATE players SET weight=359881234567, coach_note=(SELECT string_agg(md5(i::text),'')
   FROM generate_series(1,125) i) WHERE id=(SELECT player FROM roster LIMIT 1);
+UPDATE players SET team_group=9999,weight=0.25,jersey_number='099',remaining_training_credits=888123456
+ WHERE id IN (SELECT player FROM roster WHERE i=13);
 INSERT INTO player_notifications(id,"playerId",type,title,body)
  SELECT gen_random_uuid(),player,'birthday','Демо','Демо' FROM roster;
 INSERT INTO sent_messages(sender_user_id,audience,body,club_ids,coach_group_ids,recipient_count)
@@ -106,7 +114,10 @@ INSERT INTO club_subscription_payment_months(id,club_id,payment_id,month,amount)
  SELECT gen_random_uuid(),club_id,id,'2026-03',50 FROM club_subscription_payments;
 INSERT INTO club_training_plan_changes(id,club_id,actor_id,action,details)
  SELECT gen_random_uuid(),club,replace(coach::text,'-',''),'grant','{"kind":"free","enabled":true}' FROM fixture;
-INSERT INTO partner_discounts(name,code,updated_at) VALUES ('Demo','Demo',now());
+INSERT INTO partner_discounts(name,code,theme_color,updated_at)
+ VALUES ('Demo','Demo','',now()), ('Demo2','Demo2','#abcdef',now());
+INSERT INTO team_discount_configs(club_id,discount_id,team_group,"order")
+ SELECT club,id,0,CASE WHEN code='Demo' THEN 888123456 ELSE -1 END FROM fixture,partner_discounts;
 INSERT INTO partner_discount_usage(id,partner,action,date,player_id)
  SELECT gen_random_uuid(),'Demo','view',current_date,player FROM roster LIMIT 1;
 INSERT INTO page_clicks(action) VALUES ('chatbot_cta_form'),('unrestricted');
@@ -116,6 +127,8 @@ UPDATE training_plan_documents SET content=jsonb_set(content,'{sections,1}', '{"
 UPDATE cron_job_runs SET id=id+10000;
 INSERT INTO club_matches(club_id,category,event_type,match_date,match_time,opponent,location,updated_at)
  SELECT club,'friendly','match','2026-03-02','12:00','Демо','Демо',now() FROM fixture;
+UPDATE club_matches SET team_groups=ARRAY[0,2015],duration_minutes=1440,home_score=0,away_score=999,
+  max_spots=200,event_type='competition';
 INSERT INTO club_match_registrations(id,match_id,player_id)
  SELECT 987654321+i,m.id,player FROM roster r JOIN club_matches m ON m.club_id=r.club
  WHERE n=1 AND i<=3;
