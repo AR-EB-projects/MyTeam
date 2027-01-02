@@ -1,0 +1,133 @@
+#!/bin/bash
+# Only systemd supplies the checked file. Keep SQL, diagnostics and credentials private.
+set -Eeuo pipefail
+exec >/dev/null 2>&1
+umask 077
+export LC_ALL=C
+stage=21
+trap 'exit "$stage"' ERR
+[[ $APP_ENV == staging && $DATABASE_URL == "$DIRECT_URL&connection_limit=4" ]]
+address='^postgresql://myteam_staging:([a-zA-Z0-9_-]{24,128})@127\.0\.0\.1:5432/myteam_staging\?sslmode=disable$'
+[[ $DIRECT_URL =~ $address ]]
+password=${BASH_REMATCH[1]}
+unset DATABASE_URL DIRECT_URL
+
+database() {
+    PGPASSWORD=$password PGSSLMODE=disable psql -X -w -v ON_ERROR_STOP=1 --single-transaction \
+        -h 127.0.0.1 -p 5432 -U myteam_staging -d myteam_staging "$@"
+}
+
+if [[ $# == 1 && $1 == clean ]]; then
+    stage=25
+    database <<'SQL'
+DO $$
+DECLARE tables text;
+BEGIN
+    IF current_database() <> 'myteam_staging' OR current_user <> 'myteam_staging' THEN
+        RAISE EXCEPTION 'Invalid staging target';
+    END IF;
+    SELECT string_agg(format('%I.%I', schemaname, tablename), ', ' ORDER BY tablename)
+      INTO STRICT tables FROM pg_tables
+      WHERE schemaname = 'public' AND tablename <> '_prisma_migrations';
+    EXECUTE 'TRUNCATE TABLE ' || tables || ' RESTART IDENTITY';
+END $$;
+SQL
+    exit 0
+fi
+[[ $# == 0 ]]
+stage=22
+work=$(mktemp -d /tmp/myteam-load.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+IFS= read -r magic
+IFS= read -r digest
+IFS= read -r size
+[[ $magic == 'MYTEAM-STAGING-DATA v1' && $digest =~ ^[0-9a-f]{64}$ && $size =~ ^[1-9][0-9]{0,9}$ ]]
+cat > "$work/data"
+[[ $(stat -c%s "$work/data") == "$size" ]]
+sha256sum --check --status <<< "$digest  $work/data"
+
+# Finish decoding before opening the transaction. A failed restore cannot send
+# a partial script to psql or reach the checks and commit.
+stage=23
+pg_restore --exit-on-error --no-owner --no-privileges -f "$work/restore" "$work/data"
+stage=24
+rm "$work/data"
+cat > "$work/start" <<'SQL'
+DO $$ BEGIN
+  IF current_database() <> 'myteam_staging' OR current_user <> 'myteam_staging' THEN
+    RAISE EXCEPTION 'Wrong staging target';
+  END IF;
+END $$;
+DROP EXTENSION IF EXISTS pgcrypto;
+DROP SCHEMA public CASCADE;
+CREATE SCHEMA public;
+SQL
+
+{
+    echo 'CREATE TEMP TABLE expected_migrations(name text PRIMARY KEY, digest text);'
+    for sql in prisma/migrations/*/migration.sql; do
+        name=${sql%/migration.sql}
+        name=${name##*/}
+        [[ $name =~ ^[a-zA-Z0-9_]+$ ]]
+        hash=$(sha256sum "$sql")
+        printf "INSERT INTO pg_temp.expected_migrations VALUES ('%s','%s');\n" "$name" "${hash%% *}"
+    done
+    cat <<'SQL'
+DO $$
+DECLARE
+  player_format text :=
+    '^((Ива|Лия|Иво|Ана|Яна|Ема|Мия|Ева|Дея|Ясен|Жана|Лора|Вера|Мила|Рая|Крис|Петър|Мария|Иван|Стефан|Никола|Даниела|Борислав|Екатерина|Радостин|Теодора|Димитър|Александра|Кристина|Васил|Михаил|Антония|Виктор|Симона|Росица|Калоян|Георги|Антон|Валентин|Елена)|Проб[бвгджзклмнпрстфх]{8}) ' ||
+    '((Фиктин|Пробинов|Деминов|Мниминов|Макетинов|Сценариев|Тестинов|Измислиев) )?' ||
+    '(Фикт|Проб|Дем|Мним|Макет|Измисл|Тест|Сценар|Приказ|Игров|Сънов|Образ)' ||
+    '[бвгджзклмнпрстфх]{0,8}(анов|ев|инов|унов|илов|янов|иновски|овски|арев|енов|исов|иров)$';
+BEGIN
+  IF NOT EXISTS (SELECT FROM public._prisma_migrations)
+     OR EXISTS (SELECT FROM public._prisma_migrations m
+                LEFT JOIN pg_temp.expected_migrations e ON e.name = m.migration_name
+                WHERE e.digest IS DISTINCT FROM m.checksum OR m.finished_at IS NULL
+                   OR m.rolled_back_at IS NOT NULL)
+     OR EXISTS (SELECT FROM public._prisma_migrations GROUP BY migration_name HAVING count(*) > 1)
+  THEN RAISE EXCEPTION 'Invalid migration history'; END IF;
+
+  IF (SELECT count(*) FROM public.users) <> 2
+     OR (SELECT count(DISTINCT roles) FROM public.users
+         WHERE roles IN ('{admin}'::public."UserRole"[], '{coach}'::public."UserRole"[])) <> 2
+     OR EXISTS (SELECT FROM public.push_subscriptions)
+     OR EXISTS (SELECT FROM public.admin_notifications)
+     OR EXISTS (SELECT FROM public.player_notifications)
+     OR EXISTS (SELECT FROM public.admin_push_subscriptions)
+     OR EXISTS (SELECT FROM public.platform_admin_push_subscriptions)
+     OR EXISTS (SELECT FROM public.facebook_birthday_posts)
+     OR EXISTS (SELECT FROM public.facebook_connect_attempts)
+     OR EXISTS (SELECT FROM public.facebook_page_connections)
+     OR EXISTS (SELECT FROM public.bug_reports)
+     OR EXISTS (SELECT FROM public.bug_report_images)
+     OR EXISTS (SELECT FROM public.cards WHERE "cardCode" !~ '^TEST[A-F0-9]{12}$')
+     OR NOT EXISTS (SELECT FROM public.clubs)
+     OR NOT EXISTS (SELECT FROM public.players)
+     OR EXISTS (SELECT FROM public.clubs WHERE name !~ '^Клуб [a-f0-9]{12}$')
+     OR EXISTS (SELECT FROM public.players WHERE full_name !~ player_format
+                OR weight NOT BETWEEN 20 AND 90 OR weight <> trunc(weight)
+                OR jersey_number !~ '^[0-9]{1,2}$'
+                OR parent_phone !~ '^000[0-9]{9}$' OR player_phone !~ '^000[0-9]{9}$')
+     OR EXISTS (SELECT FROM public.partner_discounts
+                WHERE phone_number !~ '^000[0-9]{9}$' OR code !~ '^DEMO[a-f0-9]{12}$'
+                OR name !~ '^Партньор [a-f0-9]{12}$'
+                OR badge_text !~ '^Демо [a-f0-9]{12}$' OR call_button_text !~ '^Демо [a-f0-9]{12}$'
+                OR description !~ '^Демо [a-f0-9]{12}$' OR store_button_text !~ '^Демо [a-f0-9]{12}$'
+                OR store_url IS NOT NULL OR terms IS DISTINCT FROM ARRAY[]::text[]
+                OR theme_color !~ '^#[a-fA-F0-9]{6}$'
+                OR encode(sha256(convert_to(logo_url,'UTF8')), 'hex') <>
+                   '1d686092a5a4a85562e98a3594552ad412461c1709b94dfaee30664442ea6ae8')
+     OR EXISTS (SELECT FROM public.iris_payments WHERE payment_link IS NOT NULL
+                OR short_payment_link IS NOT NULL OR payment_hash IS NOT NULL
+                OR raw_create_payload IS NOT NULL OR raw_status_payload IS NOT NULL
+                OR raw_webhook_payload IS NOT NULL OR account_id IS NOT NULL
+                OR link_deactivation_error IS NOT NULL)
+  THEN RAISE EXCEPTION 'Invalid staging data'; END IF;
+END $$;
+SQL
+} > "$work/check"
+
+stage=25
+database -f "$work/start" -f "$work/restore" -f "$work/check"

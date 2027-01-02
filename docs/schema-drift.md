@@ -53,9 +53,9 @@ Tooling risk: a generated migration would drop the foreign keys. Then deleting a
 
 - `players.avatar_url` and `players.nfc_tag_id` (both `TEXT`, nullable), and the unique index `players_nfc_tag_id_key`.
 
-Difference: migration `20260314120000_replace_schema_with_clubs_players_payment_logs` made the columns. The schema no longer has them. Migration `20261130120000_restore_untracked_schema` makes `nfc_tag_id` again when it is missing.
+Difference: migration `20260314120000_replace_schema_with_clubs_players_payment_logs` made the columns. The schema no longer has them. Migration `20261130120000_restore_untracked_schema` removes the `NOT NULL` constraint from `nfc_tag_id` only if the column exists and has this constraint.
 
-Tooling risk: a generated migration would drop the columns and their data. It is not known if production has data in them.
+The production backup of 2027-01-02 shows that production has neither column. A generated migration could remove the columns and their data from other databases.
 
 ## 4. Backup table (1 statement, runtime risk none, tooling risk high)
 
@@ -96,7 +96,7 @@ Step 1 (schema only, no migration, no database change): change `schema.prisma` s
 
 Step 2 (legacy objects, needs a decision and a production check):
 
-- Group 3: check if production has data in `avatar_url` and `nfc_tag_id`. Then either describe them in the schema as legacy fields, or remove them with a reviewed contract migration after a backup.
+- Group 3: decide whether to add `avatar_url` and `nfc_tag_id` to the schema as legacy fields or to remove them with a reviewed contract migration after a backup.
 - Group 4: decide how long to keep `player_fee_migration_backup`. Describe it in the schema, or export it and remove it with a reviewed contract migration.
 
 Until the drift is zero: do not run `prisma migrate dev` or `prisma db push` against a shared or production database, and read each generated migration for the statements above before you commit it.

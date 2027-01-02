@@ -190,6 +190,12 @@ class SenderTests(unittest.TestCase):
                 self.set_state(**changes)
                 self.assertEqual(self.send(success=False)[0], ["status"])
 
+    def test_load_maintenance_stops_before_upload(self):
+        self.set_state(maintenance="yes", operation="load-data", candidate=OTHER, active="no")
+        calls, output = self.send(success=False)
+        self.assertEqual(calls, ["status"])
+        self.assertIn("Staging data load maintenance is active", output)
+
     def test_maintenance(self):
         for changes in ({"operation": "seed", "candidate": ID}, {"operation": "reset"},
                         {"operation": "deploy", "candidate": NEWER}):

@@ -52,3 +52,5 @@ next-env.d.ts
 
 # Python bytecode
 __pycache__/
+staging-data_*.dump
+.staging-data-*

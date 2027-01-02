@@ -22,6 +22,12 @@ MAX_ARCHIVE = 512 * 1024**2
 MAX_EXPANDED = 3 * 1024**3
 MAX_MEMBERS = 150_000
 DISK_RESERVE = 10 * 1024**3
+DATA_LIMIT = 3 * 1024**3
+DATA_UID = 0
+LOAD_UNIT = "myteam-staging-load.service"
+CLEAN_UNIT = "myteam-staging-clean.service"
+LOAD_STAGES = {"21": "configuration", "22": "file integrity", "23": "archive decoding",
+               "24": "migration manifest", "25": "database restore and checks"}
 INODE_RESERVE = 100_000
 BUILD_VALUES = {
     "APP_ENV": "staging", "APP_BASE_URL": "https://myteam7.com",
@@ -102,6 +108,56 @@ def check_config(config, hashes):
         value = values[name]
         require(sha(value) not in blocked and sha(passwords.get(name, value)) not in blocked,
                 f"Production value refused: {name}.")
+
+
+def open_data(path):
+    require(path.is_absolute() and ".." not in path.parts and path.name, "Invalid staging data path.")
+    # Resolve each component once. A replace or symlink cannot redirect a later read.
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    directory = os.open("/", flags | os.O_DIRECTORY)
+    try:
+        for part in path.parts[1:-1]:
+            child = os.open(part, flags | os.O_DIRECTORY, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        return os.fdopen(os.open(path.name, flags | os.O_NONBLOCK, dir_fd=directory), "rb")
+    except OSError:
+        raise Refusal("Cannot open staging data file.") from None
+    finally:
+        os.close(directory)
+
+
+def copy_data(path, destination):
+    with open_data(path) as source:
+        info = os.fstat(source.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == DATA_UID and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o600, "Invalid staging data file or permissions.")
+        require(0 < info.st_size <= DATA_LIMIT, "Invalid staging data size.")
+        for folder in (destination.parent, Path("/tmp")):
+            space = os.statvfs(folder)
+            require(space.f_bavail * space.f_frsize >= DISK_RESERVE + 3 * info.st_size
+                    and (not space.f_files or space.f_favail >= INODE_RESERVE),
+                    "Insufficient free space for staging data.")
+        magic = source.readline(24)
+        digest = source.readline(66)
+        length = source.readline(12)
+        size = info.st_size - len(magic) - len(digest) - len(length)
+        require(magic == b"MYTEAM-STAGING-DATA v1\n" and re.fullmatch(b"[a-f0-9]{64}\n", digest)
+                and size > 0 and length == f"{size}\n".encode(), "Invalid staging data header or size.")
+        checksum = hashlib.sha256()
+        with destination.open("xb") as target:
+            os.fchmod(target.fileno(), 0o600)
+            target.write(magic + digest + length)
+            while size:
+                block = source.read(min(size, 1024**2))
+                require(block, "Incomplete staging data.")
+                target.write(block)
+                checksum.update(block)
+                size -= len(block)
+            require(not source.read(1) and checksum.hexdigest().encode() + b"\n" == digest,
+                    "Staging data checksum mismatch.")
+            target.flush()
+            os.fsync(target.fileno())
 
 
 def archive_path(name):
@@ -198,9 +254,9 @@ def sync_directory(path):
         os.close(descriptor)
 
 
-def command(*args, capture=False, timeout=660):
+def command(*args, capture=False, timeout=660, pass_fds=()):
     # Fixed executable paths and no caller-supplied environment reach root commands.
-    return subprocess.run(args, check=True, timeout=timeout, text=True,
+    return subprocess.run(args, check=True, timeout=timeout, text=True, pass_fds=pass_fds,
                           stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LANG": "C"}).stdout
 
@@ -220,6 +276,8 @@ class Releases:
         self.cache = base / "shared/cache"
         self.success = base / "healthy"
         self.flag = base / "maintenance"
+        self.loaded = base / "loaded-data"
+        self._lock = None
         self.trial_path = trial_path
         self.cache_owner = cache_owner
         self.config = config or base / "shared/.env"
@@ -231,6 +289,7 @@ class Releases:
         while True:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+                self._lock = lock
                 return lock
             except BlockingIOError:
                 remaining = deadline - time.monotonic()
@@ -268,7 +327,7 @@ class Releases:
         require(isinstance(state, dict), "Invalid maintenance record.")
         state.setdefault("operation", "deploy")
         require(set(state) == {"current", "previous", "candidate", "operation"} and
-                state["operation"] in ("deploy", "seed", "reset") and
+                state["operation"] in ("deploy", "seed", "reset", "load-data") and
                 all(state[key] is None or (isinstance(state[key], str) and ID.fullmatch(state[key]))
                     for key in ("current", "previous", "candidate")), "Invalid maintenance record.")
         return state
@@ -284,6 +343,33 @@ class Releases:
 
     def clear_maintenance(self):
         self.flag.unlink()
+        sync_directory(self.base)
+
+    def data_marker(self):
+        if not self.loaded.exists():
+            return None
+        return "cleaned" if self.loaded.read_bytes() == b"cleaned" else "loaded"
+
+    def require_cleanup_confirmed(self, state):
+        require(not (state and state["operation"] == "seed" and self.data_marker() == "loaded"),
+                "Staging clean-up is not confirmed. Run seed again or do an approved reset.")
+
+    def clear_seed_marker(self):
+        try:
+            self.loaded.unlink(missing_ok=True)
+            sync_directory(self.base)
+        except OSError:
+            self.stop_trial()
+            raise
+
+    def mark_data(self, word):
+        temporary = self.base / ".loaded-data.new"
+        temporary.unlink(missing_ok=True)
+        with os.fdopen(os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as output:
+            output.write(word)
+            output.flush()
+            os.fsync(output.fileno())
+        temporary.replace(self.loaded)
         sync_directory(self.base)
 
     def remove_release(self, release_id):
@@ -420,7 +506,11 @@ class Releases:
         return False
 
     def systemctl(self, action, unit=SERVICE):
-        self.run("/usr/bin/systemctl", action, unit)
+        # A pending start/stop can take effect even after the manager dies.
+        # Only the synchronous child shares the flock, never the watcher.
+        fds = (self._lock.fileno(),) if self._lock is not None and not self._lock.closed else ()
+        self.run("/usr/bin/timeout", "--kill-after=10s", "640s", "/usr/bin/systemctl",
+                 action, unit, pass_fds=fds)
 
     def stop_trial(self):
         self.trial_path.unlink(missing_ok=True)
@@ -444,16 +534,23 @@ class Releases:
     def activate(self, release_id, state, contract):
         old = state["current"]
         self.switch("current", release_id)
+        seed_needed = self.data_marker() == "cleaned"
+        if seed_needed:
+            self.systemctl("start", "myteam-staging-seed.service")
         if self.trial(release_id, "restart"):
             (self.success / release_id).touch(mode=0o600)
             sync_directory(self.success)
             if old != release_id:
                 self.switch("previous", old)
+            if seed_needed:
+                self.clear_seed_marker()
             self.clear_maintenance()
             print(f"Staging active: {release_id}.")
             return
         self.stop_trial()
         self.restore(state)
+        if seed_needed:
+            raise Refusal("Health failed after seed. Staging stopped.")
         if contract:
             raise Refusal("Health failed. Contract migration prevents switch back. Staging stopped.")
         if old is None:
@@ -475,13 +572,13 @@ class Releases:
                 self.remove_release(item.name)
 
     def check_jobs(self, candidate):
-        units = ["myteam-staging-seed.service"]
+        units = ["myteam-staging-seed.service", LOAD_UNIT, CLEAN_UNIT]
         if candidate:
             units.append(f"myteam-staging-migrate@{candidate}.service")
         for unit in units:
             state = self.run("/usr/bin/systemctl", "show", "--property=ActiveState", "--value", unit,
                              capture=True, timeout=5).strip()
-            require(state in {"inactive", "failed"}, "Staging migration or seed still running. Wait for it to finish.")
+            require(state in {"inactive", "failed"}, "Staging migration, seed or load still running. Wait for it to finish.")
 
     def begin(self, release_id):
         state = self.maintenance()
@@ -496,11 +593,12 @@ class Releases:
         return state
 
     def deploy(self, release_id):
+        self.require_cleanup_confirmed(self.maintenance())
         self.clean_leftovers()
         state = self.begin(release_id)
         pending = self.maintenance()
         require(not pending or not pending["candidate"] or release_id >= pending["candidate"], "Resume the interrupted release ID or deploy a newer ID.")
-        if pending and pending["operation"] == "seed":
+        if pending and pending["operation"] == "seed" and self.data_marker() != "cleaned":
             print("Seed did not complete. Check the synthetic data after deploy.")
         if not (pending and pending["candidate"] == release_id):
             require(not (self.success / release_id).is_file(), "Release ID is already healthy. Run status or rollback with this ID.")
@@ -520,16 +618,19 @@ class Releases:
             shutil.rmtree(source)
         self.barrier(release_id, record=True)
         self.retain()
+        self.migrate(release_id)
+        try:
+            self.activate(release_id, state, contract)
+        finally:
+            self.retain()
+
+    def migrate(self, release_id):
         migration_unit = f"myteam-staging-migrate@{release_id}.service"
         try:
             self.systemctl("start", migration_unit)
         except subprocess.SubprocessError:
             self.systemctl("stop", migration_unit)
             raise Refusal("Migration failed. Staging stopped. See the staging recovery procedure.") from None
-        try:
-            self.activate(release_id, state, contract)
-        finally:
-            self.retain()
 
     def rollback(self, release_id):
         require(not self.maintenance(), "Maintenance is active. Deploy the interrupted ID or a newer ID.")
@@ -564,6 +665,8 @@ class Releases:
         for path in self.uploads.iterdir():
             shutil.rmtree(path)
         self.sync_files()
+        self.loaded.unlink(missing_ok=True)
+        sync_directory(self.base)
         self.set_maintenance({**empty, "operation": "deploy"})
         print("Staging reset. Upload and deploy a reviewed release.")
 
@@ -588,26 +691,79 @@ class Releases:
         # A separate system unit waits for the operation lock. If the operation
         # dies during a trial, remove its temporary authorization and stop the web unit.
         with self.locked(blocking=True):
+            (self.uploads / ".load-data").unlink(missing_ok=True)
             if self.maintenance():
                 self.stop_trial()
 
-    def seed(self):
+    def data_target(self, operations):
         pending = self.maintenance()
         current = self.pointer("current")
-        require(not pending or (pending["operation"] == "seed" and pending["candidate"] == current
+        require(not pending or (pending["operation"] in operations and pending["candidate"] == current
                                 and pending["current"] == current),
                 "Maintenance is active. Follow the staging recovery procedure.")
         require(current and (self.success / current).is_file(), "Healthy current release is missing.")
         check_config(self.config, self.hashes)
+        self.check_jobs(current)
+        return current
+
+    def finish_data(self, current, action):
+        if not self.trial(current, "start"):
+            self.stop_trial()
+            raise Refusal(f"Health failed after {action}. Staging stopped.")
+        if action == "seed":
+            self.clear_seed_marker()
+        self.clear_maintenance()
+
+    def load_data(self, path):
+        current = self.data_target({"load-data"})
+        private = self.uploads / ".load-data"
+        private.unlink(missing_ok=True)
+        require(path != private, "Reserved staging data path.")
+        try:
+            copy_data(path, private)
+            self.barrier(current, record=True)
+            state = self.begin(current)
+            state["operation"] = "load-data"
+            self.set_maintenance(state)
+            self.mark_data("loaded")
+            self.stop_trial()
+            failed = None
+            try:
+                self.systemctl("start", LOAD_UNIT)
+            except subprocess.SubprocessError:
+                failed = "service start"
+                try:
+                    code = self.run("/usr/bin/systemctl", "show", "--property=ExecMainStatus",
+                                    "--value", LOAD_UNIT, capture=True, timeout=5).strip()
+                    failed = LOAD_STAGES.get(code, failed)
+                except subprocess.SubprocessError:
+                    pass
+                self.systemctl("stop", LOAD_UNIT)
+                self.check_jobs(current)
+        finally:
+            private.unlink(missing_ok=True)
+        # A lost reply can hide a commit. Reconcile either database before serving it.
+        self.migrate(current)
+        self.finish_data(current, "load-data")
+        if failed:
+            raise Refusal(f"Load failed during {failed}. Staging restarted. Check the data before retrying.")
+        print(f"Staging active after load-data: {current}.")
+
+    def seed(self):
+        current = self.data_target({"seed", "load-data"})
+        pending = self.maintenance()
         state = self.begin(current)
+        if pending and pending["operation"] == "load-data":
+            self.barrier(current, record=True)
+            self.migrate(current)
         state["operation"] = "seed"
         self.set_maintenance(state)
         self.stop_trial()
+        if self.data_marker() == "loaded":
+            self.systemctl("start", CLEAN_UNIT)
+            self.mark_data("cleaned")
         self.systemctl("start", "myteam-staging-seed.service")
-        if not self.trial(current, "start"):
-            self.stop_trial()
-            raise Refusal("Health failed after seed. Staging stopped.")
-        self.clear_maintenance()
+        self.finish_data(current, "seed")
         print(f"Staging active after seed: {current}.")
 
 
@@ -627,7 +783,8 @@ def verify_root_directories():
 
 def main(args):
     require(os.geteuid() == 0, "Run the installed release manager as root.")
-    require(args == ["status"] or args == ["check"] or args == ["seed"] or args == ["reset"] or args == ["watch"] or
+    require(args == ["status"] or args == ["data-status"] or args == ["check"] or args == ["seed"] or args == ["reset"] or args == ["watch"] or
+            (len(args) == 2 and args[0] == "load-data") or
             (len(args) == 2 and args[0] in {"deploy", "rollback"} and ID.fullmatch(args[1])) or
             (len(args) == 3 and args[0] == "upload" and ID.fullmatch(args[1]) and SHA.fullmatch(args[2])),
             "Invalid staging command.")
@@ -641,14 +798,20 @@ def dispatch(manager, args):
     if args == ["watch"]:
         manager.watch()
         return
-    wait = 30 if args[0] in {"status", "deploy", "rollback", "upload"} else 0
+    wait = 30 if args[0] in {"status", "data-status", "deploy", "rollback", "upload"} else 0
     with manager.locked(wait=wait):
         state = manager.maintenance()
-        require(not state or state["operation"] != "reset" or args[0] in {"status", "reset"},
+        if args[0] in {"deploy", "rollback", "load-data"}:
+            manager.require_cleanup_confirmed(state)
+        (manager.uploads / ".load-data").unlink(missing_ok=True)
+        require(not state or state["operation"] != "reset" or args[0] in {"status", "data-status", "reset"},
                 "Reset in progress. Repeat reset before other operations.")
-        if args[0] in {"deploy", "rollback", "seed", "reset"}:
+        if args[0] in {"deploy", "rollback", "seed", "reset", "load-data"}:
             manager.start_watcher()
-        if args == ["status"]:
+        if args == ["data-status"]:
+            status = {None: "no", "loaded": "yes", "cleaned": "cleaned, seed needed"}
+            print(f"Loaded data: {status[manager.data_marker()]}.")
+        elif args == ["status"]:
             print(f"Staging current: {manager.pointer('current') or 'none'}; previous: {manager.pointer('previous') or 'none'}.")
             state = manager.maintenance()
             print(f"Maintenance active: {'yes' if state else 'no'}.")
@@ -668,6 +831,8 @@ def dispatch(manager, args):
             print("Staging configuration accepted.")
         elif args == ["seed"]:
             manager.seed()
+        elif args[0] == "load-data":
+            manager.load_data(Path(args[1]))
         elif args == ["reset"]:
             manager.reset()
         elif args[0] == "upload":
@@ -682,7 +847,8 @@ def dispatch(manager, args):
 if __name__ == "__main__":
     try:
         main(sys.argv[1:])
-        syslog.syslog(syslog.LOG_NOTICE, "Staging release operation succeeded: " + " ".join(sys.argv[1:3]))
+        operation = "load-data" if sys.argv[1] == "load-data" else " ".join(sys.argv[1:3])
+        syslog.syslog(syslog.LOG_NOTICE, "Staging release operation succeeded: " + operation)
     except Refusal as error:
         syslog.syslog(syslog.LOG_WARNING, "Staging release operation refused.")
         print(str(error), file=sys.stderr)

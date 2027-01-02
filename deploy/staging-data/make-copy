@@ -1,0 +1,180 @@
+#!/usr/bin/python3 -I
+"""Publish a checked staging copy from the latest daily backup."""
+import argparse
+import ctypes
+import errno
+from contextlib import contextmanager
+import fcntl
+import hashlib
+from datetime import datetime, timezone
+import os
+import re
+import resource
+from pathlib import Path
+import shutil
+import sys
+import secrets
+
+if __name__ == "__main__":
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from copydata import Refusal, make_copy, require, restore, run_label, step, PREFIX
+
+DEFAULT = Path.home() / ".local/share/myteam-staging-data"
+MIN_AVAILABLE_KIB = 4 * 1024**2
+
+
+def check_memory():
+    info = Path("/proc/meminfo").read_text()
+    available = re.search(r"^MemAvailable:\s+(\d+) kB$", info, re.M)
+    if not available or int(available[1]) < MIN_AVAILABLE_KIB:
+        raise Refusal("Insufficient available memory. make-copy requires at least 4 GiB MemAvailable.")
+    for line in Path("/proc/swaps").read_text().splitlines()[1:]:
+        device = line.split()[0]
+        if not re.fullmatch(r"/dev/zram\d+", device):
+            raise Refusal("Disk swap is active. make-copy requires swap off or RAM-only zram.")
+        backing = Path("/sys/block") / Path(device).name / "backing_dev"
+        if backing.exists() and backing.read_text().strip() != "none":
+            raise Refusal("Zram has disk backing. make-copy requires RAM-only swap.")
+
+
+def output_folder(path):
+    require(not path.is_symlink())
+    target = path.resolve()
+    require(not any((p / ".git").exists() or (p / ".git").is_symlink()
+                    for p in (target, *target.parents)))
+    if path == DEFAULT:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    require(path.is_dir() and path.stat().st_uid == os.getuid() and path.stat().st_mode & 0o777 == 0o700)
+    return target
+
+
+@contextmanager
+def workspace():
+    base = restore.runtime()
+    record = base / "staging-run.json"
+    lock = os.open(base, os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with restore.signals(restore.signal.SIG_IGN):
+            if record.exists() or record.is_symlink():
+                restore.reconcile(record, base, PREFIX)
+            folder = base / (PREFIX + secrets.token_hex(24))
+            restore.save(record, {"folder": str(folder), "label": run_label(folder)}, exclusive=True)
+        try:
+            folder.mkdir(mode=0o700)
+            yield folder
+        finally:
+            with restore.signals(restore.signal.SIG_IGN):
+                if record.exists():
+                    restore.reconcile(record, base, PREFIX)
+    finally:
+        os.close(lock)
+
+
+FETCH_ERRORS = {
+    "Cannot open identity": "Cannot open the key. Check the password and key file.",
+    "Invalid identity": "The key file contains an invalid key.",
+    "Invalid file mode": "Check the file type, owner and permissions.",
+    "Invalid buckets": "Check the B2 bucket configuration.",
+    "Future copy": "The copy time is more than 10 minutes in the future.",
+    "Invalid size": "The copy size is invalid.",
+    "Small copy": "The copy is smaller than half the size of the previous copy.",
+    "Missing copy": "No daily copy is available.",
+    "Old copy": "The daily copy is more than 26 hours old.",
+    "B2 error 401": "B2 refused authentication.",
+    "B2 error 403": "B2 refused access.",
+    "Invalid key rights": "The B2 reader key has incorrect permissions.",
+    "B2 request failed": "Cannot reach B2 or read its response.",
+    "Invalid download": "The download is damaged.",
+    "Decryption failed": "Cannot decrypt the copy. Check the key and the download.",
+    "Insufficient temporary space": "Insufficient temporary space. Free at least 1 GiB plus three times the encrypted backup size.",
+}
+
+
+def fetch(folder, identity, now):
+    try:
+        config = restore.read(restore.HOME / "reader.json")
+        api = restore.authorize(config, "reader")
+        key = restore.unlock(identity or restore.HOME / "identity.age")
+        files = api.list_names(config["buckets"]["daily"])
+        latest = restore.newest(files, "daily", "myteam", now)
+        return restore.download(api, latest, folder, key)
+    except restore.Error as error:
+        reason = FETCH_ERRORS.get(str(error))
+        if reason:
+            raise Refusal(reason) from None
+        raise
+
+
+def publish(checked, destination, cleanup=None):
+    # The kernel discards an unlinked file even if the process is killed.
+    fd = os.open(destination.parent, os.O_TMPFILE | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "wb") as file, checked.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+        size = source.tell()
+        source.seek(0)
+        file.write(f"MYTEAM-STAGING-DATA v1\n{digest}\n{size}\n".encode())
+        shutil.copyfileobj(source, file)
+        file.flush()
+        os.fsync(fd)
+        if cleanup:
+            cleanup()
+        link = ctypes.CDLL(None, use_errno=True).linkat
+        require(link(-100, os.fsencode(f"/proc/self/fd/{fd}"), -100, os.fsencode(destination), 0x400) == 0)
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError("Invalid arguments")
+
+
+def run(argv):
+    parser = Parser(allow_abbrev=False)
+    parser.add_argument("--identity", type=Path)
+    parser.add_argument("--output", type=Path, default=DEFAULT)
+    parser.add_argument("--check-only", action="store_true")
+    stage = "Arguments"
+    try:
+        args = parser.parse_args(argv)
+        stage = "Output folder"
+        now = datetime.now(timezone.utc)
+        path = args.output / now.strftime("staging-data_%Y%m%dT%H%M%SZ.dump")
+        if not args.check_only:
+            path = output_folder(args.output) / path.name
+            require(not path.exists() and not path.is_symlink())
+        with restore.signals(restore.interrupt):
+            stage = "Temporary storage"
+            with workspace() as work:
+                check_memory()
+                source = step("Fetch and decrypt", fetch, work, args.identity, now)
+                checked, counts = step("Copy", make_copy, source, work)
+                stage = "Publication"
+                with restore.signals(restore.signal.SIG_IGN):
+                    if not args.check_only:
+                        publish(checked, path, lambda: restore.reconcile(
+                            work.parent / "staging-run.json", work.parent, PREFIX))
+                    try:
+                        for table, count in counts.items():
+                            print(table, count)
+                        print("Pseudonymized copy checked" if args.check_only else f"Pseudonymized copy {path}", flush=True)
+                    except BaseException:
+                        if not args.check_only:
+                            path.unlink()
+                        raise
+        return 0
+    except Refusal as error:
+        print(error, file=sys.stderr)
+    except OSError as error:
+        print("Insufficient disk space for staging copy" if error.errno == errno.ENOSPC else stage + " failed",
+              file=sys.stderr)
+    except (Exception, KeyboardInterrupt):
+        print(stage + " failed", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    sys.exit(run(sys.argv[1:]))
