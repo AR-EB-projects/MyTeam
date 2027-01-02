@@ -230,18 +230,77 @@ class Rules(unittest.TestCase):
         for index, line in enumerate(document[start:].splitlines()[3:8], 1):
             self.assertTrue(document[int(line[:10]):].startswith(f"{index} 0 obj".encode()))
 
+    def history(self):
+        return [[name, checksum, True, False] for name, checksum in copy.migrations().items()]
+
+    def inspect(self, rows, source=False, columns=None, unvalidated=0):
+        columns = schema(self.text) if columns is None else columns
+        result = f"{json.dumps(rows)}\n{json.dumps(columns)}\n{unvalidated}"
+        with patch.object(copy, "sql", return_value=result) as sql:
+            copy.inspect("db", source)
+        return sql
+
     def test_bad_migration(self):
-        for rows in ([], [["extra", "bad"]], list(copy.migrations().items())[:-1]):
-            with patch.object(copy, "sql", return_value=json.dumps(rows) + "\n0\n{}\n0"), \
-                    self.assertRaisesRegex(ValueError, "Release production or use the commit of production"):
-                copy.inspect("db")
+        rows = self.history()
+        name, checksum, *_ = rows[0]
+        for source in (False, True):
+            for bad in ([], [["private", "bad", True, False]], rows[:-1],
+                        rows + [["private", checksum, True, False]],
+                        rows[1:] + [[name, checksum, False, True]]):
+                with self.assertRaisesRegex(copy.Refusal, "Use the commit of production") as error:
+                    self.inspect(bad, source)
+                self.assertNotIn("private", str(error.exception))
+            for bad in (rows + [rows[0]], rows + [[name, checksum, False, False]],
+                        [[name, "private", True, False]] + rows[1:]):
+                with self.assertRaisesRegex(copy.Refusal, name) as error:
+                    self.inspect(bad, source)
+                self.assertNotIn("private", str(error.exception))
+                self.assertNotIn("commit", str(error.exception))
+
+    def test_source_history_only(self):
+        rows = self.history()
+        name, checksum, *_ = rows[0]
+        attempts = [[name, checksum, False, True]] * 2
+        data = (copy.MIGRATIONS / name / "migration.sql").read_bytes()
+        crlf = hashlib.sha256(data.replace(b"\n", b"\r\n")).hexdigest()
+        changed = [[name, crlf, True, False]] + rows[1:]
+        self.inspect(changed + attempts, True)
+        with self.assertRaisesRegex(copy.Refusal, name):
+            self.inspect(rows + [[name, "unknown", False, True]], True)
+        for bad in (changed, rows + attempts):
+            with self.assertRaisesRegex(copy.Refusal, name):
+                self.inspect(bad)
+
+    def test_source_columns_only(self):
+        rows = self.history()
+        self.assertEqual(self.inspect(rows).call_count, 1)
+        sql = self.inspect(rows, True)
+        self.assertEqual(sql.call_args_list[0].args, ("db", 'ALTER TABLE public.players '
+            'ADD COLUMN IF NOT EXISTS "avatar_url" text, ADD COLUMN IF NOT EXISTS "nfc_tag_id" text'))
+        for field in ("full_name", "avatar_url", "nfc_tag_id"):
+            columns = schema(self.text)
+            del columns["players"][field]
+            with self.assertRaises(ValueError):
+                self.inspect(rows, field == "full_name", columns)
+        for field in ("avatar_url", "nfc_tag_id", "extra"):
+            columns = schema(self.text)
+            columns["players"][field] = "int4"
+            with self.assertRaises(ValueError):
+                self.inspect(rows, True, columns)
+        for field in copy.SOURCE_COLUMNS:
+            path = "players." + field
+            self.assertIn("lower(s)", dict(copy.fingerprint_queries())[path + " null"])
+            self.assertEqual(copy.expression("players", field, *copy.RULES["players"][field]), "NULL")
+            self.assertTrue(copy.verify_copy.valid(path, "private", None, {}, "key", None))
+            self.assertFalse(copy.verify_copy.valid(path, None, "private", {}, "key", None))
 
     def test_refuse_unvalidated_constraints(self):
-        columns = json.dumps(schema(self.text))
-        applied = json.dumps(list(copy.migrations().items()))
-        for responses in ([applied, "1", columns, "0"], [applied, "0", columns, "1"]):
-            with patch.object(copy, "sql", return_value="\n".join(responses)), self.assertRaises(ValueError):
-                copy.inspect("db")
+        rows = self.history()
+        for source in (False, True):
+            with self.assertRaises(ValueError):
+                self.inspect(rows, source, unvalidated=1)
+        with self.assertRaises(ValueError):
+            self.inspect(rows + [[rows[0][0], rows[0][1], False, False]])
 
     def test_sql_errors_are_quiet(self):
         with patch.object(copy.subprocess, "run") as process:
@@ -453,6 +512,10 @@ class Publication(unittest.TestCase):
         cleanup.start()
         self.addCleanup(cleanup.stop)
         self.argv = ["--output", str(self.output)]
+        self.check_memory = make.check_memory
+        memory = patch.object(make, "check_memory")
+        self.memory = memory.start()
+        self.addCleanup(memory.stop)
 
     def test_cli_disables_core_dumps(self):
         with patch.object(resource, "setrlimit") as limit, patch.object(sys, "argv", ["make-copy", "--help"]), \
@@ -461,6 +524,8 @@ class Publication(unittest.TestCase):
         limit.assert_called_once_with(resource.RLIMIT_CORE, (0, 0))
 
     def test_memory_and_swap_before_fetch(self):
+        check_memory = self.check_memory
+
         def read(path):
             return {"/proc/meminfo": f"MemAvailable: {available} kB\n",
                     "/proc/swaps": f"Filename Type Size Used Priority\n{swap}",
@@ -468,22 +533,60 @@ class Publication(unittest.TestCase):
 
         with patch.object(Path, "read_text", read), patch.object(Path, "exists", return_value=True):
             available, swap, backing = 4 * 1024**2, "", "none"
-            make.check_memory()
+            check_memory()
             swap = "/dev/zram0 partition 200 1 -2\n"
-            make.check_memory()
+            check_memory()
             backing = "/dev/sda1"
             with self.assertRaisesRegex(copy.Refusal, "disk backing"):
-                make.check_memory()
+                check_memory()
             for swap in ("/dev/sda1 partition 200 0 -2\n", "/swapfile file 200 0 -2\n"):
                 with self.assertRaisesRegex(copy.Refusal, "Disk swap"):
-                    make.check_memory()
+                    check_memory()
             available -= 1
             with self.assertRaisesRegex(copy.Refusal, "4 GiB"):
-                make.check_memory()
+                check_memory()
+
+    def test_run_checks_memory_before_fetch(self):
+        self.memory.side_effect = copy.Refusal("Disk swap")
+        with patch.object(copy.restore, "runtime", return_value=self.path), \
+                patch.object(make, "fetch") as fetch, contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(make.run(self.argv), 1)
+            self.memory.assert_called_once_with()
+            fetch.assert_not_called()
+            self.assertEqual(errors.getvalue(), "Disk swap\n")
+
+    def test_fetch_errors(self):
+        cases = [
+            ("unlock", "Cannot open identity", "Check the password"),
+            ("newest", "Missing copy", "No daily copy"),
+            ("newest", "Old copy", "26 hours"),
+            ("authorize", "B2 error 401", "B2 refused the login"),
+            ("authorize", "B2 request failed", "Cannot reach B2"),
+            ("download", "Invalid download", "download is damaged"),
+            ("download", "Insufficient temporary space", "Free at least 1 GiB"),
+            ("download", "private URL", "Fetch and decrypt failed"),
+        ]
+        # Reconciliation reads the run record with the same function.
+        read = copy.restore.read
+
+        def reader(path):
+            return {"buckets": {"daily": "private"}} if path.name == "reader.json" else read(path)
+
+        with patch.object(copy.restore, "runtime", return_value=self.path), \
+                patch.object(copy.restore, "read", reader), \
+                patch.multiple(copy.restore, **{name: unittest.mock.DEFAULT for name in
+                               ("authorize", "unlock", "newest", "download")}) as methods:
+            for name, message, expected in cases:
+                with self.subTest(message=message), contextlib.redirect_stderr(io.StringIO()) as errors:
+                    methods[name].side_effect = copy.restore.Error(message)
+                    self.assertEqual(make.run(self.argv), 1)
+                    methods[name].side_effect = None
+                    self.assertIn(expected, errors.getvalue())
+                    self.assertNotIn("private", errors.getvalue())
 
     def test_storage_refusal_is_specific(self):
         with patch.object(copy.restore, "runtime", return_value=self.path), \
-                patch.object(make, "check_memory"), patch.object(make, "fetch") as fetch, \
+                patch.object(make, "fetch") as fetch, \
                 contextlib.redirect_stderr(io.StringIO()) as errors:
             fetch.side_effect = OSError(28, "private")
             self.assertEqual(make.run(self.argv), 1)

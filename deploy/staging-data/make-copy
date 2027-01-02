@@ -74,17 +74,33 @@ def workspace():
         os.close(lock)
 
 
+FETCH_ERRORS = {
+    "Cannot open identity": "Cannot open the key. Check the password and key file.",
+    "Invalid identity": "Cannot open the key. Check the password and key file.",
+    "Missing copy": "No daily copy is available.",
+    "Old copy": "The daily copy is more than 26 hours old.",
+    "B2 error 401": "B2 refused the login.",
+    "B2 error 403": "B2 refused access.",
+    "Invalid key rights": "The B2 reader key has incorrect permissions.",
+    "B2 request failed": "Cannot reach B2 or read its response.",
+    "Invalid download": "The download is damaged.",
+    "Decryption failed": "Cannot decrypt the copy. Check the key and the download.",
+    "Insufficient temporary space": "Insufficient temporary space. Free at least 1 GiB plus three times the encrypted backup size.",
+}
+
+
 def fetch(folder, identity, now):
-    config = restore.read(restore.HOME / "reader.json")
-    api = restore.authorize(config, "reader")
-    key = restore.unlock(identity or restore.HOME / "identity.age")
-    files = api.list_names(config["buckets"]["daily"])
-    latest = restore.newest(files, "daily", "myteam", now)
     try:
+        config = restore.read(restore.HOME / "reader.json")
+        api = restore.authorize(config, "reader")
+        key = restore.unlock(identity or restore.HOME / "identity.age")
+        files = api.list_names(config["buckets"]["daily"])
+        latest = restore.newest(files, "daily", "myteam", now)
         return restore.download(api, latest, folder, key)
     except restore.Error as error:
-        if str(error) == "Insufficient temporary space":
-            raise Refusal("Insufficient temporary space. Free at least 1 GiB plus three times the encrypted backup size.") from None
+        reason = FETCH_ERRORS.get(str(error))
+        if reason:
+            raise Refusal(reason) from None
         raise
 
 

@@ -379,6 +379,18 @@ psql_probe -c "$1"
         copy.require(value.lower() not in data and value.encode().hex() not in data)
 
 
+def backup_shape(db):
+    updates = [f"UPDATE _prisma_migrations SET checksum='{copy.crlf_checksum(name)}' "
+               f"WHERE migration_name={copy.quote(name)}" for name in list(copy.migrations())[:11]]
+    drops = ", ".join(f"DROP COLUMN {copy.ident(name)}" for name in copy.SOURCE_COLUMNS)
+    copy.sql(db, f"""{';'.join(updates)};
+        INSERT INTO _prisma_migrations(id, checksum, migration_name, rolled_back_at, applied_steps_count)
+        SELECT gen_random_uuid(), checksum, migration_name, now(), 0
+        FROM (SELECT checksum, migration_name FROM _prisma_migrations ORDER BY migration_name LIMIT 1) m
+        CROSS JOIN generate_series(1,2);
+        ALTER TABLE players {drops};""")
+
+
 def realistic(db, key):
     fixture = (copy.HERE / 'realistic.sql').read_text().replace("FIXTURE_JPEG", copy.JPEG.hex())
     result = copy.sql(db, f"""SET myteam.key='{key}'; SET myteam.verify='off';
@@ -481,6 +493,7 @@ def exercise(kind, db, tools=None, prepared=None):
             realistic((db, "realistic"), key)
             if kind == "large":
                 copy.sql((db, "realistic"), "INSERT INTO page_clicks(action) SELECT 'page_visit' FROM generate_series(1,106000)")
+            backup_shape((db, "realistic"))
             copy.dump(db, source, "realistic")
         print(kind, "synthetic database", round(time.monotonic()-start, 1), flush=True)
         verify = copy.verify
@@ -491,6 +504,8 @@ def exercise(kind, db, tools=None, prepared=None):
 
         def checked_copy(container, *args):
             verify(container, *args)
+            private = " OR ".join(f"{copy.ident(name)} IS NOT NULL" for name in copy.SOURCE_COLUMNS)
+            copy.require(copy.sql(container, f"SELECT count(*) FROM players WHERE {private}") == "0\n")
             if kind != "markers":
                 check_realistic(container)
 

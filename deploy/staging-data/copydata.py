@@ -153,17 +153,44 @@ def check_schema(actual):
     require(actual == expected)
 
 
-def inspect(container):
-    result = sql(container, f"""SELECT json_agg(json_build_array(migration_name,checksum))
-        FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL;
-        SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NULL OR rolled_back_at IS NOT NULL;
+# The production backup of 2027-01-02 lacks these unused columns (schema drift, group 3).
+SOURCE_COLUMNS = ("avatar_url", "nfc_tag_id")
+
+
+def crlf_checksum(name):
+    data = (MIGRATIONS / name / "migration.sql").read_bytes()
+    return hashlib.sha256(data.replace(b"\n", b"\r\n")).hexdigest()
+
+
+def check_history(rows, source):
+    expected = migrations()
+    applied = [name for name, _, finished, rolled_back in rows if finished and not rolled_back]
+    unknown = {name for name, *_ in rows} - expected.keys()
+    if set(applied) != expected.keys() or unknown:
+        raise Refusal(f"Migration names differ. Unknown names: {len(unknown)}. Use the commit of production.")
+
+    seen = set()
+    for name, checksum, finished, rolled_back in rows:
+        valid_checksum = checksum == expected[name] or source and checksum == crlf_checksum(name)
+        if valid_checksum:
+            if source and rolled_back:
+                continue
+            if finished and not rolled_back and name not in seen:
+                seen.add(name)
+                continue
+        raise Refusal(f"Migration check failed for {name}. The text or history differs.")
+
+
+def inspect(container, source=False):
+    if source:
+        additions = ", ".join(f"ADD COLUMN IF NOT EXISTS {ident(name)} text" for name in SOURCE_COLUMNS)
+        sql(container, "ALTER TABLE public.players " + additions)
+    result = sql(container, f"""SELECT json_agg(json_build_array(migration_name,checksum,
+        finished_at IS NOT NULL,rolled_back_at IS NOT NULL)) FROM public._prisma_migrations;
         {COLUMNS};
         SELECT count(*) FROM pg_constraint WHERE NOT convalidated AND connamespace='public'::regnamespace;""")
-    history, unfinished, columns, unvalidated = result.removesuffix("\n").split("\n")
-    applied = json.loads(history)
-    expected = migrations()
-    if not applied or len(applied) != len(expected) or dict(applied) != expected or unfinished != "0":
-        raise Refusal("Migration check failed. Release production or use the commit of production.")
+    history, columns, unvalidated = result.removesuffix("\n").split("\n")
+    check_history(json.loads(history) or [], source)
     check_schema(json.loads(columns))
     require(unvalidated == "0")
 
@@ -690,7 +717,7 @@ def make_copy(source, folder):
         build = pool.submit(step, "Build schema", migrate, (db, "clean"))
         step("Source restore", restore.load_dump, db, source, "myteam")
         source.unlink()
-        step("Source schema check", inspect, db)
+        step("Source schema check", inspect, db, True)
         original = step("Source fingerprints", fingerprints, db, key)
         build.result()
         transform(db, key)
