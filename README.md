@@ -3,6 +3,9 @@
 Bulgarian-language sports club management app built with Next.js, React,
 TypeScript, Prisma, and PostgreSQL.
 
+See [How we ship MyTeam](docs/how-we-ship.md) for the steps from a pull request to the
+live site, and for what to do if something goes wrong.
+
 ## Frontend modules
 
 - `src/app/(site)/` contains the public website: pages, shared layout, SEO
