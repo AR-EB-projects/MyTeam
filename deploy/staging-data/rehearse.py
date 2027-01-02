@@ -384,10 +384,11 @@ def backup_shape(db):
                f"WHERE migration_name={copy.quote(name)}" for name in list(copy.migrations())[:11]]
     drops = ", ".join(f"DROP COLUMN {copy.ident(name)}" for name in copy.SOURCE_COLUMNS)
     copy.sql(db, f"""{';'.join(updates)};
-        INSERT INTO _prisma_migrations(id, checksum, migration_name, rolled_back_at, applied_steps_count)
-        SELECT gen_random_uuid(), repeat('0', 64), migration_name, now(), 0
-        FROM (SELECT migration_name FROM _prisma_migrations ORDER BY migration_name LIMIT 1) m
-        CROSS JOIN generate_series(1,2);
+        INSERT INTO _prisma_migrations(id, checksum, migration_name, started_at, rolled_back_at, applied_steps_count)
+        SELECT gen_random_uuid(), repeat('0', 64), migration_name,
+               finished_at - (n+1)*interval '1 minute', finished_at - n*interval '1 minute', 0
+        FROM (SELECT migration_name, finished_at FROM _prisma_migrations ORDER BY migration_name LIMIT 1) m
+        CROSS JOIN generate_series(1,2) AS attempts(n);
         ALTER TABLE players {drops};""")
 
 

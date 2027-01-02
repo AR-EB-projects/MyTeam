@@ -164,14 +164,14 @@ def crlf_checksum(name):
 
 def check_history(rows, source):
     expected = migrations()
-    applied = [name for name, _, finished, rolled_back in rows if finished and not rolled_back]
+    applied = [name for name, _, finished, rolled_back, _ in rows if finished and not rolled_back]
     unknown = {name for name, *_ in rows} - expected.keys()
     if set(applied) != expected.keys() or unknown:
         raise Refusal(f"Migration names differ. Unknown names: {len(unknown)}. Use the commit of production.")
 
     seen = set()
-    for name, checksum, finished, rolled_back in rows:
-        if source and rolled_back:
+    for name, checksum, finished, rolled_back, steps in rows:
+        if source and not finished and rolled_back and steps == 0:
             continue
         if finished and not rolled_back and name not in seen:
             if checksum == expected[name] or source and checksum == crlf_checksum(name):
@@ -185,7 +185,7 @@ def inspect(container, source=False):
         additions = ", ".join(f"ADD COLUMN IF NOT EXISTS {ident(name)} text" for name in SOURCE_COLUMNS)
         sql(container, "ALTER TABLE public.players " + additions)
     result = sql(container, f"""SELECT json_agg(json_build_array(migration_name,checksum,
-        finished_at IS NOT NULL,rolled_back_at IS NOT NULL)) FROM public._prisma_migrations;
+        finished_at IS NOT NULL,rolled_back_at IS NOT NULL,applied_steps_count)) FROM public._prisma_migrations;
         {COLUMNS};
         SELECT count(*) FROM pg_constraint WHERE NOT convalidated AND connamespace='public'::regnamespace;""")
     history, columns, unvalidated = result.removesuffix("\n").split("\n")

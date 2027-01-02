@@ -76,10 +76,15 @@ def workspace():
 
 FETCH_ERRORS = {
     "Cannot open identity": "Cannot open the key. Check the password and key file.",
-    "Invalid identity": "Cannot open the key. Check the password and key file.",
+    "Invalid identity": "The key file contains an invalid key.",
+    "Invalid file mode": "Check the file type, owner and permissions.",
+    "Invalid buckets": "Check the B2 bucket configuration.",
+    "Future copy": "The copy time is more than 10 minutes in the future.",
+    "Invalid size": "The copy size is invalid.",
+    "Small copy": "The copy is smaller than half the size of the previous copy.",
     "Missing copy": "No daily copy is available.",
     "Old copy": "The daily copy is more than 26 hours old.",
-    "B2 error 401": "B2 refused the login.",
+    "B2 error 401": "B2 refused authentication.",
     "B2 error 403": "B2 refused access.",
     "Invalid key rights": "The B2 reader key has incorrect permissions.",
     "B2 request failed": "Cannot reach B2 or read its response.",

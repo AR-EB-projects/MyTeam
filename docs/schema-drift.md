@@ -53,7 +53,7 @@ Tooling risk: a generated migration would drop the foreign keys. Then deleting a
 
 - `players.avatar_url` and `players.nfc_tag_id` (both `TEXT`, nullable), and the unique index `players_nfc_tag_id_key`.
 
-Difference: migration `20260314120000_replace_schema_with_clubs_players_payment_logs` made the columns. The schema no longer has them. Migration `20261130120000_restore_untracked_schema` makes `nfc_tag_id` again when it is missing.
+Difference: migration `20260314120000_replace_schema_with_clubs_players_payment_logs` made the columns. The schema no longer has them. Migration `20261130120000_restore_untracked_schema` removes the `NOT NULL` constraint from `nfc_tag_id` only if the column exists and has this constraint.
 
 The production backup of 2027-01-02 shows that production has neither column. A generated migration could remove the columns and their data from other databases.
 

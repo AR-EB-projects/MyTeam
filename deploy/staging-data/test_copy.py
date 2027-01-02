@@ -231,7 +231,7 @@ class Rules(unittest.TestCase):
             self.assertTrue(document[int(line[:10]):].startswith(f"{index} 0 obj".encode()))
 
     def history(self):
-        return [[name, checksum, True, False] for name, checksum in copy.migrations().items()]
+        return [[name, checksum, True, False, 1] for name, checksum in copy.migrations().items()]
 
     def inspect(self, rows, source=False, columns=None, unvalidated=0):
         columns = schema(self.text) if columns is None else columns
@@ -243,33 +243,46 @@ class Rules(unittest.TestCase):
     def test_bad_migration(self):
         rows = self.history()
         name, checksum, *_ = rows[0]
+        other = hashlib.sha256(b"other migration").hexdigest()
         for source in (False, True):
-            for bad in ([], [["private", "bad", True, False]], rows[:-1],
-                        rows + [["private", checksum, True, False]],
-                        rows[1:] + [[name, checksum, False, True]]):
+            for bad in ([], [["private", other, True, False, 1]], rows[:-1],
+                        rows + [["private", checksum, True, False, 1]],
+                        rows + [["private", other, False, True, 0]],
+                        rows[1:] + [[name, checksum, False, True, 0]]):
                 with self.assertRaisesRegex(copy.Refusal, "Use the commit of production") as error:
                     self.inspect(bad, source)
                 self.assertNotIn("private", str(error.exception))
-            for bad in (rows + [rows[0]], rows + [[name, checksum, False, False]],
-                        [[name, "private", True, False]] + rows[1:]):
+            for bad in (rows + [rows[0]], rows + [[name, checksum, False, False, 0]],
+                        [[name, other, True, False, 1]] + rows[1:]):
                 with self.assertRaisesRegex(copy.Refusal, name) as error:
                     self.inspect(bad, source)
                 self.assertNotIn("private", str(error.exception))
+                self.assertNotIn(other, str(error.exception))
                 self.assertNotIn("commit", str(error.exception))
 
     def test_source_history_only(self):
         rows = self.history()
         name, checksum, *_ = rows[0]
-        attempts = [[name, checksum, False, True]] * 2
+        attempts = [[name, checksum, False, True, 0]] * 2
         data = (copy.MIGRATIONS / name / "migration.sql").read_bytes()
         crlf = hashlib.sha256(data.replace(b"\n", b"\r\n")).hexdigest()
-        changed = [[name, crlf, True, False]] + rows[1:]
+        changed = [[name, crlf, True, False, 1]] + rows[1:]
         self.inspect(changed + attempts, True)
-        unknown = rows + [[name, "unknown", False, True]]
+        other = hashlib.sha256(b"earlier migration").hexdigest()
+        unknown = rows + [[name, other, False, True, 0]]
         self.inspect(unknown, True)
         for bad in (changed, rows + attempts, unknown):
             with self.assertRaisesRegex(copy.Refusal, name):
                 self.inspect(bad)
+
+    def test_source_rollback_limits(self):
+        rows = self.history()
+        first, second = rows[:2]
+        self.inspect(rows + [[first[0], first[1], False, True, 0],
+                             [second[0], second[1], False, True, 0]], True)
+        for finished, steps in ((False, 1), (True, 0)):
+            with self.assertRaisesRegex(copy.Refusal, first[0]):
+                self.inspect(rows + [[first[0], first[1], finished, True, steps]], True)
 
     def test_source_columns_only(self):
         rows = self.history()
@@ -300,7 +313,7 @@ class Rules(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.inspect(rows, source, unvalidated=1)
         with self.assertRaises(ValueError):
-            self.inspect(rows + [[rows[0][0], rows[0][1], False, False]])
+            self.inspect(rows + [[rows[0][0], rows[0][1], False, False, 0]])
 
     def test_sql_errors_are_quiet(self):
         with patch.object(copy.subprocess, "run") as process:
@@ -558,9 +571,20 @@ class Publication(unittest.TestCase):
     def test_fetch_errors(self):
         cases = [
             ("unlock", "Cannot open identity", "Check the password"),
+            ("unlock", "Invalid identity", "The key file contains an invalid key."),
+            ("unlock", "Invalid file mode", "Check the file type, owner and permissions."),
+            ("authorize", "Invalid buckets", "Check the B2 bucket configuration."),
+            ("authorize", "Invalid key rights", "incorrect permissions"),
+            ("newest", "Future copy", "more than 10 minutes in the future"),
+            ("newest", "Invalid size", "The copy size is invalid."),
+            ("newest", "Small copy", "smaller than half the size of the previous copy"),
             ("newest", "Missing copy", "No daily copy"),
             ("newest", "Old copy", "26 hours"),
-            ("authorize", "B2 error 401", "B2 refused the login"),
+            ("authorize", "B2 error 401", "B2 refused authentication."),
+            ("list_names", "B2 error 401", "B2 refused authentication."),
+            ("download", "B2 error 401", "B2 refused authentication."),
+            ("download", "B2 error 403", "B2 refused access."),
+            ("download", "Decryption failed", "Cannot decrypt the copy"),
             ("authorize", "B2 request failed", "Cannot reach B2"),
             ("download", "Invalid download", "download is damaged"),
             ("download", "Insufficient temporary space", "Free at least 1 GiB"),
@@ -576,8 +600,9 @@ class Publication(unittest.TestCase):
                 patch.object(copy.restore, "read", reader), \
                 patch.multiple(copy.restore, **{name: unittest.mock.DEFAULT for name in
                                ("authorize", "unlock", "newest", "download")}) as methods:
+            methods["list_names"] = methods["authorize"].return_value.list_names
             for name, message, expected in cases:
-                with self.subTest(message=message), contextlib.redirect_stderr(io.StringIO()) as errors:
+                with self.subTest(stage=name, message=message), contextlib.redirect_stderr(io.StringIO()) as errors:
                     methods[name].side_effect = copy.restore.Error(message)
                     self.assertEqual(make.run(self.argv), 1)
                     methods[name].side_effect = None
