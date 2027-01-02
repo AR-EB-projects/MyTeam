@@ -265,9 +265,9 @@ class Rules(unittest.TestCase):
         crlf = hashlib.sha256(data.replace(b"\n", b"\r\n")).hexdigest()
         changed = [[name, crlf, True, False]] + rows[1:]
         self.inspect(changed + attempts, True)
-        with self.assertRaisesRegex(copy.Refusal, name):
-            self.inspect(rows + [[name, "unknown", False, True]], True)
-        for bad in (changed, rows + attempts):
+        unknown = rows + [[name, "unknown", False, True]]
+        self.inspect(unknown, True)
+        for bad in (changed, rows + attempts, unknown):
             with self.assertRaisesRegex(copy.Refusal, name):
                 self.inspect(bad)
 

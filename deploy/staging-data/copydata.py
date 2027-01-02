@@ -171,11 +171,10 @@ def check_history(rows, source):
 
     seen = set()
     for name, checksum, finished, rolled_back in rows:
-        valid_checksum = checksum == expected[name] or source and checksum == crlf_checksum(name)
-        if valid_checksum:
-            if source and rolled_back:
-                continue
-            if finished and not rolled_back and name not in seen:
+        if source and rolled_back:
+            continue
+        if finished and not rolled_back and name not in seen:
+            if checksum == expected[name] or source and checksum == crlf_checksum(name):
                 seen.add(name)
                 continue
         raise Refusal(f"Migration check failed for {name}. The text or history differs.")
